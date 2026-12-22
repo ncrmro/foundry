@@ -6,10 +6,12 @@ import {
   loadAuthEnv,
   resolveChromiumExecutable,
 } from "./src/env.js";
+import { resolveEvalModels } from "./src/eval-models.js";
 
 const auth = loadAuthEnv();
 const executablePath = resolveChromiumExecutable();
 const evidenceRoot = getEvidenceRoot();
+const evalModels = resolveEvalModels();
 
 export default defineConfig({
   testDir: "./tests",
@@ -35,7 +37,7 @@ export default defineConfig({
   projects: [
     {
       name: "chromium",
-      testIgnore: [/.*\.release\.spec\.ts/],
+      testIgnore: [/.*\.release\.spec\.ts/, /.*\.eval\.spec\.ts/],
       use: { ...devices["Desktop Chrome"] },
     },
     {
@@ -43,5 +45,15 @@ export default defineConfig({
       testMatch: /.*\.release\.spec\.ts/,
       use: { ...devices["Desktop Chrome"] },
     },
+    ...evalModels.map((evalModel) => ({
+      name: `eval:${evalModel.slug}`,
+      testMatch: /.*\.eval\.spec\.ts/,
+      fullyParallel: false,
+      timeout: 180_000,
+      use: {
+        ...devices["Desktop Chrome"],
+        evalModel,
+      },
+    })),
   ],
 });
