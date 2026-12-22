@@ -1,0 +1,49 @@
+name: foundry-local
+
+# Minimal local development stack:
+#   - forgejo:        Forgejo 17.0.2 (SQLite3 + Actions enabled)
+#   - forgejo-runner: Rootless Forgejo Actions runner (auto-registered by bootstrap.mjs)
+#
+# Usage:
+#   ./deploy/compose/bootstrap.mjs
+
+services:
+  forgejo:
+    image: codeberg.org/forgejo/forgejo:17.0.2
+    restart: unless-stopped
+    environment:
+      USER_UID: "1000"
+      USER_GID: "1000"
+      FORGEJO__database__DB_TYPE: sqlite3
+      FORGEJO__database__PATH: /data/gitea/forgejo.db
+      FORGEJO__server__ROOT_URL: ${FORGEJO_ROOT_URL:-http://127.0.0.1:3000/}
+      FORGEJO__server__HTTP_PORT: "3000"
+      FORGEJO__actions__ENABLED: "true"
+      FORGEJO__actions__DEFAULT_ACTIONS_URL: "self"
+      FORGEJO__security__INSTALL_LOCK: "true"
+      FORGEJO__service__DISABLE_REGISTRATION: "true"
+    ports:
+      - "${BIND_HOST:-127.0.0.1}:${FORGEJO_PORT:-3000}:3000"
+      - "${BIND_HOST:-127.0.0.1}:${FORGEJO_SSH_PORT:-2222}:22"
+    volumes:
+      - forgejo_data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:3000/api/v1/version >/dev/null || exit 1"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  forgejo-runner:
+    image: data.forgejo.org/forgejo/runner:13.0.0
+    restart: unless-stopped
+    depends_on:
+      forgejo:
+        condition: service_healthy
+    volumes:
+      - runner_data:/data
+      - ./config/runner.yaml:/config/runner.yaml:ro
+    command: ["forgejo-runner", "daemon", "--config", "/config/runner.yaml"]
+
+volumes:
+  forgejo_data:
+  runner_data:

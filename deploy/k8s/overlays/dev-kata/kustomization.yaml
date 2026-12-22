@@ -1,0 +1,17 @@
+# Additive Kata Containers overlay for `ncrmro-development`.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+resources:
+  - ../dev
+
+patches:
+  - patch: |-
+      apiVersion: apps/v1
+      kind: StatefulSet
+      metadata:
+        name: foundry
+      spec:
+        template:
+          spec:
+            runtimeClassName: kata

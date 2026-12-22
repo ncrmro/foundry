@@ -1,0 +1,46 @@
+{
+  "schema": "eval-dag-v1",
+  "v": 1,
+  "eval_id": "RQ-0001-deep-research",
+  "issue": "foundry-admin/research#1",
+  "data_boundary": "self-hosted-only",
+  "stages": [
+    {
+      "id": "classify",
+      "run": "research-dag.yaml#classify",
+      "emits": "flow=deep-research",
+      "depends_on": []
+    },
+    {
+      "id": "deep.plan",
+      "run": "research-dag.yaml#deep-plan",
+      "artifact": "questions/RQ-0001-deep-research/evidence/plan.json",
+      "emits": "subquestions=[sq-1,sq-2]",
+      "depends_on": ["classify"]
+    },
+    {
+      "id": "deep.evidence.sq-1",
+      "run": "research-dag.yaml#deep-evidence[sq-1]",
+      "artifact": "questions/RQ-0001-deep-research/evidence/sq-1.json",
+      "depends_on": ["deep.plan"]
+    },
+    {
+      "id": "deep.evidence.sq-2",
+      "run": "research-dag.yaml#deep-evidence[sq-2]",
+      "artifact": "questions/RQ-0001-deep-research/evidence/sq-2.json",
+      "depends_on": ["deep.plan"]
+    },
+    {
+      "id": "deep.synthesize",
+      "run": "research-dag.yaml#deep-synthesize",
+      "artifact": "questions/RQ-0001-deep-research/evidence/atif.json",
+      "depends_on": ["deep.evidence.sq-1", "deep.evidence.sq-2"]
+    },
+    {
+      "id": "publish-pr",
+      "run": "research-dag.yaml#publish-pr",
+      "artifact": "questions/RQ-0001-deep-research/findings.md",
+      "depends_on": ["deep.synthesize"]
+    }
+  ]
+}

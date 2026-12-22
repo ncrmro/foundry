@@ -1,0 +1,161 @@
+# Foundry Use Cases & ChatOps Patterns
+
+This document catalogs the core operational workflows supported by Foundry's declarative Forgejo stack (`config/identities.json`, `config/repos.json`, `ATIF-v1.8`, and `eval-dag-v1`), including how human and agent accounts interact through Forgejo as a mediated message bus and audit ledger.
+
+---
+
+## 1. Verified Core Use Cases
+
+### A. Issue-Template-Driven Research DAGs (`issues: [opened]`)
+- **Workflow:** [research-dag.yaml](../deploy/k8s/base/files/research-dag.yaml) on `foundry-admin/research`
+- **Flows:**
+  - **Deep Research (3-stage map-reduce DAG):** `classify` → `deep-plan` → `deep-evidence[sq-1, sq-2]` → `deep-synthesize` → `publish-pr` → `review-pr`
+  - **Contemporary Research (2-stage fast brief DAG):** `classify` → `contemporary-scan` → `contemporary-brief` → `publish-pr` → `review-pr`
+- **Human-Audited Lifecycle:**
+  1. A human opens an issue via YAML template (`deep-research.yaml` or `contemporary-research.yaml`).
+  2. `foundry-bot` opens a **Draft PR** (`WIP:`), posts the Draft PR link on the source issue, pushes final findings + `dag.json` (`eval-dag-v1`) + `evidence/atif.json` (`ATIF-v1.8`), **undrafts** the PR, and posts an Audit Summary comment.
+  3. `foundry-reviewer` independently validates the ATIF/DAG artifacts and submits an **`APPROVED`** PR review.
+  4. A human reviewer inspects the PR and merges it into `main`, automatically closing the issue (`Closes #N`).
+
+### B. Scheduled & Manual-Dispatch Maintenance Jobs (`schedule` + `workflow_dispatch`)
+- **Workflow:** [code-reaper.yaml](../deploy/k8s/base/files/code-reaper.yaml) on `foundry-admin/wiki`
+- **Pattern:** Runs on a recurring cron (`0 3 * * *`) **and** can be kicked off on demand via Forgejo's **"Run workflow"** UI or via API (`workflow_dispatch`) by any authorized human or automated account.
+- **Lifecycle:** Scans for dead-code markers (`@foundry-reaper: dead-code`), removes dead files on a cleanup branch, emits an `ATIF-v1.8` report, opens a cleanup PR as `foundry-bot`, receives an independent `APPROVED` review from `foundry-reviewer`, and awaits human merge.
+
+---
+
+## 2. ChatOps Pattern: `/slash` Commands & `@mentions` (Reference Design)
+
+> **Note:** Comment-driven ChatOps is documented here as a reference pattern for downstream repositories rather than exercised in the core Foundry smoke suite.
+
+Slash commands in issue/PR comments ("ChatOps") are a standard pattern across all major forges:
+
+### How Each Forge Supports Comment-Driven ChatOps
+- **GitLab (built-in + bots):** Native **Quick Actions** built directly into issue/MR comments (`/label ~bug`, `/assign @alice`, `/draft`, `/approve`, `/merge`, `/close`), plus webhook/CI bots for custom commands.
+- **GitHub (Actions pattern):** Supported via `on: issue_comment: types: [created]` (with dispatchers like `peter-evans/slash-command-dispatch` and GitHub Apps).
+- **Forgejo & Gitea (GitHub-compatible Actions + webhooks):** Implement the same `issue_comment` Actions trigger and webhook events so identical ChatOps workflows run unmodified on self-hosted runners (both projects use comment-driven bots in their own repos for backports, LGTM, and release triage).
+
+### Real-World Reference Examples
+
+| Ecosystem / Tool | Example Comments | Behavior |
+| --- | --- | --- |
+| **Kubernetes Prow** (GitHub) | `/lgtm`, `/approve`, `/retest`, `/hold`, `/cherry-pick release-1.31` | Reviews, gates merges, reruns flaky CI, opens backport PRs |
+| **Atlantis** (GitHub, GitLab, Gitea, Forgejo) | `atlantis plan`, `atlantis apply` | Runs Terraform plan/apply on a PR and posts output in-thread |
+| **Dependabot** (GitHub) | `@dependabot rebase`, `@dependabot merge` | Rebases or merges dependency PRs on demand |
+| **GitLab Quick Actions** (GitLab native) | `/assign @user`, `/label ~security`, `/merge`, `/ready` | Mutates issue/MR metadata and merge state inline |
+| **AI Review / Coding Bots** (GitHub, Forgejo) | `@bot fix the failing test`, `/review` | Triggers a scoped run for that specific issue or PR |
+
+### Required Security Guards for `issue_comment` Workflows
+In GitHub, Gitea, and Forgejo Actions, `issue_comment` workflows always run from the **default branch** and have access to **repository secrets**. Before enabling them in production:
+
+1. **Authorize the commenter:** Verify collaborator/maintainer permission (or `CODEOWNERS` / `author_association`) before executing anything — never rely solely on `comment.user.login != 'foundry-bot'`.
+2. **Distinguish Issues vs. PRs & sanitize input:** `issue_comment` fires on both issues and PRs, so PR-only commands must check `github.event.issue.pull_request != null`. Never `eval` or unsafely interpolate raw `comment.body` into shell commands.
+
+### Mapping `/slash` & `@mentions` onto Declarative Forgejo Identities
+Foundry's declarative identity model ([identities.json](../deploy/k8s/base/files/identities.json)) provisions separate, least-privilege Forgejo accounts for humans and automated workers:
+
+- **`/slash` commands** (`/foundry ...`, `/reaper`) → **deterministic routing** to a specific Action or workflow (e.g., triggering `code-reaper.yaml`, re-running an eval, or queuing a known job).
+- **`@mentions`** (`@foundry-bot`, `@<agent-account>`) → **directed handoff to a specific account** in the context of an existing Issue or PR thread (e.g., asking an account to revise a Draft PR or investigate a failure).
+
+### Push vs. Pull for Isolated Workloads
+For workloads running in hardened Kubernetes namespaces (PSA `restricted` + default-deny cross-namespace `NetworkPolicy`), avoid punching inbound webhooks into worker namespaces:
+
+- **Pull model (default-deny friendly):** Workers only need outbound access to Forgejo. Each worker polls Forgejo's notifications/mentions API (or watches assigned/labeled issues) with its own scoped token, executes inside its isolated namespace, and posts results back as a comment or Draft PR.
+- **Actions as the dispatcher:** An `issue_comment` Action validates caller permissions, mints an `ATIF-v1.8` session ID, posts an in-thread acknowledgement, and applies a routing label or dispatches a job for the target worker to pick up.
+- **Worker-to-Action dispatch:** Automated accounts can trigger shared maintenance jobs (such as `code-reaper.yaml`) via `workflow_dispatch` without needing cluster-level permissions.
+
+### Thin Chat Front-Ends (Slack / Matrix)
+When connecting external chat tools, keep chat as a **thin front-end and notification mirror**, not a parallel control plane:
+- **Chat → Forgejo:** A chat slash command or `@bot` message creates or comments on a Forgejo Issue, triggering the same `issue_comment` / `@mention` / `ATIF-v1.8` audit flow.
+- **Forgejo → Chat:** Forgejo webhooks mirror high-signal transitions (e.g., "`foundry-reviewer` approved PR #12 — ready for human merge") back to chat.
+
+This preserves **one source of truth**: every action has a Forgejo actor, an `ATIF-v1.8` trajectory, an independent review, and a git-auditable trail regardless of where it was triggered.
+
+---
+
+## 3. Research DAG Map-Reduce as a "Free Eval" (Anonymized DGX Spark Study)
+
+### Why the Research DAG Doubles as an Eval Harness
+Because [research-dag.yaml](../deploy/k8s/base/files/research-dag.yaml) already emits strict `eval-dag-v1` (`dag.json`) and `ATIF-v1.8` (`evidence/atif.json`) across a `strategy.matrix` fan-out and routes results through an independent verifier (`foundry-reviewer`), **any real research question can act as a zero-extra-harness model evaluation** when desirable:
+
+1. **Swap or expand the Stage 2 matrix:** Fan out over `subquestion × model` (with `max-parallel: 1` / `flock` serialization per local GPU lane so VRAM is not thrashed).
+2. **Deterministic + blinded Phase-2 grading:** `foundry-reviewer` validates schema compliance, URL liveness, unit normalization, and optional blinded cross-family judging without mutating Phase-1 `ATIF-v1.8` steps.
+3. **Boundary:** Production runs give free comparative telemetry on latency, `$0` local vs. hosted cost, timeout rate, and deterministic gate pass rates. Formal benchmark claims still require pre-registered hypotheses, `k >= 3` trials, and `oracle`/`nop` discriminability checks.
+
+### Anonymized Reference Study: Local DGX Spark vs. Workstation GPU vs. Hosted Models
+Observed from a 5-wave map-reduce `nektos/act` DAG study (`oracle = 98/100`, `nop = 0/100`, 35 jobs, `n = 1` per arm) evaluating structured component research (Wave 1–2, 4 parallel tasks, 15 pts) and single-shot parametric CAD authoring (Wave 3–4, 240 s cap, 75 pts) on an anonymized hardware enclosure fixture:
+
+| Model Tier (Anonymized) | Wave 1–2 Map Research ( / 15) | Wave 1–2 Wall Time | Wave 1–2 Est. Cost | Wave 3–4 Single-Shot CAD ( / 75) | Wave 3–4 Wall Time |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| **Hosted Mid-Tier A** (`claude-sonnet-5-5`) | **15.0** | `31.0 s` | `$0.31` | 63 | `136.4 s` |
+| **Hosted Fast B** (`gpt-6-luna`) | **15.0** | `38.8 s` | subscription | 58 | `34.8 s` |
+| **Hosted Mid-Tier C** (`gpt-6.1-terra`) | **15.0** | `43.9 s` | subscription | 64 | `52.3 s` |
+| **Local Workstation 9B** (`nemotron-nano-9b-v2`, `$0`) | **15.0** | `295.4 s` | `$0.00` | — | — |
+| **Local Workstation 14B** (`qwen3-14b`, `$0`) | **12.5** | `273.2 s` | `$0.00` | 0 (timeout) | `240.1 s` |
+| **Local DGX Spark** (`GLM-5.3-Flash-EXL3`, `$0`) | **2.5** | `420.3 s` | `$0.00` | 0 (timeout) | `240.1 s` |
+
+**Measurable Routing Takeaways (DGX Spark & Local GPU Lanes):**
+- **Constrained map-extraction fits `$0` local models, but queue priority matters:** Under low-priority eval queuing (`priority 10`), the DGX Spark lane hit multi-turn tool-loop timeouts (`420.3 s` on Wave 1, `240.1 s` on Wave 3) whereas a dedicated workstation 9B model matched hosted frontier accuracy (`15.0/15`, zero hallucinations) at `$0` in `295.4 s`.
+- **Serialize local GPU lanes (`capacity: 1`):** Never interleave concurrent matrix jobs on a single local GPU or DGX Spark queue; sort fan-out by model and enforce `max-parallel: 1` per local GPU lane.
+- **Pair with Grafana/Mimir OTEL telemetry:** See [runbook.md](./runbook.md) for the exact PromQL queries tracking TTFT, TPOT, request duration, token burn, and queue starvation across DGX Spark, workstation, and hosted tiers.
+
+---
+
+## 4. Presence-Aware Dual-Node Topology (1× Spark + 1× Workstation GPU) & Multi-Harness Routing
+
+For a personal Foundry deployment with **one always-on Spark node** (`spark-node`, unified memory) and **one desktop workstation GPU** (`workstation-gpu`), the primary operational tension is keeping the author's interactive desktop silent and low-latency while still harvesting idle GPU hours for `$0` Foundry research DAGs, `code-reaper`, and free-eval matrices.
+
+### Dual-Node Role Split
+
+| Node | Hardware Profile | Interactive Role (`desktop-active=true`) | Away / Idle Role (`desktop-active=false`) |
+| --- | --- | --- | --- |
+| **`spark-node`** | Single unified-memory accelerator (e.g., DGX Spark) | Always-on `vLLM` (`--scheduling-policy priority`) serving long-context reasoning (`-10` interactive preempts `0`/`10` batch/eval) + baseline Foundry Actions/eval worker | Sustained long-context synthesis & eval lane |
+| **`workstation-gpu`** | Desktop workstation with discrete GPU | Reserved for the author's interactive desktop + fast local `llama-swap` 4B–14B models (`priority -10`); unattended batch/eval pods tainted off | Joins Foundry's Kueue & AI Gateway pool for fast `$0` Wave 1–2 map-extraction and overnight eval bursts |
+
+### How the Presence Signal Optimizes Both Planes
+
+A single desktop presence signal (`desktop-active=true|false`, emitted by the workstation's lock-screen / idle daemon) coordinates two independent control planes without manual intervention:
+
+1. **Compute / Scheduling Plane (Kubernetes + Kueue):**
+   - **Author present (`desktop-active=true`):** The workstation applies taint `foundry.example/desktop-active=true:NoSchedule` (and lowers `kubepods.slice` weight). Kueue admits `interactive-high` (`priority: 1000`) workloads that tolerate the taint and preempts `batch-deferrable` (`priority: 100`) jobs (`withinClusterQueue: LowerPriority`). New unattended Foundry Actions/eval pods spill onto `spark-node` or wait in `foundry-local-queue`.
+   - **Author away (`desktop-active=false`):** The taint clears. Queued `batch-deferrable` jobs immediately schedule onto `workstation-gpu` alongside `spark-node`, doubling effective local `$0` throughput while preserving `max-parallel: 1` per GPU lane.
+2. **Inference / API Plane (Envoy AI Gateway):**
+   - **Verified priority stamping:** An `EnvoyExtensionPolicy` Lua filter derives `x-vllm-priority` (`-10` interactive, `0` batch/Actions, `10` eval) and `x-foundry-traffic-class` from the verified token issuer, allowing `Client-Name` (`forgejo-actions`, `evals`) only to **lower** priority (never escalate).
+   - **Presence-aware workstation shedding:** While `desktop-active=true`, unattended `batch`/`eval` requests targeting `workstation-gpu` models (`personal/workstation/*`) are either steered to `spark-node` or fast-failed with `503 Service Unavailable` + `Retry-After` so background DAGs never trigger cold `llama-swap` VRAM loads during an interactive session.
+   - **Subscription vs. `$0` local isolation:** Hosted paid routes (`personal/codex-subscription/*`, `personal/anthropic-api/*`) are granted to interactive human devices and explicitly authorized workflows, while bulk unattended Forgejo/eval tokens are restricted to `$0` local lanes (`403` on paid routes by default).
+
+### Multi-Harness Mapping (`codex`, `pi`, `agy`, `claude`)
+
+Rather than maintaining separate provider credentials and rate-limit hacks inside every coding tool, all four coding harnesses route through the **same Envoy AI Gateway** (`https://ai-gateway.foundry.example.internal`) using a uniform `personal/<provider>/<model>` namespace and the same `Client-Name` traffic-class contract:
+
+| Harness | Wire Protocol & Gateway Path | Auth & Identity Pattern | Model Mapping Examples | Interactive vs. Foundry Traffic Class |
+| --- | --- | --- | --- | --- |
+| **Codex (`codex`)** | OpenAI Responses API (`/v1/responses`, `stream: true`, `store: false`) | Gateway bearer token (interactive device OIDC/JWT or scoped Foundry token); upstream `personal-codex` backend injects the gateway's own refreshed ChatGPT OAuth token + `chatgpt-account-id` | `personal/codex-subscription/gpt-6.2-astra`, `personal/spark-cluster-0/GLM-5.3-Flash-EXL3`, `personal/workstation/nemotron-nano-9b-v2` | Interactive CLI: `Client-Name: codex` (`-10`); headless Foundry Action: `Client-Name: forgejo-actions` (`0`) or `evals` (`10`) |
+| **Pi (`pi`)** | Multi-protocol per model (`openai-completions` → `/v1/chat/completions`, `openai-responses` → `/v1/responses`, `anthropic-messages` → `/anthropic/v1/messages`) | Device token exchanged for short-lived OIDC ID token (`RFC 8693`); gateway verifies `preferred_username` | Full catalog: `personal/spark-cluster-0/*`, `personal/workstation/*`, `personal/codex-subscription/*`, `personal/anthropic-api/*` | Interactive terminal: verified device issuer (`-10`); headless eval/DAG runner: `Client-Name: evals` (`10`) |
+| **Antigravity (`agy`)** | OpenAI-compatible (`/v1/chat/completions`, `/v1/responses`) or Anthropic-compatible (`/anthropic/v1/messages`) custom provider | Gateway bearer token via provider profile; never holds raw upstream vendor keys | Routes planning/synthesis to hosted/subscription tiers and map/lint subagents to `personal/spark-cluster-0/*` or `personal/workstation/*` | Interactive IDE/ACP session: `interactive` (`-10`); delegated batch/eval runs: `Client-Name: forgejo-actions` (`0`) / `evals` (`10`) |
+| **Claude Code (`claude`)** | Anthropic Messages API (`ANTHROPIC_BASE_URL=https://ai-gateway.foundry.example.internal/anthropic`) | `ANTHROPIC_AUTH_TOKEN=<gateway-token>`; gateway strips caller `Authorization` (`headerMutation.remove: [authorization]`) and injects upstream `x-api-key` | `personal/anthropic-api/claude-sonnet-5-5`, `personal/anthropic-api/claude-opus-5-5`, `personal/anthropic-api/claude-haiku-5-5` | Interactive CLI: `interactive` (`-10`); CI/eval invocations: `Client-Name: forgejo-actions` (`0`) / `evals` (`10`) |
+
+> **Why this scales to future harnesses:** Every harness speaks one of three standard wire protocols (`/v1/chat/completions`, `/v1/responses`, or `/anthropic/v1/messages`). Because model names, upstream credentials, OAuth refresh, priority headers, and OTEL metrics live in Envoy AI Gateway, onboarding a fifth harness is a client-side base-URL + token change with zero cluster manifest churn.
+
+See [runbook.md](./runbook.md#4-reference-manifests-envoy-ai-gateway-personal-codex-subscription--presence-aware-kueue) for the complete, Keystone-agnostic Kubernetes manifests (`AIGatewayRoute`, `AIServiceBackend`, `BackendSecurityPolicy`, `codex-oauth-refresh` CronJob, `EnvoyExtensionPolicy` Lua priority filter, and Kueue `ResourceFlavor`/`ClusterQueue`).
+
+---
+
+## 5. Standardized Foundry Measurement Benchmarks
+
+To evaluate both **infrastructure policy** (presence + priority + backoff) and **model-tier fit** (`workstation-gpu` 4B–14B vs. `spark-node` vs. hosted/subscription) without subjective vibes, Foundry standardizes three repeatable, oracle-graded benchmarks:
+
+| Benchmark | Primary Question | Deterministic Oracle / Gate | Target SLO | Best-Fit Model Tier |
+| --- | --- | --- | --- | --- |
+| **B1. Interactive Preemption & Harness Backoff** | When a human interacts while Actions/evals are running, does the unattended harness back off cleanly (`503` + `Retry-After`) so the human gets an immediate reply and the job still finishes later? | Synthetic 60s interactive chat probe during concurrent `research-dag` + eval load; historical missed-preemption minutes (`human_present == 1` & interactive TTFT `> 15 s` while batch/eval held a slot) | Interactive `first_reply` p95 `< 15 s` (vs. `~300 s` FIFO baseline); `missed_preemption_minutes_24h == 0`; interrupted-job recovery `>= 99%` | Priority `-10` (`interactive`) over `0` (`batch`) & `10` (`eval`) across both GPUs |
+| **B2. Static Website Authoring (`marketing` PR)** | Can a model build and ship a clean, responsive, self-contained static website (e.g., product release microsite) inside a Foundry PR? | Zero build/type errors; zero broken local links/assets; Playwright desktop (`1280×800`) + mobile (`390×844`) render with `0` `console.error`/`pageerror`; Lighthouse performance & accessibility gates ([lighthouse.ts](../e2e/src/lighthouse.ts)) | `100%` clean build + Playwright/Lighthouse pass; tracked by turns-to-green, wall time, and `$0` vs. hosted cost | Hosted/subscription (`codex-subscription`, `anthropic-api`) or `spark-node` with iterative repair |
+| **B3. JSON-Schema-Verified Issue Templates via MCP** | Can a fast local `workstation-gpu` model (`qwen3-4b`, `nemotron-nano-9b-v2`, `qwen3-14b`) call Forgejo MCP (`issue_write`) from local `pi` or a chat-bot account to create a schema-valid issue on the first try? | Forgejo REST API verification of created issue: `100%` JSON Schema compliance on required fields/enums, `0` MCP `4xx` retries, valid `ATIF-v1.8` trajectory | First-try MCP validity `>= 95%`; end-to-end prompt → issue URL `p50 < 5 s`, `p95 < 15 s` on warm `workstation-gpu` (`human_present == 1`); `<= 2` turns | Fast `$0` `workstation-gpu` 4B–14B (`llama-swap`, kept warm by presence signal) |
+
+### Harness Backoff Contract (Benchmark B1)
+When an interactive session preempts or saturates a local GPU lane, the gateway returns `503 Service Unavailable` (or `429`) with `Retry-After: 30`. Unattended Foundry harnesses (`Client-Name: forgejo-actions` or `evals`) **MUST**:
+1. **Honor `Retry-After`** with bounded jittered backoff (e.g., up to 15 minutes total wait) rather than failing fast after short fixed retries (2/4/8 s).
+2. **Checkpoint progress in `ATIF-v1.8`** before exiting if the backoff window expires, so the next scheduled pass or supervisor sweep resumes without losing completed DAG stages.
+3. **Never escalate priority** (`Client-Name` can only downgrade priority in Envoy Lua).
+
+See [runbook.md](./runbook.md#5-standardized-benchmark-promql--ab-measurement-protocol) for the exact Grafana/Mimir PromQL queries (including historical missed-preemption detection, MCP `4xx`/`5xx` rate, and warm workstation TTFT) and the 15-minute A/B test protocol.
+

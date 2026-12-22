@@ -1,0 +1,65 @@
+{
+  "defaults": {
+    "owner": "foundry-admin",
+    "private": false,
+    "default_branch": "main",
+    "has_actions": true,
+    "branch_protection": {
+      "branch_name": "main",
+      "enable_push": true,
+      "enable_push_whitelist": true,
+      "push_whitelist_usernames": ["foundry-admin"],
+      "enable_merge_whitelist": true,
+      "merge_whitelist_usernames": ["foundry-admin"],
+      "required_approvals": 1,
+      "dismiss_stale_approvals": true,
+      "block_on_rejected_reviews": true,
+      "block_on_outdated_branch": true,
+      "block_on_official_review_requests": true,
+      "require_signed_commits": false
+    }
+  },
+  "repositories": [
+    {
+      "name": "wiki",
+      "description": "Foundry knowledge base and operational wiki",
+      "files": {
+        "CODEOWNERS": "# Declaratively managed by Foundry repo reconciler\n* @foundry-admin\n",
+        ".forgejo/ISSUE_TEMPLATE/wiki-entry.yaml": "name: Wiki Entry Proposal\ndescription: Propose or update a knowledge-base article in the Foundry wiki\ntitle: \"[Wiki]: \"\nlabels: [\"wiki\", \"documentation\"]\nbody:\n  - type: input\n    id: topic\n    attributes:\n      label: Topic / Page Slug\n      placeholder: e.g. runbooks/forgejo-actions\n    validations:\n      required: true\n  - type: dropdown\n    id: category\n    attributes:\n      label: Knowledge Category\n      options:\n        - Runbook\n        - Architecture\n        - Onboarding\n        - Reference\n    validations:\n      required: true\n  - type: textarea\n    id: summary\n    attributes:\n      label: Summary & Key Takeaways\n      placeholder: Concise summary of the documentation change\n    validations:\n      required: true\n",
+        "src/legacy-unused.js": "// @foundry-reaper: dead-code\n// Deprecated helper seeded for scheduled/manual Code Reaper cleanup verification.\nexport function deprecatedNoop() {\n  return null;\n}\n"
+      },
+      "file_refs": {
+        ".forgejo/workflows/code-reaper.yaml": "code-reaper.yaml"
+      }
+    },
+    {
+      "name": "research",
+      "description": "Foundry research questions, evidence, and experiments",
+      "labels": [
+        {
+          "name": "research-question",
+          "color": "#1d76db",
+          "description": "Structured research question (RQ-XXXX)"
+        },
+        {
+          "name": "dag:deep-research",
+          "color": "#5319e7",
+          "description": "Trigger 3-stage Deep Research DAG (plan -> evidence fan-out -> synthesize)"
+        },
+        {
+          "name": "dag:contemporary-research",
+          "color": "#0e8a16",
+          "description": "Trigger 2-stage Contemporary Research DAG (scan -> brief)"
+        }
+      ],
+      "files": {
+        "CODEOWNERS": "# Declaratively managed by Foundry repo reconciler\n* @foundry-admin\n/questions/ @foundry-admin\n",
+        ".forgejo/ISSUE_TEMPLATE/deep-research.yaml": "name: Deep Research (3-Stage DAG)\ndescription: Launch the 3-stage Deep Research map-reduce DAG (plan -> evidence fan-out -> synthesize) with ATIF-v1.8 evidence\ntitle: \"RQ [Deep]: \"\nlabels: [\"research-question\", \"dag:deep-research\"]\nbody:\n  - type: textarea\n    id: question\n    attributes:\n      label: Research Question\n      placeholder: What architectural or empirical question requires multi-subquestion evidence?\n    validations:\n      required: true\n  - type: dropdown\n    id: data_boundary\n    attributes:\n      label: Data Boundary\n      options:\n        - self-hosted-only\n        - sanitized-external-ok\n    validations:\n      required: true\n  - type: textarea\n    id: acceptance\n    attributes:\n      label: Done When (Acceptance Criteria)\n      placeholder: Reproducible artifacts, ATIF-v1.8 trajectory, and human review criteria\n    validations:\n      required: true\n",
+        ".forgejo/ISSUE_TEMPLATE/contemporary-research.yaml": "name: Contemporary Research (2-Stage Brief)\ndescription: Launch the fast 2-stage Contemporary Research DAG (scan -> brief) with ATIF-v1.8 evidence\ntitle: \"RQ [Contemporary]: \"\nlabels: [\"research-question\", \"dag:contemporary-research\"]\nbody:\n  - type: textarea\n    id: question\n    attributes:\n      label: Contemporary Question\n      placeholder: What current ecosystem or tooling question needs a rapid landscape brief?\n    validations:\n      required: true\n  - type: dropdown\n    id: data_boundary\n    attributes:\n      label: Data Boundary\n      options:\n        - sanitized-external-ok\n        - self-hosted-only\n    validations:\n      required: true\n  - type: textarea\n    id: acceptance\n    attributes:\n      label: Done When (Acceptance Criteria)\n      placeholder: Concise brief, ATIF-v1.8 trajectory, and human review criteria\n    validations:\n      required: true\n"
+      },
+      "file_refs": {
+        ".forgejo/workflows/research-dag.yaml": "research-dag.yaml"
+      }
+    }
+  ]
+}

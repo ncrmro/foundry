@@ -1,0 +1,260 @@
+#!/usr/bin/env node
+/**
+ * Declarative Forgejo repository reconciler and read-only drift auditor.
+ *
+ * Zero-dependency Node.js ESM (Node >= 20 native fetch + parseArgs) so it runs
+ * identically locally, in CI, and in minimal `node:22-alpine` K8s Jobs.
+ * Modes:
+ *   - reconcile (default): create missing repos and remediate declared drift.
+ *   - audit: read-only check; exits 0 if in sync, 2 if drift is detected, 1 on error.
+ */
+
+import fs from "node:fs";
+import path from "node:path";
+import { parseArgs } from "node:util";
+
+async function api(baseUrl, token, method, apiPath, payload = null, allow404 = false) {
+  const url = `${baseUrl.replace(/\/+$/, "")}/api/v1${apiPath}`;
+  const headers = { Accept: "application/json", Authorization: `token ${token}` };
+  const init = { method, headers, signal: AbortSignal.timeout(15_000) };
+  if (payload !== null) {
+    headers["Content-Type"] = "application/json";
+    init.body = JSON.stringify(payload);
+  }
+  const resp = await fetch(url, init);
+  if (allow404 && resp.status === 404) return null;
+  const raw = await resp.text();
+  if (!resp.ok) {
+    throw new Error(`Forgejo API ${method} ${apiPath} failed (${resp.status}): ${raw}`);
+  }
+  return raw ? JSON.parse(raw) : null;
+}
+
+function mergeSpec(defaults, repo) {
+  const merged = { ...defaults, ...repo };
+  if (defaults.branch_protection || repo.branch_protection) {
+    merged.branch_protection = {
+      ...(defaults.branch_protection ?? {}),
+      ...(repo.branch_protection ?? {}),
+    };
+  }
+  return merged;
+}
+
+function normalizeList(val) {
+  if (Array.isArray(val)) return [...val].sort();
+  return val == null ? [] : [val];
+}
+
+function listsEqual(a, b) {
+  const na = normalizeList(a);
+  const nb = normalizeList(b);
+  return na.length === nb.length && na.every((v, i) => v === nb[i]);
+}
+
+async function reconcileRepo(baseUrl, token, spec, currentUser, mode, specDir) {
+  const { owner, name } = spec;
+  const rp = `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}`;
+  const defaultBranch = spec.default_branch ?? "main";
+  const result = { repo: `${owner}/${name}`, drift: [], actions: [], status: "in_sync" };
+
+  let repo = await api(baseUrl, token, "GET", rp, null, true);
+  if (repo === null) {
+    result.drift.push("repo_missing");
+    if (mode !== "reconcile") {
+      result.status = "drift_detected";
+      return result;
+    }
+    const createPath =
+      owner === currentUser ? "/user/repos" : `/admin/users/${encodeURIComponent(owner)}/repos`;
+    repo = await api(baseUrl, token, "POST", createPath, {
+      name,
+      description: spec.description ?? "",
+      private: Boolean(spec.private ?? false),
+      auto_init: true,
+      default_branch: defaultBranch,
+      readme: "Default",
+    });
+    result.actions.push("created_repo");
+  }
+
+  // 1. Repository settings
+  const desiredSettings = {
+    description: spec.description ?? "",
+    private: Boolean(spec.private ?? false),
+    default_branch: defaultBranch,
+    has_actions: Boolean(spec.has_actions ?? true),
+  };
+  const patch = Object.fromEntries(
+    Object.entries(desiredSettings).filter(([k, v]) => repo[k] !== v)
+  );
+  if (Object.keys(patch).length > 0) {
+    const keys = Object.keys(patch).sort().join(",");
+    result.drift.push(`repo_settings:${keys}`);
+    if (mode === "reconcile") {
+      await api(baseUrl, token, "PATCH", rp, patch);
+      result.actions.push(`updated_repo_settings:${keys}`);
+    }
+  }
+
+  // 2. Managed files (inline `files` + relative `file_refs` resolved from specDir)
+  const managedFiles = { ...(spec.files ?? {}) };
+  for (const [relPath, refName] of Object.entries(spec.file_refs ?? {})) {
+    managedFiles[relPath] = fs.readFileSync(path.join(specDir, refName), "utf-8");
+  }
+
+  for (const [relPath, desired] of Object.entries(managedFiles)) {
+    const encodedRel = relPath.split("/").map(encodeURIComponent).join("/");
+    const ep = `${rp}/contents/${encodedRel}`;
+    const existing = await api(
+      baseUrl,
+      token,
+      "GET",
+      `${ep}?ref=${encodeURIComponent(defaultBranch)}`,
+      null,
+      true
+    );
+    if (existing === null) {
+      result.drift.push(`file:${relPath}_missing`);
+      if (mode === "reconcile") {
+        await api(baseUrl, token, "POST", ep, {
+          branch: defaultBranch,
+          content: Buffer.from(desired, "utf-8").toString("base64"),
+          message: `chore: seed ${relPath} via Foundry reconciler`,
+        });
+        result.actions.push(`created_file:${relPath}`);
+      }
+    } else {
+      const actual = Buffer.from(existing.content ?? "", "base64").toString("utf-8");
+      if (actual !== desired) {
+        result.drift.push(`file:${relPath}_drifted`);
+        if (mode === "reconcile") {
+          await api(baseUrl, token, "PUT", ep, {
+            branch: defaultBranch,
+            content: Buffer.from(desired, "utf-8").toString("base64"),
+            message: `chore: reconcile ${relPath} via Foundry reconciler`,
+            sha: existing.sha,
+          });
+          result.actions.push(`updated_file:${relPath}`);
+        }
+      }
+    }
+  }
+
+  // 2b. Repository labels (used by issue templates for DAG routing)
+  const desiredLabels = spec.labels ?? [];
+  if (desiredLabels.length > 0) {
+    const existingList = (await api(baseUrl, token, "GET", `${rp}/labels`)) ?? [];
+    const existingNames = new Set(existingList.map((l) => l.name));
+    for (const lbl of desiredLabels) {
+      if (!existingNames.has(lbl.name)) {
+        result.drift.push(`label:${lbl.name}_missing`);
+        if (mode === "reconcile") {
+          await api(baseUrl, token, "POST", `${rp}/labels`, {
+            name: lbl.name,
+            color: lbl.color ?? "#1d76db",
+            description: lbl.description ?? "",
+          });
+          result.actions.push(`created_label:${lbl.name}`);
+        }
+      }
+    }
+  }
+
+  // 3. Branch protection
+  const bpSpec = spec.branch_protection;
+  if (bpSpec) {
+    const branch = bpSpec.branch_name ?? defaultBranch;
+    const bpPayload = { ...bpSpec, branch_name: branch, rule_name: bpSpec.rule_name ?? branch };
+    const bpPath = `${rp}/branch_protections/${encodeURIComponent(branch)}`;
+    const existingBp = await api(baseUrl, token, "GET", bpPath, null, true);
+    if (existingBp === null) {
+      result.drift.push(`branch_protection_missing:${branch}`);
+      if (mode === "reconcile") {
+        await api(baseUrl, token, "POST", `${rp}/branch_protections`, bpPayload);
+        result.actions.push(`created_branch_protection:${branch}`);
+      }
+    } else {
+      const driftedKeys = Object.entries(bpSpec)
+        .filter(([k, want]) => {
+          if (k === "branch_name") return false;
+          return Array.isArray(want) ? !listsEqual(existingBp[k], want) : existingBp[k] !== want;
+        })
+        .map(([k]) => k)
+        .sort();
+      if (driftedKeys.length > 0) {
+        const keys = driftedKeys.join(",");
+        result.drift.push(`branch_protection_drifted:${branch}:${keys}`);
+        if (mode === "reconcile") {
+          await api(baseUrl, token, "PATCH", bpPath, bpPayload);
+          result.actions.push(`updated_branch_protection:${branch}:${keys}`);
+        }
+      }
+    }
+  }
+
+  if (result.drift.length > 0) {
+    result.status = mode === "reconcile" ? "reconciled" : "drift_detected";
+  }
+  return result;
+}
+
+async function main() {
+  const { values } = parseArgs({
+    options: {
+      spec: { type: "string", default: process.env.REPOS_SPEC ?? "config/repos.json" },
+      mode: { type: "string", default: process.env.RECONCILE_MODE ?? "reconcile" },
+      url: { type: "string", default: process.env.FORGEJO_URL ?? "http://127.0.0.1:3000" },
+      token: { type: "string", default: process.env.FORGEJO_TOKEN ?? "" },
+    },
+  });
+
+  if (values.mode !== "reconcile" && values.mode !== "audit") {
+    console.error(`ERROR: --mode must be "reconcile" or "audit", got "${values.mode}".`);
+    process.exit(1);
+  }
+  if (!values.token) {
+    console.error("ERROR: FORGEJO_TOKEN (or --token) is required.");
+    process.exit(1);
+  }
+
+  const realSpec = fs.realpathSync(values.spec);
+  const specDir = path.dirname(realSpec);
+  const doc = JSON.parse(fs.readFileSync(realSpec, "utf-8"));
+  const defaults = doc.defaults ?? {};
+  const repos = (doc.repositories ?? []).map((r) => mergeSpec(defaults, r));
+  if (repos.length === 0) {
+    console.error(`ERROR: No repositories defined in ${values.spec}.`);
+    process.exit(1);
+  }
+
+  const me = await api(values.url, values.token, "GET", "/user");
+  const currentUser = me?.login ?? me?.username ?? "";
+  if (!currentUser) {
+    console.error("ERROR: Unable to determine authenticated Forgejo user.");
+    process.exit(1);
+  }
+
+  const results = [];
+  for (const r of repos) {
+    results.push(await reconcileRepo(values.url, values.token, r, currentUser, values.mode, specDir));
+  }
+
+  const driftCount = results.filter((r) => r.drift.length > 0).length;
+  console.log(
+    `[foundry-reconcile] mode=${values.mode} user=${currentUser} repos=${results.length} drift=${driftCount}`
+  );
+  for (const r of results) {
+    console.log(
+      `  - ${r.repo}: status=${r.status} ` +
+        `drift=[${r.drift.join(", ") || "none"}] ` +
+        `actions=[${r.actions.join(", ") || "none"}]`
+    );
+  }
+  process.exit(values.mode === "audit" && driftCount > 0 ? 2 : 0);
+}
+
+main().catch((err) => {
+  console.error(err?.message ?? err);
+  process.exit(1);
+});

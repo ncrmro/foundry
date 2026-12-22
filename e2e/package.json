@@ -1,0 +1,19 @@
+{
+  "name": "@foundry/e2e",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "test": "playwright test --project=chromium",
+    "test:evidence": "E2E_EVIDENCE=1 playwright test --project=chromium",
+    "test:lighthouse": "E2E_EVIDENCE=1 E2E_LIGHTHOUSE=1 playwright test --project=chromium",
+    "test:release": "E2E_EVIDENCE=1 playwright test --project=release",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.52.0",
+    "@types/node": "^22.0.0",
+    "lighthouse": "^12.4.0",
+    "typescript": "^5.8.0"
+  }
+}

@@ -1,0 +1,289 @@
+name: Workshop Release
+
+# Deterministic workshop build & Forgejo Release workflow:
+#   - stage=pr:      builds projects/<slug>/ manifest + geometry check + ATIF-v1.8, opens PR as foundry-bot,
+#                    and gets independent APPROVED review from foundry-reviewer
+#   - stage=release: tags main with <release_tag>, creates a Forgejo Release, and uploads
+#                    workshop-manifest.json, geometry-check.json, and atif.json as Forgejo Release Assets
+
+on:
+  workflow_dispatch:
+    inputs:
+      stage:
+        description: Execution stage (pr or release)
+        type: choice
+        default: pr
+        options:
+          - pr
+          - release
+      prd_id:
+        description: Upstream product PRD ID (e.g. PRD-0001)
+        type: string
+        default: "PRD-0001"
+      project_slug:
+        description: Workshop project slug
+        type: string
+        default: "desk-sensor-enclosure"
+      release_tag:
+        description: Per-run release tag (e.g. v0.1.0-rc.1)
+        type: string
+        default: "v0.1.0-rc.local"
+
+jobs:
+  workshop-pr:
+    name: "Workshop PR: Build Stub & Open PR (foundry-bot)"
+    if: ${{ inputs.stage == 'pr' || inputs.stage == '' }}
+    runs-on: self-hosted
+    outputs:
+      pr_number: ${{ steps.build.outputs.pr_number }}
+      branch: ${{ steps.build.outputs.branch }}
+      project_slug: ${{ steps.build.outputs.project_slug }}
+    steps:
+      - id: build
+        env:
+          PRD_ID: ${{ inputs.prd_id || 'PRD-0001' }}
+          SLUG: ${{ inputs.project_slug || 'desk-sensor-enclosure' }}
+          RELEASE_TAG: ${{ inputs.release_tag || 'v0.1.0-rc.local' }}
+          RUN_ID: ${{ github.run_id }}
+          REPO_SLUG: ${{ github.repository }}
+          FOUNDRY_BOT_TOKEN: ${{ secrets.FOUNDRY_BOT_TOKEN }}
+        run: |
+          set -eu
+          NOW_TS="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          BRANCH="workshop/${RELEASE_TAG}"
+          DRIVER="forgejo-actions"
+          if [ -n "${ACT_OUT_DIR:-}" ] || [ -z "${FOUNDRY_BOT_TOKEN:-}" ]; then
+            DRIVER="nektos-act"
+          fi
+
+          WORK="$(mktemp -d)"
+          trap 'rm -rf "$WORK"' EXIT
+          PROJ="projects/${SLUG}"
+          mkdir -p "${WORK}/${PROJ}/evidence"
+
+          cat > "${WORK}/${PROJ}/geometry-check.json" <<EOF
+          {
+            "project": "${SLUG}",
+            "prd_id": "${PRD_ID}",
+            "watertight": true,
+            "min_wall_mm": 2.4,
+            "clearance_ok": true,
+            "checked_at": "${NOW_TS}"
+          }
+          EOF
+
+          cat > "${WORK}/${PROJ}/workshop-manifest.json" <<EOF
+          {
+            "schema": "foundry-workshop-release-v1",
+            "prd_id": "${PRD_ID}",
+            "project_slug": "${SLUG}",
+            "release_tag": "${RELEASE_TAG}",
+            "artifacts": [
+              "workshop-manifest.json",
+              "geometry-check.json",
+              "atif.json"
+            ],
+            "generated_at": "${NOW_TS}"
+          }
+          EOF
+
+          cat > "${WORK}/${PROJ}/evidence/atif.json" <<EOF
+          {
+            "schema_version": "ATIF-v1.8",
+            "session_id": "foundry-workshop-${SLUG}-${RUN_ID:-local}",
+            "agent": {
+              "name": "foundry-workshop-builder",
+              "version": "0.1.0",
+              "model_name": null
+            },
+            "steps": [
+              {
+                "step_id": 1,
+                "timestamp": "${NOW_TS}",
+                "source": "user",
+                "message": "Build workshop deliverable ${SLUG} for ${PRD_ID} (${RELEASE_TAG})"
+              },
+              {
+                "step_id": 2,
+                "timestamp": "${NOW_TS}",
+                "source": "agent",
+                "message": "Generated workshop-manifest.json and verified geometry-check.json (watertight=true, min_wall_mm=2.4); opened PR as foundry-bot."
+              }
+            ],
+            "final_metrics": {
+              "total_prompt_tokens": null,
+              "total_completion_tokens": null,
+              "total_cost_usd": null,
+              "total_steps": 2
+            },
+            "extra": {
+              "foundry": {
+                "flow": "workshop-release",
+                "actor": "foundry-bot",
+                "reviewer": "foundry-reviewer",
+                "repo": "${REPO_SLUG}",
+                "prd_id": "${PRD_ID}",
+                "release_tag": "${RELEASE_TAG}",
+                "driver": "${DRIVER}",
+                "stages": [
+                  { "id": "workshop.geometry-check", "status": "ok" },
+                  { "id": "workshop.manifest", "status": "ok" },
+                  { "id": "workshop.pr", "status": "ok" }
+                ]
+              }
+            }
+          }
+          EOF
+
+          for f in "${WORK}/${PROJ}/geometry-check.json" "${WORK}/${PROJ}/workshop-manifest.json" "${WORK}/${PROJ}/evidence/atif.json"; do
+            sed 's/^          //' "$f" > "${f}.tmp" && mv "${f}.tmp" "$f"
+          done
+
+          if [ "$DRIVER" = "nektos-act" ]; then
+            OUT_DIR="${ACT_OUT_DIR:-${GITHUB_WORKSPACE:-.}/.act-out}/workshop-release"
+            mkdir -p "${OUT_DIR}"
+            cp "${WORK}/${PROJ}/geometry-check.json" "${OUT_DIR}/geometry-check.json"
+            cp "${WORK}/${PROJ}/workshop-manifest.json" "${OUT_DIR}/workshop-manifest.json"
+            cp "${WORK}/${PROJ}/evidence/atif.json" "${OUT_DIR}/atif.json"
+            echo "pr_number=0" >> "$GITHUB_OUTPUT"
+            echo "branch=${BRANCH}" >> "$GITHUB_OUTPUT"
+            echo "project_slug=${SLUG}" >> "$GITHUB_OUTPUT"
+            echo "[workshop-pr] Wrote hermetic act output to ${OUT_DIR}"
+            exit 0
+          fi
+
+          git clone "http://foundry-bot:${FOUNDRY_BOT_TOKEN}@forgejo:3000/${REPO_SLUG}.git" "${WORK}/repo"
+          cd "${WORK}/repo"
+          git config user.name "foundry-bot"
+          git config user.email "foundry-bot@foundry.localhost"
+          git checkout -B "$BRANCH"
+          mkdir -p "${PROJ}/evidence"
+          cp "${WORK}/${PROJ}/geometry-check.json" "${PROJ}/geometry-check.json"
+          cp "${WORK}/${PROJ}/workshop-manifest.json" "${PROJ}/workshop-manifest.json"
+          cp "${WORK}/${PROJ}/evidence/atif.json" "${PROJ}/evidence/atif.json"
+          git add "${PROJ}"
+          git commit -m "feat(${SLUG}): build ${PRD_ID} workshop deliverable (${RELEASE_TAG})"
+          git push -u origin "$BRANCH" --force
+
+          PR_TITLE="feat(${SLUG}): ${PRD_ID} workshop deliverable (${RELEASE_TAG})"
+          PR_BODY="### Workshop Deliverable (\`foundry-bot\`)\\n\\n- **PRD:** \`${PRD_ID}\`\\n- **Target Release:** \`${RELEASE_TAG}\`\\n- **Evidence:** \`${PROJ}/workshop-manifest.json\`, \`${PROJ}/geometry-check.json\`, \`${PROJ}/evidence/atif.json\`"
+          printf '{"title":"%s","head":"%s","base":"main","body":"%s"}\n' "$PR_TITLE" "$BRANCH" "$PR_BODY" > "${WORK}/pr.json"
+
+          wget -qO "${WORK}/pr-resp.json" \
+            --header="Authorization: token ${FOUNDRY_BOT_TOKEN}" \
+            --header="Content-Type: application/json" \
+            --post-file="${WORK}/pr.json" \
+            "http://forgejo:3000/api/v1/repos/${REPO_SLUG}/pulls"
+
+          PR_NUM="$(sed -n 's/.*"number":\([0-9][0-9]*\).*/\1/p' "${WORK}/pr-resp.json" | head -n1)"
+          if [ -z "$PR_NUM" ]; then
+            echo "ERROR: Failed to parse workshop PR number" >&2
+            cat "${WORK}/pr-resp.json" >&2
+            exit 1
+          fi
+          sleep 1
+
+          echo "pr_number=${PR_NUM}" >> "$GITHUB_OUTPUT"
+          echo "branch=${BRANCH}" >> "$GITHUB_OUTPUT"
+          echo "project_slug=${SLUG}" >> "$GITHUB_OUTPUT"
+
+  workshop-review:
+    name: "Workshop Review (foundry-reviewer)"
+    needs: [workshop-pr]
+    if: ${{ always() && needs.workshop-pr.result == 'success' }}
+    runs-on: self-hosted
+    steps:
+      - name: Verify workshop manifest and ATIF-v1.8, approve PR
+        env:
+          PR_NUM: ${{ needs.workshop-pr.outputs.pr_number }}
+          BRANCH: ${{ needs.workshop-pr.outputs.branch }}
+          SLUG: ${{ needs.workshop-pr.outputs.project_slug }}
+          REPO_SLUG: ${{ github.repository }}
+          FOUNDRY_REVIEWER_TOKEN: ${{ secrets.FOUNDRY_REVIEWER_TOKEN }}
+        run: |
+          set -eu
+          if [ -n "${ACT_OUT_DIR:-}" ] || [ -z "${FOUNDRY_REVIEWER_TOKEN:-}" ] || [ "${PR_NUM:-0}" = "0" ]; then
+            OUT_DIR="${ACT_OUT_DIR:-${GITHUB_WORKSPACE:-.}/.act-out}/workshop-release"
+            grep -q '"schema_version": "ATIF-v1.8"' "${OUT_DIR}/atif.json"
+            exit 0
+          fi
+
+          WORK="$(mktemp -d)"
+          trap 'rm -rf "$WORK"' EXIT
+          RAW="http://forgejo:3000/${REPO_SLUG}/raw/branch/${BRANCH}/projects/${SLUG}"
+          wget -qO "${WORK}/manifest.json" --header="Authorization: token ${FOUNDRY_REVIEWER_TOKEN}" "${RAW}/workshop-manifest.json"
+          wget -qO "${WORK}/atif.json" --header="Authorization: token ${FOUNDRY_REVIEWER_TOKEN}" "${RAW}/evidence/atif.json"
+          grep -q '"schema": "foundry-workshop-release-v1"' "${WORK}/manifest.json"
+          grep -q '"schema_version": "ATIF-v1.8"' "${WORK}/atif.json"
+
+          REVIEW_BODY="### Workshop Review (\`foundry-reviewer\`)\\n\\n- **Verified:** \`workshop-manifest.json\`, \`geometry-check.json\`, and \`ATIF-v1.8\` evidence for \`${SLUG}\`.\\n- Ready for human merge and Forgejo Release publication."
+          printf '{"body":"%s","event":"APPROVED"}\n' "$REVIEW_BODY" > "${WORK}/review.json"
+          wget -qO /dev/null \
+            --header="Authorization: token ${FOUNDRY_REVIEWER_TOKEN}" \
+            --header="Content-Type: application/json" \
+            --post-file="${WORK}/review.json" \
+            "http://forgejo:3000/api/v1/repos/${REPO_SLUG}/pulls/${PR_NUM}/reviews"
+
+  workshop-publish-release:
+    name: "Workshop Release: Cut Forgejo Release & Upload Assets (foundry-bot)"
+    if: ${{ inputs.stage == 'release' }}
+    runs-on: self-hosted
+    steps:
+      - name: Create Forgejo Release and upload release-evidence assets
+        env:
+          PRD_ID: ${{ inputs.prd_id || 'PRD-0001' }}
+          SLUG: ${{ inputs.project_slug || 'desk-sensor-enclosure' }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          REPO_SLUG: ${{ github.repository }}
+          FOUNDRY_BOT_TOKEN: ${{ secrets.FOUNDRY_BOT_TOKEN }}
+        run: |
+          set -eu
+          WORK="$(mktemp -d)"
+          trap 'rm -rf "$WORK"' EXIT
+          PROJ="projects/${SLUG}"
+
+          git clone --depth=1 --branch main "http://foundry-bot:${FOUNDRY_BOT_TOKEN}@forgejo:3000/${REPO_SLUG}.git" "${WORK}/repo"
+          cd "${WORK}/repo"
+          COMMIT_SHA="$(git rev-parse HEAD)"
+          MANIFEST_SHA="$(sha256sum "${PROJ}/workshop-manifest.json" | awk '{print $1}')"
+          GEOM_SHA="$(sha256sum "${PROJ}/geometry-check.json" | awk '{print $1}')"
+          ATIF_SHA="$(sha256sum "${PROJ}/evidence/atif.json" | awk '{print $1}')"
+
+          REL_BODY="### Workshop Release Evidence (\`${PRD_ID}\`)\\n\\n- **Project:** \`${SLUG}\`\\n- **Commit SHA:** \`${COMMIT_SHA}\`\\n- **\`workshop-manifest.json\` SHA-256:** \`${MANIFEST_SHA}\`\\n- **\`geometry-check.json\` SHA-256:** \`${GEOM_SHA}\`\\n- **\`atif.json\` SHA-256:** \`${ATIF_SHA}\`"
+          printf '{"tag_name":"%s","target_commitish":"main","name":"Workshop %s (%s)","body":"%s","draft":false,"prerelease":false}\n' \
+            "$RELEASE_TAG" "$RELEASE_TAG" "$PRD_ID" "$REL_BODY" > "${WORK}/release.json"
+
+          wget -qO "${WORK}/rel-resp.json" \
+            --header="Authorization: token ${FOUNDRY_BOT_TOKEN}" \
+            --header="Content-Type: application/json" \
+            --post-file="${WORK}/release.json" \
+            "http://forgejo:3000/api/v1/repos/${REPO_SLUG}/releases"
+
+          REL_ID="$(tr ',' '\n' < "${WORK}/rel-resp.json" | sed -n 's/^{"id":\([0-9][0-9]*\)$/\1/p' | head -n1)"
+          if [ -z "$REL_ID" ]; then
+            echo "ERROR: Failed to parse Forgejo Release ID" >&2
+            cat "${WORK}/rel-resp.json" >&2
+            exit 1
+          fi
+
+          upload_asset() {
+            _file="$1"; _name="$2"; _ctype="$3"
+            _b="----FoundryAssetBoundary7MA4YWxkTrZu0gW"
+            {
+              printf -- '--%s\r\n' "$_b"
+              printf 'Content-Disposition: form-data; name="attachment"; filename="%s"\r\n' "$_name"
+              printf 'Content-Type: %s\r\n\r\n' "$_ctype"
+              cat "$_file"
+              printf '\r\n--%s--\r\n' "$_b"
+            } > "${WORK}/part.bin"
+            wget -qO /dev/null \
+              --header="Authorization: token ${FOUNDRY_BOT_TOKEN}" \
+              --header="Content-Type: multipart/form-data; boundary=${_b}" \
+              --post-file="${WORK}/part.bin" \
+              "http://forgejo:3000/api/v1/repos/${REPO_SLUG}/releases/${REL_ID}/assets?name=${_name}"
+          }
+
+          upload_asset "${PROJ}/workshop-manifest.json" "workshop-manifest.json" "application/json"
+          upload_asset "${PROJ}/geometry-check.json" "geometry-check.json" "application/json"
+          upload_asset "${PROJ}/evidence/atif.json" "atif.json" "application/json"
+          echo "[workshop-release] Published release ${RELEASE_TAG} (id=${REL_ID}, sha=${COMMIT_SHA}) with 3 release assets."

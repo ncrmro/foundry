@@ -1,0 +1,52 @@
+{
+  "schema_version": "ATIF-v1.8",
+  "session_id": "foundry-contemporary-research-rq-0002",
+  "agent": {
+    "name": "foundry-research-dag",
+    "version": "0.1.0",
+    "model_name": null
+  },
+  "steps": [
+    {
+      "step_id": 1,
+      "timestamp": "2026-12-22T00:00:00Z",
+      "source": "user",
+      "message": "RQ-0002 (contemporary-research): What is the current ecosystem consensus on lowest-common-denominator CI workflow portability across Forgejo Actions, GitHub Actions, and nektos/act?"
+    },
+    {
+      "step_id": 2,
+      "timestamp": "2026-12-22T00:00:02Z",
+      "source": "agent",
+      "message": "Stage contemporary.scan: Surveyed current runner capabilities across Forgejo runner 13.0.0 (self-hosted:host), nektos/act 0.2.97, and GitHub Actions under data_boundary=sanitized-external-ok."
+    },
+    {
+      "step_id": 3,
+      "timestamp": "2026-12-22T00:00:04Z",
+      "source": "agent",
+      "message": "Stage contemporary.brief: Compiled concise contemporary landscape brief, dag.json (eval-dag-v1), and ATIF-v1.8 leaf trajectory; opened PR as foundry-bot awaiting human review from @foundry-admin."
+    }
+  ],
+  "final_metrics": {
+    "total_prompt_tokens": null,
+    "total_completion_tokens": null,
+    "total_cost_usd": null,
+    "total_steps": 3
+  },
+  "extra": {
+    "foundry": {
+      "flow": "contemporary-research",
+      "actor": "foundry-bot",
+      "reviewer": "foundry-reviewer",
+      "repo": "foundry-admin/research",
+      "issue_number": 2,
+      "data_boundary": "sanitized-external-ok",
+      "driver": "forgejo-actions",
+      "stages": [
+        { "id": "classify", "status": "ok" },
+        { "id": "contemporary.scan", "status": "ok" },
+        { "id": "contemporary.brief", "status": "ok" },
+        { "id": "publish-pr", "status": "ok" }
+      ]
+    }
+  }
+}

@@ -1,0 +1,14 @@
+{
+  "inputs": {
+    "stage": "pr",
+    "prd_id": "PRD-0001",
+    "release_tag": "v0.1.0-rc.local",
+    "workshop_tag": "v0.1.0-rc.local",
+    "workshop_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "workshop_manifest_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "workshop_release_url": "http://127.0.0.1:3000/foundry-admin/workshop/releases/tag/v0.1.0-rc.local"
+  },
+  "repository": {
+    "full_name": "foundry-admin/marketing"
+  }
+}

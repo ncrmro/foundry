@@ -1,0 +1,33 @@
+{
+  "schema": "eval-dag-v1",
+  "v": 1,
+  "eval_id": "RQ-0002-contemporary-research",
+  "issue": "foundry-admin/research#2",
+  "data_boundary": "sanitized-external-ok",
+  "stages": [
+    {
+      "id": "classify",
+      "run": "research-dag.yaml#classify",
+      "emits": "flow=contemporary-research",
+      "depends_on": []
+    },
+    {
+      "id": "contemporary.scan",
+      "run": "research-dag.yaml#contemporary-scan",
+      "artifact": "questions/RQ-0002-contemporary-research/evidence/scan.json",
+      "depends_on": ["classify"]
+    },
+    {
+      "id": "contemporary.brief",
+      "run": "research-dag.yaml#contemporary-brief",
+      "artifact": "questions/RQ-0002-contemporary-research/evidence/atif.json",
+      "depends_on": ["contemporary.scan"]
+    },
+    {
+      "id": "publish-pr",
+      "run": "research-dag.yaml#publish-pr",
+      "artifact": "questions/RQ-0002-contemporary-research/findings.md",
+      "depends_on": ["contemporary.brief"]
+    }
+  ]
+}

@@ -1,0 +1,15 @@
+{
+  "action": "opened",
+  "repository": {
+    "full_name": "foundry-admin/research"
+  },
+  "issue": {
+    "number": 1,
+    "title": "RQ [Deep]: What is the cold-start latency and memory overhead of running Foundry under runtimeClassName: kata?",
+    "body": "Deep research question fixture for nektos/act local dev loop.",
+    "labels": [
+      { "name": "research-question" },
+      { "name": "dag:deep-research" }
+    ]
+  }
+}

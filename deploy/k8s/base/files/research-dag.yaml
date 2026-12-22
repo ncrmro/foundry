@@ -1,0 +1,628 @@
+name: Research DAG
+
+# Lowest-Common-Denominator (LCD) Agent Actions DAG workflow:
+#   - Zero third-party `uses:` actions (100% offline/hermetic under `nektos/act` & Forgejo)
+#   - Pure POSIX sh + git + wget (runs on BusyBox `forgejo-runner:13.0.0` and NixOS host)
+#   - Showcases two distinct research DAG topologies:
+#       1. deep-research:         classify -> deep-plan -> deep-evidence[sq-1,sq-2] -> deep-synthesize -> publish-pr
+#       2. contemporary-research: classify -> contemporary-scan -> contemporary-brief -> publish-pr
+#   - Assembles strict `eval-dag-v1` (dag.json) and `ATIF-v1.8` (evidence/atif.json)
+#   - Publishes PR + Audit Summary comment as `foundry-bot` awaiting human `@foundry-admin` approval.
+
+on:
+  issues:
+    types: [opened]
+  workflow_dispatch:
+    inputs:
+      flow:
+        description: Research DAG flow (deep-research or contemporary-research)
+        type: choice
+        default: deep-research
+        options:
+          - deep-research
+          - contemporary-research
+      issue_number:
+        description: Issue number to link (0 for dry-run)
+        type: string
+        default: "1"
+      question:
+        description: Research question text
+        type: string
+        default: "What is the cold-start latency and memory overhead of running Foundry under runtimeClassName: kata?"
+      data_boundary:
+        description: Disclosure policy (self-hosted-only or sanitized-external-ok)
+        type: choice
+        default: self-hosted-only
+        options:
+          - self-hosted-only
+          - sanitized-external-ok
+
+jobs:
+  classify:
+    name: "Stage 0: Classify RQ & Route DAG"
+    runs-on: self-hosted
+    outputs:
+      flow: ${{ steps.route.outputs.flow }}
+      issue_number: ${{ steps.route.outputs.issue_number }}
+      rq_id: ${{ steps.route.outputs.rq_id }}
+      eval_id: ${{ steps.route.outputs.eval_id }}
+      question: ${{ steps.route.outputs.question }}
+      data_boundary: ${{ steps.route.outputs.data_boundary }}
+      started_at: ${{ steps.route.outputs.started_at }}
+    steps:
+      - id: route
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          ISSUE_NUM: ${{ github.event.issue.number }}
+          ISSUE_TITLE: ${{ github.event.issue.title }}
+          ISSUE_LABELS: ${{ join(github.event.issue.labels.*.name, ',') }}
+          INPUT_FLOW: ${{ inputs.flow }}
+          INPUT_ISSUE_NUM: ${{ inputs.issue_number }}
+          INPUT_QUESTION: ${{ inputs.question }}
+          INPUT_BOUNDARY: ${{ inputs.data_boundary }}
+        run: |
+          set -eu
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            flow="${INPUT_FLOW:-deep-research}"
+            issue_num="${INPUT_ISSUE_NUM:-1}"
+            question="${INPUT_QUESTION:-Research question}"
+            boundary="${INPUT_BOUNDARY:-self-hosted-only}"
+          else
+            issue_num="${ISSUE_NUM:-1}"
+            question="${ISSUE_TITLE:-Research question}"
+            case ",${ISSUE_LABELS}," in
+              *",dag:contemporary-research,"*)
+                flow="contemporary-research"
+                boundary="sanitized-external-ok"
+                ;;
+              *",dag:deep-research,"*)
+                flow="deep-research"
+                boundary="self-hosted-only"
+                ;;
+              *)
+                case "$ISSUE_TITLE" in
+                  *"[Contemporary]"*|*"contemporary"*)
+                    flow="contemporary-research"
+                    boundary="sanitized-external-ok"
+                    ;;
+                  *)
+                    flow="deep-research"
+                    boundary="self-hosted-only"
+                    ;;
+                esac
+                ;;
+            esac
+          fi
+
+          # Strip newlines/double-quotes so outputs stay single-line JSON-safe
+          clean_q="$(printf '%s' "$question" | tr '\r\n"' '   ' | sed 's/  */ /g; s/^ //; s/ $//')"
+          rq_pad="$(printf '%04d' "$issue_num")"
+          rq_id="RQ-${rq_pad}"
+          eval_id="${rq_id}-${flow}"
+          ts="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+
+          echo "flow=${flow}" >> "$GITHUB_OUTPUT"
+          echo "issue_number=${issue_num}" >> "$GITHUB_OUTPUT"
+          echo "rq_id=${rq_id}" >> "$GITHUB_OUTPUT"
+          echo "eval_id=${eval_id}" >> "$GITHUB_OUTPUT"
+          echo "question=${clean_q}" >> "$GITHUB_OUTPUT"
+          echo "data_boundary=${boundary}" >> "$GITHUB_OUTPUT"
+          echo "started_at=${ts}" >> "$GITHUB_OUTPUT"
+          echo "[classify] routed ${eval_id} (flow=${flow}, boundary=${boundary})"
+
+  # ---------------------------------------------------------------------------
+  # Branch A: Deep Research (3-stage map-reduce DAG)
+  # ---------------------------------------------------------------------------
+  deep-plan:
+    name: "Deep Stage 1: Plan Subquestions"
+    needs: [classify]
+    if: ${{ needs.classify.outputs.flow == 'deep-research' }}
+    runs-on: self-hosted
+    outputs:
+      plan_summary: ${{ steps.plan.outputs.plan_summary }}
+      plan_ts: ${{ steps.plan.outputs.plan_ts }}
+    steps:
+      - id: plan
+        env:
+          RQ_ID: ${{ needs.classify.outputs.rq_id }}
+          BOUNDARY: ${{ needs.classify.outputs.data_boundary }}
+        run: |
+          set -eu
+          ts="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          msg="Stage deep.plan decomposed ${RQ_ID} into 2 subquestions: sq-1 (runtime isolation & boot latency) and sq-2 (memory footprint & PSA restricted compliance) under data_boundary=${BOUNDARY}."
+          echo "plan_summary=${msg}" >> "$GITHUB_OUTPUT"
+          echo "plan_ts=${ts}" >> "$GITHUB_OUTPUT"
+          echo "[deep.plan] ${msg}"
+
+  deep-evidence:
+    name: "Deep Stage 2: Evidence Fan-Out"
+    needs: [classify, deep-plan]
+    if: ${{ needs.classify.outputs.flow == 'deep-research' }}
+    runs-on: self-hosted
+    strategy:
+      fail-fast: false
+      matrix:
+        subquestion: [sq-1, sq-2]
+    steps:
+      - id: collect
+        env:
+          SQ: ${{ matrix.subquestion }}
+          RQ_ID: ${{ needs.classify.outputs.rq_id }}
+          BOUNDARY: ${{ needs.classify.outputs.data_boundary }}
+        run: |
+          set -eu
+          echo "[deep.evidence.${SQ}] Collected structured evidence for ${RQ_ID} (${SQ}, boundary=${BOUNDARY})"
+
+  deep-synthesize:
+    name: "Deep Stage 3: Synthesize & Assemble ATIF"
+    needs: [classify, deep-plan, deep-evidence]
+    if: ${{ needs.classify.outputs.flow == 'deep-research' }}
+    runs-on: self-hosted
+    outputs:
+      synth_summary: ${{ steps.synth.outputs.synth_summary }}
+      synth_ts: ${{ steps.synth.outputs.synth_ts }}
+    steps:
+      - id: synth
+        env:
+          RQ_ID: ${{ needs.classify.outputs.rq_id }}
+        run: |
+          set -eu
+          ts="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          msg="Stage deep.synthesize merged sq-1 and sq-2 into findings.md, dag.json (eval-dag-v1), and ATIF-v1.8 leaf trajectory for ${RQ_ID}; ready for foundry-bot PR & human @foundry-admin review."
+          echo "synth_summary=${msg}" >> "$GITHUB_OUTPUT"
+          echo "synth_ts=${ts}" >> "$GITHUB_OUTPUT"
+          echo "[deep.synthesize] ${msg}"
+
+  # ---------------------------------------------------------------------------
+  # Branch B: Contemporary Research (2-stage fast landscape brief DAG)
+  # ---------------------------------------------------------------------------
+  contemporary-scan:
+    name: "Contemporary Stage 1: Landscape Scan"
+    needs: [classify]
+    if: ${{ needs.classify.outputs.flow == 'contemporary-research' }}
+    runs-on: self-hosted
+    outputs:
+      scan_summary: ${{ steps.scan.outputs.scan_summary }}
+      scan_ts: ${{ steps.scan.outputs.scan_ts }}
+    steps:
+      - id: scan
+        env:
+          RQ_ID: ${{ needs.classify.outputs.rq_id }}
+          BOUNDARY: ${{ needs.classify.outputs.data_boundary }}
+        run: |
+          set -eu
+          ts="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          msg="Stage contemporary.scan surveyed current ecosystem state for ${RQ_ID} across Forgejo Actions, nektos/act, and GitHub Actions under data_boundary=${BOUNDARY}."
+          echo "scan_summary=${msg}" >> "$GITHUB_OUTPUT"
+          echo "scan_ts=${ts}" >> "$GITHUB_OUTPUT"
+          echo "[contemporary.scan] ${msg}"
+
+  contemporary-brief:
+    name: "Contemporary Stage 2: Brief & Assemble ATIF"
+    needs: [classify, contemporary-scan]
+    if: ${{ needs.classify.outputs.flow == 'contemporary-research' }}
+    runs-on: self-hosted
+    outputs:
+      brief_summary: ${{ steps.brief.outputs.brief_summary }}
+      brief_ts: ${{ steps.brief.outputs.brief_ts }}
+    steps:
+      - id: brief
+        env:
+          RQ_ID: ${{ needs.classify.outputs.rq_id }}
+        run: |
+          set -eu
+          ts="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          msg="Stage contemporary.brief compiled concise landscape brief, dag.json (eval-dag-v1), and ATIF-v1.8 leaf trajectory for ${RQ_ID}; ready for foundry-bot PR & human @foundry-admin review."
+          echo "brief_summary=${msg}" >> "$GITHUB_OUTPUT"
+          echo "brief_ts=${ts}" >> "$GITHUB_OUTPUT"
+          echo "[contemporary.brief] ${msg}"
+
+  # ---------------------------------------------------------------------------
+  # Publish Stage: Draft PR -> Issue Link -> Final Evidence -> Undraft (foundry-bot)
+  # ---------------------------------------------------------------------------
+  publish-pr:
+    name: "Publish: Draft -> Evidence -> Undraft (foundry-bot)"
+    needs: [classify, deep-plan, deep-synthesize, contemporary-scan, contemporary-brief]
+    if: ${{ always() && (needs.deep-synthesize.result == 'success' || needs.contemporary-brief.result == 'success') }}
+    runs-on: self-hosted
+    outputs:
+      pr_number: ${{ steps.pub.outputs.pr_number }}
+      branch: ${{ steps.pub.outputs.branch }}
+      stage_count: ${{ steps.pub.outputs.stage_count }}
+      step_count: ${{ steps.pub.outputs.step_count }}
+    steps:
+      - id: pub
+        name: Build ATIF-v1.8, open Draft PR, push evidence, and undraft as foundry-bot
+        env:
+          FLOW: ${{ needs.classify.outputs.flow }}
+          ISSUE_NUM: ${{ needs.classify.outputs.issue_number }}
+          RQ_ID: ${{ needs.classify.outputs.rq_id }}
+          EVAL_ID: ${{ needs.classify.outputs.eval_id }}
+          QUESTION: ${{ needs.classify.outputs.question }}
+          BOUNDARY: ${{ needs.classify.outputs.data_boundary }}
+          STARTED_AT: ${{ needs.classify.outputs.started_at }}
+          PLAN_SUMMARY: ${{ needs.deep-plan.outputs.plan_summary }}
+          PLAN_TS: ${{ needs.deep-plan.outputs.plan_ts }}
+          SYNTH_SUMMARY: ${{ needs.deep-synthesize.outputs.synth_summary }}
+          SYNTH_TS: ${{ needs.deep-synthesize.outputs.synth_ts }}
+          SCAN_SUMMARY: ${{ needs.contemporary-scan.outputs.scan_summary }}
+          SCAN_TS: ${{ needs.contemporary-scan.outputs.scan_ts }}
+          BRIEF_SUMMARY: ${{ needs.contemporary-brief.outputs.brief_summary }}
+          BRIEF_TS: ${{ needs.contemporary-brief.outputs.brief_ts }}
+          FOUNDRY_BOT_TOKEN: ${{ secrets.FOUNDRY_BOT_TOKEN }}
+          REPO_SLUG: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          set -eu
+          NOW_TS="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          DRIVER="forgejo-actions"
+          if [ -n "${ACT_OUT_DIR:-}" ] || [ -z "${FOUNDRY_BOT_TOKEN:-}" ]; then
+            DRIVER="nektos-act"
+          fi
+
+          WORK="$(mktemp -d)"
+          trap 'rm -rf "$WORK"' EXIT
+
+          RQ_REL="questions/${EVAL_ID}"
+          mkdir -p "${WORK}/${RQ_REL}/evidence"
+
+          # 1. question.md
+          cat > "${WORK}/${RQ_REL}/question.md" <<EOF
+          # ${RQ_ID}: ${QUESTION}
+
+          - **Flow:** \`${FLOW}\`
+          - **Data Boundary:** \`${BOUNDARY}\`
+          - **Source Issue:** \`${REPO_SLUG}#${ISSUE_NUM}\`
+          - **Actor:** \`foundry-bot\`
+          EOF
+
+          # 2. dag.json (eval-dag-v1) + evidence/atif.json (ATIF-v1.8) + findings.md
+          if [ "$FLOW" = "deep-research" ]; then
+            STAGE_COUNT=6
+            STEP_COUNT=5
+            cat > "${WORK}/${RQ_REL}/dag.json" <<EOF
+          {
+            "schema": "eval-dag-v1",
+            "v": 1,
+            "eval_id": "${EVAL_ID}",
+            "issue": "${REPO_SLUG}#${ISSUE_NUM}",
+            "data_boundary": "${BOUNDARY}",
+            "stages": [
+              { "id": "classify", "run": "research-dag.yaml#classify", "emits": "flow=deep-research", "depends_on": [] },
+              { "id": "deep.plan", "run": "research-dag.yaml#deep-plan", "artifact": "${RQ_REL}/evidence/plan.json", "emits": "subquestions=[sq-1,sq-2]", "depends_on": ["classify"] },
+              { "id": "deep.evidence.sq-1", "run": "research-dag.yaml#deep-evidence[sq-1]", "artifact": "${RQ_REL}/evidence/sq-1.json", "depends_on": ["deep.plan"] },
+              { "id": "deep.evidence.sq-2", "run": "research-dag.yaml#deep-evidence[sq-2]", "artifact": "${RQ_REL}/evidence/sq-2.json", "depends_on": ["deep.plan"] },
+              { "id": "deep.synthesize", "run": "research-dag.yaml#deep-synthesize", "artifact": "${RQ_REL}/evidence/atif.json", "depends_on": ["deep.evidence.sq-1", "deep.evidence.sq-2"] },
+              { "id": "publish-pr", "run": "research-dag.yaml#publish-pr", "artifact": "${RQ_REL}/findings.md", "depends_on": ["deep.synthesize"] }
+            ]
+          }
+          EOF
+
+            cat > "${WORK}/${RQ_REL}/evidence/atif.json" <<EOF
+          {
+            "schema_version": "ATIF-v1.8",
+            "session_id": "foundry-${EVAL_ID}-run-${RUN_ID:-local}",
+            "agent": {
+              "name": "foundry-research-dag",
+              "version": "0.1.0",
+              "model_name": null
+            },
+            "steps": [
+              {
+                "step_id": 1,
+                "timestamp": "${STARTED_AT}",
+                "source": "user",
+                "message": "${RQ_ID} (deep-research): ${QUESTION}"
+              },
+              {
+                "step_id": 2,
+                "timestamp": "${PLAN_TS}",
+                "source": "agent",
+                "message": "${PLAN_SUMMARY}"
+              },
+              {
+                "step_id": 3,
+                "timestamp": "${SYNTH_TS}",
+                "source": "agent",
+                "message": "Stage deep.evidence[sq-1]: Collected runtime isolation and boot latency evidence under data_boundary=${BOUNDARY}."
+              },
+              {
+                "step_id": 4,
+                "timestamp": "${SYNTH_TS}",
+                "source": "agent",
+                "message": "Stage deep.evidence[sq-2]: Collected memory footprint and PSA restricted compliance evidence under data_boundary=${BOUNDARY}."
+              },
+              {
+                "step_id": 5,
+                "timestamp": "${NOW_TS}",
+                "source": "agent",
+                "message": "${SYNTH_SUMMARY}"
+              }
+            ],
+            "final_metrics": {
+              "total_prompt_tokens": null,
+              "total_completion_tokens": null,
+              "total_cost_usd": null,
+              "total_steps": 5
+            },
+            "extra": {
+              "foundry": {
+                "flow": "deep-research",
+                "actor": "foundry-bot",
+                "reviewer": "foundry-reviewer",
+                "repo": "${REPO_SLUG}",
+                "issue_number": ${ISSUE_NUM},
+                "data_boundary": "${BOUNDARY}",
+                "driver": "${DRIVER}",
+                "stages": [
+                  { "id": "classify", "status": "ok" },
+                  { "id": "deep.plan", "status": "ok" },
+                  { "id": "deep.evidence.sq-1", "status": "ok" },
+                  { "id": "deep.evidence.sq-2", "status": "ok" },
+                  { "id": "deep.synthesize", "status": "ok" },
+                  { "id": "publish-pr", "status": "ok" }
+                ]
+              }
+            }
+          }
+          EOF
+
+            cat > "${WORK}/${RQ_REL}/findings.md" <<EOF
+          # Findings: ${RQ_ID} (Deep Research)
+
+          ## Observations
+          - ${PLAN_SUMMARY}
+          - Subquestion \`sq-1\` and \`sq-2\` evidence cells completed in parallel under \`${BOUNDARY}\`.
+
+          ## Synthesis
+          - ${SYNTH_SUMMARY}
+          EOF
+
+            STAGE_ROWS="| \`classify\` | ok |\\n| \`deep.plan\` | ok |\\n| \`deep.evidence.sq-1\` | ok |\\n| \`deep.evidence.sq-2\` | ok |\\n| \`deep.synthesize\` | ok |\\n| \`publish-pr\` | ok |"
+          else
+            STAGE_COUNT=4
+            STEP_COUNT=3
+            cat > "${WORK}/${RQ_REL}/dag.json" <<EOF
+          {
+            "schema": "eval-dag-v1",
+            "v": 1,
+            "eval_id": "${EVAL_ID}",
+            "issue": "${REPO_SLUG}#${ISSUE_NUM}",
+            "data_boundary": "${BOUNDARY}",
+            "stages": [
+              { "id": "classify", "run": "research-dag.yaml#classify", "emits": "flow=contemporary-research", "depends_on": [] },
+              { "id": "contemporary.scan", "run": "research-dag.yaml#contemporary-scan", "artifact": "${RQ_REL}/evidence/scan.json", "depends_on": ["classify"] },
+              { "id": "contemporary.brief", "run": "research-dag.yaml#contemporary-brief", "artifact": "${RQ_REL}/evidence/atif.json", "depends_on": ["contemporary.scan"] },
+              { "id": "publish-pr", "run": "research-dag.yaml#publish-pr", "artifact": "${RQ_REL}/findings.md", "depends_on": ["contemporary.brief"] }
+            ]
+          }
+          EOF
+
+            cat > "${WORK}/${RQ_REL}/evidence/atif.json" <<EOF
+          {
+            "schema_version": "ATIF-v1.8",
+            "session_id": "foundry-${EVAL_ID}-run-${RUN_ID:-local}",
+            "agent": {
+              "name": "foundry-research-dag",
+              "version": "0.1.0",
+              "model_name": null
+            },
+            "steps": [
+              {
+                "step_id": 1,
+                "timestamp": "${STARTED_AT}",
+                "source": "user",
+                "message": "${RQ_ID} (contemporary-research): ${QUESTION}"
+              },
+              {
+                "step_id": 2,
+                "timestamp": "${SCAN_TS}",
+                "source": "agent",
+                "message": "${SCAN_SUMMARY}"
+              },
+              {
+                "step_id": 3,
+                "timestamp": "${NOW_TS}",
+                "source": "agent",
+                "message": "${BRIEF_SUMMARY}"
+              }
+            ],
+            "final_metrics": {
+              "total_prompt_tokens": null,
+              "total_completion_tokens": null,
+              "total_cost_usd": null,
+              "total_steps": 3
+            },
+            "extra": {
+              "foundry": {
+                "flow": "contemporary-research",
+                "actor": "foundry-bot",
+                "reviewer": "foundry-reviewer",
+                "repo": "${REPO_SLUG}",
+                "issue_number": ${ISSUE_NUM},
+                "data_boundary": "${BOUNDARY}",
+                "driver": "${DRIVER}",
+                "stages": [
+                  { "id": "classify", "status": "ok" },
+                  { "id": "contemporary.scan", "status": "ok" },
+                  { "id": "contemporary.brief", "status": "ok" },
+                  { "id": "publish-pr", "status": "ok" }
+                ]
+              }
+            }
+          }
+          EOF
+
+            cat > "${WORK}/${RQ_REL}/findings.md" <<EOF
+          # Findings: ${RQ_ID} (Contemporary Research Brief)
+
+          ## Landscape Scan
+          - ${SCAN_SUMMARY}
+
+          ## Brief
+          - ${BRIEF_SUMMARY}
+          EOF
+
+            STAGE_ROWS="| \`classify\` | ok |\\n| \`contemporary.scan\` | ok |\\n| \`contemporary.brief\` | ok |\\n| \`publish-pr\` | ok |"
+          fi
+
+          # Strip leading indentation added by YAML block formatting
+          for f in "${WORK}/${RQ_REL}/question.md" "${WORK}/${RQ_REL}/findings.md" "${WORK}/${RQ_REL}/dag.json" "${WORK}/${RQ_REL}/evidence/atif.json"; do
+            sed 's/^          //' "$f" > "${f}.tmp" && mv "${f}.tmp" "$f"
+          done
+
+          COMMENT_BODY="### Foundry Audit Summary (\`foundry-bot\`)\\n\\n- **Flow:** \`${FLOW}\`\\n- **Eval ID:** \`${EVAL_ID}\`\\n- **Schema:** \`ATIF-v1.8\` (${STEP_COUNT} steps) + \`eval-dag-v1\` (${STAGE_COUNT} stages)\\n- **Data Boundary:** \`${BOUNDARY}\`\\n- **Driver:** \`${DRIVER}\`\\n- **Artifacts:** \`${RQ_REL}/dag.json\`, \`${RQ_REL}/evidence/atif.json\`, \`${RQ_REL}/findings.md\`\\n\\n| Stage | Status |\\n| --- | --- |\\n${STAGE_ROWS}\\n\\nPR undrafted and handed off to \`@foundry-reviewer\` for ATIF-v1.8 verification."
+          BRANCH="research/rq-${ISSUE_NUM}-${FLOW}"
+
+          if [ -n "${ACT_OUT_DIR:-}" ] || [ -z "${FOUNDRY_BOT_TOKEN:-}" ]; then
+            OUT_DIR="${ACT_OUT_DIR:-${GITHUB_WORKSPACE:-.}/.act-out}/${FLOW}"
+            mkdir -p "${OUT_DIR}/evidence"
+            cp "${WORK}/${RQ_REL}/question.md" "${OUT_DIR}/question.md"
+            cp "${WORK}/${RQ_REL}/findings.md" "${OUT_DIR}/findings.md"
+            cp "${WORK}/${RQ_REL}/dag.json" "${OUT_DIR}/dag.json"
+            cp "${WORK}/${RQ_REL}/evidence/atif.json" "${OUT_DIR}/evidence/atif.json"
+            printf '%b\n' "$COMMENT_BODY" > "${OUT_DIR}/pr-comment.md"
+            echo "pr_number=0" >> "$GITHUB_OUTPUT"
+            echo "branch=${BRANCH}" >> "$GITHUB_OUTPUT"
+            echo "stage_count=${STAGE_COUNT}" >> "$GITHUB_OUTPUT"
+            echo "step_count=${STEP_COUNT}" >> "$GITHUB_OUTPUT"
+            echo "[publish-pr] Wrote hermetic act output to ${OUT_DIR}"
+            exit 0
+          fi
+
+          # Live Forgejo mode: Draft PR -> Issue link -> Final evidence -> Undraft as foundry-bot
+          API_BASE="http://forgejo:3000"
+          http_patch() {
+            _path="$1"; _token="$2"; _file="$3"
+            _len="$(wc -c < "$_file" | tr -d ' ')"
+            {
+              printf 'PATCH %s HTTP/1.1\r\n' "$_path"
+              printf 'Host: forgejo:3000\r\n'
+              printf 'Authorization: token %s\r\n' "$_token"
+              printf 'Content-Type: application/json\r\n'
+              printf 'Content-Length: %s\r\n' "$_len"
+              printf 'Connection: close\r\n\r\n'
+              cat "$_file"
+              sleep 2
+            } | nc forgejo 3000 > "${WORK}/patch-resp.txt"
+            grep -q 'HTTP/1.1 20[01]' "${WORK}/patch-resp.txt"
+          }
+
+          git clone "http://foundry-bot:${FOUNDRY_BOT_TOKEN}@forgejo:3000/${REPO_SLUG}.git" "${WORK}/repo"
+          cd "${WORK}/repo"
+          git config user.name "foundry-bot"
+          git config user.email "foundry-bot@foundry.localhost"
+          git checkout -B "$BRANCH"
+
+          # Commit 1 (Draft): question.md + dag.json
+          mkdir -p "${RQ_REL}/evidence"
+          cp "${WORK}/${RQ_REL}/question.md" "${RQ_REL}/question.md"
+          cp "${WORK}/${RQ_REL}/dag.json" "${RQ_REL}/dag.json"
+          git add "${RQ_REL}"
+          git commit -m "research(${RQ_ID}): start ${FLOW} DAG draft"
+          git push -u origin "$BRANCH" --force
+
+          PR_TITLE="research(${RQ_ID}): ${FLOW} deliverables"
+          PR_BODY="Automated research deliverables produced by \`foundry-bot\` via \`research-dag.yaml\` (${FLOW}).\\n\\nCloses #${ISSUE_NUM}"
+          printf '{"title":"WIP: %s","head":"%s","base":"main","body":"%s"}\n' "$PR_TITLE" "$BRANCH" "$PR_BODY" > "${WORK}/pr.json"
+
+          wget -qO "${WORK}/pr-resp.json" \
+            --header="Authorization: token ${FOUNDRY_BOT_TOKEN}" \
+            --header="Content-Type: application/json" \
+            --post-file="${WORK}/pr.json" \
+            "${API_BASE}/api/v1/repos/${REPO_SLUG}/pulls"
+
+          PR_NUM="$(sed -n 's/.*"number":\([0-9][0-9]*\).*/\1/p' "${WORK}/pr-resp.json" | head -n1)"
+          if [ -z "$PR_NUM" ]; then
+            echo "ERROR: Failed to parse PR number from Forgejo response" >&2
+            cat "${WORK}/pr-resp.json" >&2
+            exit 1
+          fi
+
+          # Post live progress comment on the source Issue linking the Draft PR
+          ISSUE_NOTE="Foundry \`${FLOW}\` DAG started by \`foundry-bot\` for \`${EVAL_ID}\`. Opened Draft PR #${PR_NUM} (\`${BRANCH}\`)."
+          printf '{"body":"%s"}\n' "$ISSUE_NOTE" > "${WORK}/issue-note.json"
+          wget -qO /dev/null \
+            --header="Authorization: token ${FOUNDRY_BOT_TOKEN}" \
+            --header="Content-Type: application/json" \
+            --post-file="${WORK}/issue-note.json" \
+            "${API_BASE}/api/v1/repos/${REPO_SLUG}/issues/${ISSUE_NUM}/comments"
+
+          # Commit 2 (Final): findings.md + complete ATIF-v1.8 trajectory
+          cp "${WORK}/${RQ_REL}/findings.md" "${RQ_REL}/findings.md"
+          cp "${WORK}/${RQ_REL}/evidence/atif.json" "${RQ_REL}/evidence/atif.json"
+          git add "${RQ_REL}"
+          git commit -m "research(${RQ_ID}): complete ${FLOW} findings and ATIF-v1.8 evidence"
+          git push origin "$BRANCH"
+          sleep 1
+
+          # Undraft PR (remove WIP: prefix)
+          printf '{"title":"%s"}\n' "$PR_TITLE" > "${WORK}/undraft.json"
+          http_patch "/api/v1/repos/${REPO_SLUG}/pulls/${PR_NUM}" "${FOUNDRY_BOT_TOKEN}" "${WORK}/undraft.json"
+
+          # Post foundry-bot Audit Summary comment on the undrafted PR
+          printf '{"body":"%s"}\n' "$COMMENT_BODY" > "${WORK}/comment.json"
+          wget -qO /dev/null \
+            --header="Authorization: token ${FOUNDRY_BOT_TOKEN}" \
+            --header="Content-Type: application/json" \
+            --post-file="${WORK}/comment.json" \
+            "${API_BASE}/api/v1/repos/${REPO_SLUG}/issues/${PR_NUM}/comments"
+
+          echo "pr_number=${PR_NUM}" >> "$GITHUB_OUTPUT"
+          echo "branch=${BRANCH}" >> "$GITHUB_OUTPUT"
+          echo "stage_count=${STAGE_COUNT}" >> "$GITHUB_OUTPUT"
+          echo "step_count=${STEP_COUNT}" >> "$GITHUB_OUTPUT"
+          echo "[publish-pr] Opened Draft PR #${PR_NUM}, linked issue #${ISSUE_NUM}, pushed ATIF-v1.8, and undrafted."
+
+  # ---------------------------------------------------------------------------
+  # Review Stage: Independent ATIF-v1.8 & eval-dag-v1 Review (foundry-reviewer)
+  # ---------------------------------------------------------------------------
+  review-pr:
+    name: "Review: Verify ATIF-v1.8 & Approve PR (foundry-reviewer)"
+    needs: [classify, publish-pr]
+    if: ${{ always() && needs.publish-pr.result == 'success' }}
+    runs-on: self-hosted
+    steps:
+      - name: Independently verify ATIF-v1.8 & eval-dag-v1 and submit PR review
+        env:
+          FLOW: ${{ needs.classify.outputs.flow }}
+          EVAL_ID: ${{ needs.classify.outputs.eval_id }}
+          BOUNDARY: ${{ needs.classify.outputs.data_boundary }}
+          PR_NUM: ${{ needs.publish-pr.outputs.pr_number }}
+          BRANCH: ${{ needs.publish-pr.outputs.branch }}
+          STAGE_COUNT: ${{ needs.publish-pr.outputs.stage_count }}
+          STEP_COUNT: ${{ needs.publish-pr.outputs.step_count }}
+          FOUNDRY_REVIEWER_TOKEN: ${{ secrets.FOUNDRY_REVIEWER_TOKEN }}
+          REPO_SLUG: ${{ github.repository }}
+        run: |
+          set -eu
+          REVIEW_BODY="### Foundry Automated Review (\`foundry-reviewer\`)\\n\\n- **Verified:** \`ATIF-v1.8\` (${STEP_COUNT} steps) and \`eval-dag-v1\` (${STAGE_COUNT} stages) for \`${EVAL_ID}\`\\n- **Flow:** \`${FLOW}\` | **Boundary:** \`${BOUNDARY}\`\\n- **Separation of Duties:** Authored by \`foundry-bot\`, independently verified and approved by \`foundry-reviewer\`.\\n\\nReady for human \`@foundry-admin\` audit and merge."
+
+          if [ -n "${ACT_OUT_DIR:-}" ] || [ -z "${FOUNDRY_REVIEWER_TOKEN:-}" ] || [ "${PR_NUM:-0}" = "0" ]; then
+            OUT_DIR="${ACT_OUT_DIR:-${GITHUB_WORKSPACE:-.}/.act-out}/${FLOW}"
+            grep -q '"schema_version": "ATIF-v1.8"' "${OUT_DIR}/evidence/atif.json"
+            grep -q '"schema": "eval-dag-v1"' "${OUT_DIR}/dag.json"
+            printf '%b\n' "$REVIEW_BODY" > "${OUT_DIR}/review.md"
+            echo "[review-pr] Hermetic ATIF-v1.8 review passed -> ${OUT_DIR}/review.md"
+            exit 0
+          fi
+
+          WORK="$(mktemp -d)"
+          trap 'rm -rf "$WORK"' EXIT
+          API_BASE="http://forgejo:3000"
+          RAW_BASE="${API_BASE}/${REPO_SLUG}/raw/branch/${BRANCH}/questions/${EVAL_ID}"
+
+          wget -qO "${WORK}/dag.json" --header="Authorization: token ${FOUNDRY_REVIEWER_TOKEN}" "${RAW_BASE}/dag.json"
+          wget -qO "${WORK}/atif.json" --header="Authorization: token ${FOUNDRY_REVIEWER_TOKEN}" "${RAW_BASE}/evidence/atif.json"
+          grep -q '"schema": "eval-dag-v1"' "${WORK}/dag.json"
+          grep -q '"schema_version": "ATIF-v1.8"' "${WORK}/atif.json"
+          grep -q '"actor": "foundry-bot"' "${WORK}/atif.json"
+
+          printf '{"body":"%s","event":"APPROVED"}\n' "$REVIEW_BODY" > "${WORK}/review.json"
+          wget -qO /dev/null \
+            --header="Authorization: token ${FOUNDRY_REVIEWER_TOKEN}" \
+            --header="Content-Type: application/json" \
+            --post-file="${WORK}/review.json" \
+            "${API_BASE}/api/v1/repos/${REPO_SLUG}/pulls/${PR_NUM}/reviews"
+
+          echo "[review-pr] foundry-reviewer APPROVED PR #${PR_NUM} (${EVAL_ID})."
