@@ -1,0 +1,148 @@
+{
+  "schema_version": "ATIF-v1.8",
+  "session_id": "EV-0001-persona-marketing-nop-1",
+  "agent": {
+    "name": "foundry-persona-marketing-dag",
+    "version": "0.1.0",
+    "model_name": "personal/workstation/flux1-dev"
+  },
+  "steps": [
+    {
+      "step_id": 1,
+      "timestamp": "2026-12-22T23:38:58.440Z",
+      "source": "user",
+      "message": "Run EV-0001-persona-marketing (phase1, arm=nop) for PRD-0010 across 4 canonical personas using smallest local image model personal/workstation/flux1-dev (512x512)."
+    },
+    {
+      "step_id": 2,
+      "timestamp": "2026-12-22T23:38:58.566Z",
+      "source": "agent",
+      "message": "Generated assets/hero-512.png (1881 bytes, sha256=f1a0e1fbd7c5dfc7ef37040aae8be0b896ba474489ec615d115420565e4a350c) via personal/workstation/flux1-dev (512x512, mode=hermetic-offline-fixture)."
+    },
+    {
+      "step_id": 3,
+      "timestamp": "2026-12-22T23:38:58.655Z",
+      "source": "agent",
+      "message": "Reduced 4 persona map reviews (skeptical-buyer=BLOCKED, ks-fleet-home-nas-user=BLOCKED, houston-oss-hacker=BLOCKED, ks-fleet-design-partner=BLOCKED); aggregate Phase-1 reward=0.00."
+    }
+  ],
+  "final_metrics": {
+    "total_prompt_tokens": null,
+    "total_completion_tokens": null,
+    "total_cost_usd": 0,
+    "total_steps": 3
+  },
+  "extra": {
+    "ncrmro.eval": {
+      "eval_id": "EV-0001-persona-marketing",
+      "issue": "ncrmro/foundry#3",
+      "arm": "nop",
+      "phase": "phase1",
+      "reward": 0
+    },
+    "foundry": {
+      "flow": "persona-marketing-map-reduce",
+      "actor": "foundry-bot",
+      "eval_item_id": "EV-0001-persona-marketing",
+      "wave_id": "phase1",
+      "product_outcome": "2-bay NAS narrative clarity & self-host repo discoverability",
+      "design_partner": "ks-nas-pilot",
+      "use_case_slug": "persona-marketing",
+      "persona_refs": [
+        "skeptical-buyer",
+        "ks-fleet-home-nas-user",
+        "houston-oss-hacker",
+        "ks-fleet-design-partner"
+      ],
+      "data_boundary": "public-synthetic",
+      "expected_ground_truth": {
+        "image_model": "personal/workstation/flux1-dev",
+        "image_size": "512x512",
+        "oracle_reward": 1,
+        "nop_reward": 0
+      },
+      "stages": [
+        {
+          "id": "plan",
+          "status": "ok"
+        },
+        {
+          "id": "map.image",
+          "status": "ok"
+        },
+        {
+          "id": "map.persona.skeptical-buyer",
+          "status": "ok"
+        },
+        {
+          "id": "map.persona.ks-fleet-home-nas-user",
+          "status": "ok"
+        },
+        {
+          "id": "map.persona.houston-oss-hacker",
+          "status": "ok"
+        },
+        {
+          "id": "map.persona.ks-fleet-design-partner",
+          "status": "ok"
+        },
+        {
+          "id": "reduce.synthesize",
+          "status": "ok"
+        }
+      ],
+      "eval": {
+        "item_scores": [
+          {
+            "eval_item_id": "EV-0001.A",
+            "persona": "skeptical-buyer",
+            "score": 0,
+            "expected": 0,
+            "delta": 0,
+            "latency_s": null,
+            "failure_codes": [
+              "product_identity_conflated",
+              "missing_fulfillment_terms"
+            ]
+          },
+          {
+            "eval_item_id": "EV-0001.B",
+            "persona": "ks-fleet-home-nas-user",
+            "score": 0,
+            "expected": 0,
+            "delta": 0,
+            "latency_s": null,
+            "failure_codes": [
+              "missing_recovery_boundary",
+              "dead_private_cad_links"
+            ]
+          },
+          {
+            "eval_item_id": "EV-0001.C",
+            "persona": "houston-oss-hacker",
+            "score": 0,
+            "expected": 0,
+            "delta": 0,
+            "latency_s": null,
+            "failure_codes": [
+              "unreachable_private_repos",
+              "missing_public_repo_links"
+            ]
+          },
+          {
+            "eval_item_id": "EV-0001.D",
+            "persona": "ks-fleet-design-partner",
+            "score": 0,
+            "expected": 0,
+            "delta": 0,
+            "latency_s": null,
+            "failure_codes": [
+              "misleading_services_availability",
+              "broken_onboarding_handoff"
+            ]
+          }
+        ]
+      }
+    }
+  }
+}

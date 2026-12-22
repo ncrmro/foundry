@@ -1,0 +1,11 @@
+{
+  "fixture_id": "EV-0001-nop",
+  "product_name": "KS Prime / Home Server (Conflated Baseline)",
+  "distinguishes_two_bay_from_prime": false,
+  "discloses_pilot_fulfillment": false,
+  "explains_mirror_vs_offsite": false,
+  "has_private_forgejo_links": true,
+  "direct_public_github_links": false,
+  "honest_services_preview_boundary": false,
+  "direct_onboarding_target_link": false
+}

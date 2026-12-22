@@ -1,0 +1,14 @@
+{
+  "inputs": {
+    "eval_id": "EV-0001-persona-marketing",
+    "issue_ref": "ncrmro/foundry#3",
+    "prd_id": "PRD-0010",
+    "arm": "nop",
+    "phase": "phase1",
+    "image_model": "personal/workstation/flux1-dev",
+    "image_size": "512x512"
+  },
+  "repository": {
+    "full_name": "ncrmro/foundry"
+  }
+}

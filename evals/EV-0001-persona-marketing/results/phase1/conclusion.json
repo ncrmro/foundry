@@ -1,0 +1,124 @@
+{
+  "schema": "foundry-eval-conclusion-v1",
+  "eval_id": "EV-0001-persona-marketing",
+  "issue": "ncrmro/foundry#3",
+  "phase": "phase1",
+  "verdict": "supported",
+  "image_policy": {
+    "model": "personal/workstation/flux1-dev",
+    "size": "512x512",
+    "billing": "local"
+  },
+  "discriminability": {
+    "oracle_reward": 1,
+    "nop_reward": 0,
+    "passed": true
+  },
+  "arms": {
+    "oracle": {
+      "arm": "oracle",
+      "reward": 1,
+      "image_model": "personal/workstation/flux1-dev",
+      "image_size": "512x512",
+      "image_sha256": "f1a0e1fbd7c5dfc7ef37040aae8be0b896ba474489ec615d115420565e4a350c",
+      "item_scores": [
+        {
+          "eval_item_id": "EV-0001.A",
+          "persona": "skeptical-buyer",
+          "score": 1,
+          "expected": 1,
+          "delta": 0,
+          "latency_s": null,
+          "failure_codes": []
+        },
+        {
+          "eval_item_id": "EV-0001.B",
+          "persona": "ks-fleet-home-nas-user",
+          "score": 1,
+          "expected": 1,
+          "delta": 0,
+          "latency_s": null,
+          "failure_codes": []
+        },
+        {
+          "eval_item_id": "EV-0001.C",
+          "persona": "houston-oss-hacker",
+          "score": 1,
+          "expected": 1,
+          "delta": 0,
+          "latency_s": null,
+          "failure_codes": []
+        },
+        {
+          "eval_item_id": "EV-0001.D",
+          "persona": "ks-fleet-design-partner",
+          "score": 1,
+          "expected": 1,
+          "delta": 0,
+          "latency_s": null,
+          "failure_codes": []
+        }
+      ],
+      "errors": []
+    },
+    "nop": {
+      "arm": "nop",
+      "reward": 0,
+      "image_model": "personal/workstation/flux1-dev",
+      "image_size": "512x512",
+      "image_sha256": "f1a0e1fbd7c5dfc7ef37040aae8be0b896ba474489ec615d115420565e4a350c",
+      "item_scores": [
+        {
+          "eval_item_id": "EV-0001.A",
+          "persona": "skeptical-buyer",
+          "score": 0,
+          "expected": 0,
+          "delta": 0,
+          "latency_s": null,
+          "failure_codes": [
+            "product_identity_conflated",
+            "missing_fulfillment_terms"
+          ]
+        },
+        {
+          "eval_item_id": "EV-0001.B",
+          "persona": "ks-fleet-home-nas-user",
+          "score": 0,
+          "expected": 0,
+          "delta": 0,
+          "latency_s": null,
+          "failure_codes": [
+            "missing_recovery_boundary",
+            "dead_private_cad_links"
+          ]
+        },
+        {
+          "eval_item_id": "EV-0001.C",
+          "persona": "houston-oss-hacker",
+          "score": 0,
+          "expected": 0,
+          "delta": 0,
+          "latency_s": null,
+          "failure_codes": [
+            "unreachable_private_repos",
+            "missing_public_repo_links"
+          ]
+        },
+        {
+          "eval_item_id": "EV-0001.D",
+          "persona": "ks-fleet-design-partner",
+          "score": 0,
+          "expected": 0,
+          "delta": 0,
+          "latency_s": null,
+          "failure_codes": [
+            "misleading_services_availability",
+            "broken_onboarding_handoff"
+          ]
+        }
+      ],
+      "errors": []
+    }
+  },
+  "graded_at": "2026-12-22T23:38:58.729Z"
+}

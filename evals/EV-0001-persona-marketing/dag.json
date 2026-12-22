@@ -1,0 +1,57 @@
+{
+  "schema": "eval-dag-v1",
+  "v": 1,
+  "eval_id": "EV-0001-persona-marketing",
+  "issue": "ncrmro/foundry#3",
+  "data_boundary": "public-synthetic",
+  "stages": [
+    {
+      "id": "plan",
+      "run": "marketing-map-reduce.yaml#plan",
+      "artifact": "plan.json",
+      "depends_on": []
+    },
+    {
+      "id": "map.image",
+      "run": "marketing-map-reduce.yaml#map-image",
+      "artifact": "assets/image-receipt.json",
+      "depends_on": ["plan"]
+    },
+    {
+      "id": "map.persona.skeptical-buyer",
+      "run": "marketing-map-reduce.yaml#map-persona[skeptical-buyer]",
+      "artifact": "map/map-skeptical-buyer.json",
+      "depends_on": ["plan"]
+    },
+    {
+      "id": "map.persona.ks-fleet-home-nas-user",
+      "run": "marketing-map-reduce.yaml#map-persona[ks-fleet-home-nas-user]",
+      "artifact": "map/map-ks-fleet-home-nas-user.json",
+      "depends_on": ["plan"]
+    },
+    {
+      "id": "map.persona.houston-oss-hacker",
+      "run": "marketing-map-reduce.yaml#map-persona[houston-oss-hacker]",
+      "artifact": "map/map-houston-oss-hacker.json",
+      "depends_on": ["plan"]
+    },
+    {
+      "id": "map.persona.ks-fleet-design-partner",
+      "run": "marketing-map-reduce.yaml#map-persona[ks-fleet-design-partner]",
+      "artifact": "map/map-ks-fleet-design-partner.json",
+      "depends_on": ["plan"]
+    },
+    {
+      "id": "reduce.synthesize",
+      "run": "marketing-map-reduce.yaml#reduce-synthesize",
+      "artifact": "atif.json",
+      "depends_on": [
+        "map.image",
+        "map.persona.skeptical-buyer",
+        "map.persona.ks-fleet-home-nas-user",
+        "map.persona.houston-oss-hacker",
+        "map.persona.ks-fleet-design-partner"
+      ]
+    }
+  ]
+}

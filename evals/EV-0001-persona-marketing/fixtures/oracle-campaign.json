@@ -1,0 +1,11 @@
+{
+  "fixture_id": "EV-0001-oracle",
+  "product_name": "Keystone 2-Bay Home Server (Pilot)",
+  "distinguishes_two_bay_from_prime": true,
+  "discloses_pilot_fulfillment": true,
+  "explains_mirror_vs_offsite": true,
+  "has_private_forgejo_links": false,
+  "direct_public_github_links": true,
+  "honest_services_preview_boundary": true,
+  "direct_onboarding_target_link": true
+}

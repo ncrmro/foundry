@@ -38,6 +38,16 @@ case "$FLOW" in
     WORKFLOW_FILE="actions/workflows/marketing-release.yaml"
     VALIDATE_FILES=(".act-out/${FLOW}/atif.json")
     ;;
+  persona-marketing)
+    EVENT_NAME="workflow_dispatch"
+    WORKFLOW_FILE="actions/workflows/marketing-map-reduce.yaml"
+    VALIDATE_FILES=(".act-out/persona-marketing/oracle/dag.json" ".act-out/persona-marketing/oracle/atif.json")
+    ;;
+  persona-marketing-nop)
+    EVENT_NAME="workflow_dispatch"
+    WORKFLOW_FILE="actions/workflows/marketing-map-reduce.yaml"
+    VALIDATE_FILES=(".act-out/persona-marketing/nop/dag.json" ".act-out/persona-marketing/nop/atif.json")
+    ;;
   *)
     echo "ERROR: Unknown flow '${FLOW}'." >&2
     exit 1
@@ -57,6 +67,7 @@ echo "==> Running ${WORKFLOW_FILE} locally via nektos/act (event=${EVENT_NAME}, 
   -e "$EVENT_FILE" \
   -P self-hosted=-self-hosted \
   --env "ACT_OUT_DIR=${REPO_ROOT}/.act-out" \
+  --env "REPO_ROOT=${REPO_ROOT}" \
   --action-offline-mode
 
 echo "==> Validating emitted ATIF-v1.8 / eval-dag-v1 artifacts..."

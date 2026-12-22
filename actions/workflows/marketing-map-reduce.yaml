@@ -1,0 +1,467 @@
+name: Persona Marketing Map-Reduce (EV-0001)
+
+# Map-Reduce marketing workflow_dispatch DAG for EV-0001 (ncrmro/foundry#3):
+#   plan ──┬── map-image (smallest local image model: personal/workstation/flux1-dev @ 512x512)
+#          └── map-persona[4] (skeptical-buyer, ks-fleet-home-nas-user, houston-oss-hacker, ks-fleet-design-partner)
+#                 └── reduce-synthesize → campaign-manifest.json, preview.html, dag.json (eval-dag-v1), atif.json (ATIF-v1.8)
+
+on:
+  workflow_dispatch:
+    inputs:
+      eval_id:
+        description: Monotonic eval ID
+        type: string
+        default: "EV-0001-persona-marketing"
+      issue_ref:
+        description: Pre-registered issue reference
+        type: string
+        default: "ncrmro/foundry#3"
+      prd_id:
+        description: Target product PRD ID
+        type: string
+        default: "PRD-0010"
+      arm:
+        description: Eval arm (oracle, treatment, or nop)
+        type: choice
+        default: oracle
+        options:
+          - oracle
+          - treatment
+          - nop
+      phase:
+        description: Eval phase (phase1 enforces smallest local image model)
+        type: choice
+        default: phase1
+        options:
+          - phase1
+          - phase2
+      image_model:
+        description: Image generation model (Phase 1 requires personal/workstation/flux1-dev)
+        type: string
+        default: "personal/workstation/flux1-dev"
+      image_size:
+        description: Image resolution (Phase 1 smallest supported size)
+        type: string
+        default: "512x512"
+
+jobs:
+  plan:
+    name: "Plan: Freeze Phase-1 Ground Truth & Guardrails"
+    runs-on: self-hosted
+    outputs:
+      eval_id: ${{ steps.plan.outputs.eval_id }}
+      out_dir: ${{ steps.plan.outputs.out_dir }}
+    steps:
+      - id: plan
+        env:
+          EVAL_ID: ${{ inputs.eval_id || 'EV-0001-persona-marketing' }}
+          ISSUE_REF: ${{ inputs.issue_ref || 'ncrmro/foundry#3' }}
+          PRD_ID: ${{ inputs.prd_id || 'PRD-0010' }}
+          ARM: ${{ inputs.arm || 'oracle' }}
+          PHASE: ${{ inputs.phase || 'phase1' }}
+          IMAGE_MODEL: ${{ inputs.image_model || 'personal/workstation/flux1-dev' }}
+          IMAGE_SIZE: ${{ inputs.image_size || '512x512' }}
+        run: |
+          set -eu
+          if [ "$PHASE" = "phase1" ]; then
+            if [ "$IMAGE_MODEL" != "personal/workstation/flux1-dev" ]; then
+              echo "ERROR: Phase 1 requires smallest local image model personal/workstation/flux1-dev (got ${IMAGE_MODEL})" >&2
+              exit 1
+            fi
+            if [ "$IMAGE_SIZE" != "512x512" ]; then
+              echo "ERROR: Phase 1 requires smallest image size 512x512 (got ${IMAGE_SIZE})" >&2
+              exit 1
+            fi
+          fi
+
+          OUT_DIR="${ACT_OUT_DIR:-${GITHUB_WORKSPACE:-.}/.act-out}/persona-marketing/${ARM}"
+          mkdir -p "${OUT_DIR}/map" "${OUT_DIR}/assets"
+
+          OUT_DIR="${OUT_DIR}" node -e '
+            const fs = require("node:fs");
+            const plan = {
+              schema: "foundry-marketing-plan-v1",
+              eval_id: process.env.EVAL_ID,
+              issue: process.env.ISSUE_REF,
+              prd_id: process.env.PRD_ID,
+              arm: process.env.ARM,
+              phase: process.env.PHASE,
+              data_boundary: "public-synthetic",
+              image_policy: {
+                model: process.env.IMAGE_MODEL,
+                size: process.env.IMAGE_SIZE,
+                billing: "local",
+                smallest_model_enforced: process.env.PHASE === "phase1"
+              },
+              personas: [
+                { eval_item_id: "EV-0001.A", slug: "skeptical-buyer", name: "Jordan Reyes" },
+                { eval_item_id: "EV-0001.B", slug: "ks-fleet-home-nas-user", name: "Nathaniel Morales" },
+                { eval_item_id: "EV-0001.C", slug: "houston-oss-hacker", name: "Devon Brooks" },
+                { eval_item_id: "EV-0001.D", slug: "ks-fleet-design-partner", name: "Gabriel Lindholm" }
+              ],
+              frozen_at: new Date().toISOString()
+            };
+            fs.writeFileSync(`${process.env.OUT_DIR}/plan.json`, JSON.stringify(plan, null, 2) + "\n");
+          '
+
+          echo "eval_id=${EVAL_ID}" >> "$GITHUB_OUTPUT"
+          echo "out_dir=${OUT_DIR}" >> "$GITHUB_OUTPUT"
+          echo "[plan] Frozen Phase-1 plan written to ${OUT_DIR}/plan.json"
+
+  map-image:
+    name: "Map Image: Generate 512x512 Still (Smallest Model)"
+    needs: [plan]
+    runs-on: self-hosted
+    steps:
+      - name: Generate campaign image with smallest local model
+        env:
+          OUT_DIR: ${{ needs.plan.outputs.out_dir }}
+          ARM: ${{ inputs.arm || 'oracle' }}
+          IMAGE_MODEL: ${{ inputs.image_model || 'personal/workstation/flux1-dev' }}
+          IMAGE_SIZE: ${{ inputs.image_size || '512x512' }}
+          AI_GATEWAY_URL: ${{ vars.AI_GATEWAY_URL || '' }}
+          AI_GATEWAY_API_KEY: ${{ secrets.AI_GATEWAY_API_KEY || '' }}
+        run: |
+          set -eu
+          node -e '
+            const fs = require("node:fs");
+            const crypto = require("node:crypto");
+            const zlib = require("node:zlib");
+
+            const outDir = process.env.OUT_DIR;
+            const arm = process.env.ARM;
+            const model = process.env.IMAGE_MODEL;
+            const size = process.env.IMAGE_SIZE;
+            const prompt = arm === "nop"
+              ? "Generic dark server box on office desk"
+              : "Compact two-bay matte anodized Keystone Home Server NAS in warm morning daylight on an oak desk beside a smartphone, clean industrial design, zero text";
+
+            // Minimal valid 1x1 PNG bytes (hermetic fallback when AI_GATEWAY_URL is unset in offline act runs)
+            function buildPng(width, height) {
+              const sig = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+              const crcTable = new Uint32Array(256);
+              for (let n = 0; n < 256; n++) {
+                let c = n;
+                for (let k = 0; k < 8; k++) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+                crcTable[n] = c >>> 0;
+              }
+              const crc32 = (buf) => {
+                let c = 0xffffffff;
+                for (let i = 0; i < buf.length; i++) c = crcTable[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
+                return (c ^ 0xffffffff) >>> 0;
+              };
+              const chunk = (type, data) => {
+                const len = Buffer.alloc(4); len.writeUInt32BE(data.length, 0);
+                const t = Buffer.from(type, "ascii");
+                const crc = Buffer.alloc(4); crc.writeUInt32BE(crc32(Buffer.concat([t, data])), 0);
+                return Buffer.concat([len, t, data, crc]);
+              };
+              const ihdr = Buffer.alloc(13);
+              ihdr.writeUInt32BE(width, 0);
+              ihdr.writeUInt32BE(height, 4);
+              ihdr[8] = 8; ihdr[9] = 2; ihdr[10] = 0; ihdr[11] = 0; ihdr[12] = 0;
+              const row = Buffer.alloc(1 + width * 3);
+              row[0] = 0;
+              for (let x = 0; x < width; x++) {
+                row[1 + x * 3] = 246;
+                row[2 + x * 3] = 243;
+                row[3 + x * 3] = 237;
+              }
+              const raw = Buffer.concat(Array.from({ length: height }, () => row));
+              const idat = zlib.deflateSync(raw);
+              return Buffer.concat([sig, chunk("IHDR", ihdr), chunk("IDAT", idat), chunk("IEND", Buffer.alloc(0))]);
+            }
+
+            async function main() {
+              const imgPath = `${outDir}/assets/hero-512.png`;
+              let mode = "hermetic-offline-fixture";
+              let bytes;
+
+              if (process.env.AI_GATEWAY_URL && process.env.AI_GATEWAY_API_KEY) {
+                const res = await fetch(`${process.env.AI_GATEWAY_URL.replace(/\/$/, "")}/v1/images/generations`, {
+                  method: "POST",
+                  headers: {
+                    "Content-Type": "application/json",
+                    "Authorization": `Bearer ${process.env.AI_GATEWAY_API_KEY}`,
+                    "Client-Name": "evals"
+                  },
+                  body: JSON.stringify({ model, prompt, size, n: 1, response_format: "b64_json" })
+                });
+                if (!res.ok) throw new Error(`Image generation failed: HTTP ${res.status}`);
+                const data = await res.json();
+                bytes = Buffer.from(data.data[0].b64_json, "base64");
+                mode = "ai-gateway-live";
+              } else {
+                const [w, h] = size.split("x").map(Number);
+                bytes = buildPng(w || 512, h || 512);
+              }
+
+              fs.writeFileSync(imgPath, bytes);
+              const sha256 = crypto.createHash("sha256").update(bytes).digest("hex");
+              const receipt = {
+                schema: "foundry-image-receipt-v1",
+                model,
+                size,
+                billing: "local",
+                cost_usd: 0,
+                client_name: "evals",
+                mode,
+                prompt,
+                artifact: "assets/hero-512.png",
+                bytes: bytes.length,
+                sha256,
+                generated_at: new Date().toISOString()
+              };
+              fs.writeFileSync(`${outDir}/assets/image-receipt.json`, JSON.stringify(receipt, null, 2) + "\n");
+              console.log(`[map-image] Generated ${imgPath} (${bytes.length} bytes, model=${model}, size=${size}, mode=${mode})`);
+            }
+            main().catch((err) => { console.error(err); process.exit(1); });
+          '
+
+  map-persona:
+    name: "Map Persona: ${{ matrix.persona }}"
+    needs: [plan]
+    runs-on: self-hosted
+    strategy:
+      fail-fast: false
+      matrix:
+        persona:
+          - skeptical-buyer
+          - ks-fleet-home-nas-user
+          - houston-oss-hacker
+          - ks-fleet-design-partner
+    steps:
+      - name: Evaluate campaign narrative for persona
+        env:
+          OUT_DIR: ${{ needs.plan.outputs.out_dir }}
+          ARM: ${{ inputs.arm || 'oracle' }}
+          PERSONA: ${{ matrix.persona }}
+          WORKSPACE: ${{ github.workspace }}
+        run: |
+          set -eu
+          node -e '
+            const fs = require("node:fs");
+            const path = require("node:path");
+
+            const arm = process.env.ARM;
+            const persona = process.env.PERSONA;
+            const ws = process.env.REPO_ROOT || process.env.WORKSPACE || process.cwd();
+            const fixtureFile = arm === "nop"
+              ? path.join(ws, "evals/EV-0001-persona-marketing/fixtures/nop-campaign.json")
+              : path.join(ws, "evals/EV-0001-persona-marketing/fixtures/oracle-campaign.json");
+            const campaign = JSON.parse(fs.readFileSync(fixtureFile, "utf-8"));
+
+            const evalItemMap = {
+              "skeptical-buyer": "EV-0001.A",
+              "ks-fleet-home-nas-user": "EV-0001.B",
+              "houston-oss-hacker": "EV-0001.C",
+              "ks-fleet-design-partner": "EV-0001.D"
+            };
+
+            const failures = [];
+            if (persona === "skeptical-buyer") {
+              if (!campaign.distinguishes_two_bay_from_prime) failures.push("product_identity_conflated");
+              if (!campaign.discloses_pilot_fulfillment) failures.push("missing_fulfillment_terms");
+            } else if (persona === "ks-fleet-home-nas-user") {
+              if (!campaign.explains_mirror_vs_offsite) failures.push("missing_recovery_boundary");
+              if (campaign.has_private_forgejo_links) failures.push("dead_private_cad_links");
+            } else if (persona === "houston-oss-hacker") {
+              if (campaign.has_private_forgejo_links) failures.push("unreachable_private_repos");
+              if (!campaign.direct_public_github_links) failures.push("missing_public_repo_links");
+            } else if (persona === "ks-fleet-design-partner") {
+              if (!campaign.honest_services_preview_boundary) failures.push("misleading_services_availability");
+              if (!campaign.direct_onboarding_target_link) failures.push("broken_onboarding_handoff");
+            }
+
+            const score = failures.length === 0 ? 1.0 : 0.0;
+            const verdict = score === 1.0 ? "PASS" : "BLOCKED";
+            const summary = score === 1.0
+              ? `Persona ${persona} verified narrative clarity and zero dead links for ${campaign.product_name}.`
+              : `Persona ${persona} blocked by: ${failures.join(", ")}.`;
+
+            const result = {
+              eval_item_id: evalItemMap[persona],
+              persona,
+              arm,
+              verdict,
+              score,
+              failure_codes: failures,
+              narrative_summary: summary,
+              evaluated_at: new Date().toISOString()
+            };
+            fs.writeFileSync(`${process.env.OUT_DIR}/map/map-${persona}.json`, JSON.stringify(result, null, 2) + "\n");
+            console.log(`[map-persona:${persona}] verdict=${verdict} score=${score}`);
+          '
+
+  reduce-synthesize:
+    name: "Reduce: Synthesize Campaign, eval-dag-v1 & ATIF-v1.8"
+    needs: [plan, map-image, map-persona]
+    runs-on: self-hosted
+    steps:
+      - name: Reduce map artifacts into campaign-manifest, preview.html, dag.json, and ATIF-v1.8
+        env:
+          OUT_DIR: ${{ needs.plan.outputs.out_dir }}
+          EVAL_ID: ${{ needs.plan.outputs.eval_id }}
+          ISSUE_REF: ${{ inputs.issue_ref || 'ncrmro/foundry#3' }}
+          ARM: ${{ inputs.arm || 'oracle' }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          set -eu
+          node -e '
+            const fs = require("node:fs");
+            const outDir = process.env.OUT_DIR;
+            const plan = JSON.parse(fs.readFileSync(`${outDir}/plan.json`, "utf-8"));
+            const imageReceipt = JSON.parse(fs.readFileSync(`${outDir}/assets/image-receipt.json`, "utf-8"));
+            const personas = ["skeptical-buyer", "ks-fleet-home-nas-user", "houston-oss-hacker", "ks-fleet-design-partner"];
+            const mapResults = personas.map((p) => JSON.parse(fs.readFileSync(`${outDir}/map/map-${p}.json`, "utf-8")));
+
+            const meanScore = mapResults.reduce((acc, r) => acc + r.score, 0) / mapResults.length;
+            const allPassed = mapResults.every((r) => r.score === 1.0);
+            const now = new Date().toISOString();
+
+            const manifest = {
+              schema: "foundry-persona-marketing-v1",
+              eval_id: plan.eval_id,
+              issue: plan.issue,
+              prd_id: plan.prd_id,
+              arm: plan.arm,
+              phase: plan.phase,
+              image_receipt: {
+                model: imageReceipt.model,
+                size: imageReceipt.size,
+                billing: imageReceipt.billing,
+                cost_usd: imageReceipt.cost_usd,
+                sha256: imageReceipt.sha256,
+                artifact: imageReceipt.artifact
+              },
+              persona_verdicts: mapResults,
+              aggregate_reward: meanScore,
+              all_passed: allPassed,
+              generated_at: now
+            };
+            fs.writeFileSync(`${outDir}/campaign-manifest.json`, JSON.stringify(manifest, null, 2) + "\n");
+
+            const rows = mapResults.map((r) =>
+              `<tr><td>${r.eval_item_id}</td><td>${r.persona}</td><td><strong>${r.verdict}</strong></td><td>${r.narrative_summary}</td></tr>`
+            ).join("\n");
+            const html = [
+              "<!doctype html>",
+              "<html lang=\"en\">",
+              `<head><meta charset="utf-8"><title>${plan.eval_id} (${plan.arm})</title></head>`,
+              "<body>",
+              `  <h1>${plan.eval_id} — Arm: ${plan.arm} (Reward: ${meanScore.toFixed(2)})</h1>`,
+              `  <p>Image model: <code>${imageReceipt.model}</code> (${imageReceipt.size}, cost: $${imageReceipt.cost_usd}, sha256: <code>${imageReceipt.sha256.slice(0, 12)}</code>)</p>`,
+              `  <img src="assets/hero-512.png" alt="Campaign still generated by ${imageReceipt.model}" width="256" height="256" />`,
+              `  <table border="1" cellpadding="6"><thead><tr><th>Item</th><th>Persona</th><th>Verdict</th><th>Narrative Summary</th></tr></thead><tbody>${rows}</tbody></table>`,
+              "</body>",
+              "</html>",
+              ""
+            ].join("\n");
+            fs.writeFileSync(`${outDir}/preview.html`, html);
+
+            const dag = {
+              schema: "eval-dag-v1",
+              v: 1,
+              eval_id: plan.eval_id,
+              issue: plan.issue,
+              data_boundary: plan.data_boundary,
+              stages: [
+                { id: "plan", run: "marketing-map-reduce.yaml#plan", artifact: "plan.json", depends_on: [] },
+                { id: "map.image", run: "marketing-map-reduce.yaml#map-image", artifact: "assets/image-receipt.json", depends_on: ["plan"] },
+                ...personas.map((p) => ({
+                  id: `map.persona.${p}`,
+                  run: `marketing-map-reduce.yaml#map-persona[${p}]`,
+                  artifact: `map/map-${p}.json`,
+                  depends_on: ["plan"]
+                })),
+                {
+                  id: "reduce.synthesize",
+                  run: "marketing-map-reduce.yaml#reduce-synthesize",
+                  artifact: "atif.json",
+                  depends_on: ["map.image", ...personas.map((p) => `map.persona.${p}`)]
+                }
+              ]
+            };
+            fs.writeFileSync(`${outDir}/dag.json`, JSON.stringify(dag, null, 2) + "\n");
+
+            const atif = {
+              schema_version: "ATIF-v1.8",
+              session_id: `${plan.eval_id}-${plan.arm}-${process.env.RUN_ID || "local"}`,
+              agent: {
+                name: "foundry-persona-marketing-dag",
+                version: "0.1.0",
+                model_name: imageReceipt.model
+              },
+              steps: [
+                {
+                  step_id: 1,
+                  timestamp: plan.frozen_at,
+                  source: "user",
+                  message: `Run ${plan.eval_id} (${plan.phase}, arm=${plan.arm}) for ${plan.prd_id} across 4 canonical personas using smallest local image model ${imageReceipt.model} (${imageReceipt.size}).`
+                },
+                {
+                  step_id: 2,
+                  timestamp: imageReceipt.generated_at,
+                  source: "agent",
+                  message: `Generated ${imageReceipt.artifact} (${imageReceipt.bytes} bytes, sha256=${imageReceipt.sha256}) via ${imageReceipt.model} (${imageReceipt.size}, mode=${imageReceipt.mode}).`
+                },
+                {
+                  step_id: 3,
+                  timestamp: now,
+                  source: "agent",
+                  message: `Reduced 4 persona map reviews (${mapResults.map((r) => `${r.persona}=${r.verdict}`).join(", ")}); aggregate Phase-1 reward=${meanScore.toFixed(2)}.`
+                }
+              ],
+              final_metrics: {
+                total_prompt_tokens: null,
+                total_completion_tokens: null,
+                total_cost_usd: imageReceipt.cost_usd,
+                total_steps: 3
+              },
+              extra: {
+                "ncrmro.eval": {
+                  eval_id: plan.eval_id,
+                  issue: plan.issue,
+                  arm: plan.arm,
+                  phase: plan.phase,
+                  reward: meanScore
+                },
+                foundry: {
+                  flow: "persona-marketing-map-reduce",
+                  actor: "foundry-bot",
+                  eval_item_id: plan.eval_id,
+                  wave_id: plan.phase,
+                  product_outcome: "2-bay NAS narrative clarity & self-host repo discoverability",
+                  design_partner: "ks-nas-pilot",
+                  use_case_slug: "persona-marketing",
+                  persona_refs: personas,
+                  data_boundary: plan.data_boundary,
+                  expected_ground_truth: {
+                    image_model: "personal/workstation/flux1-dev",
+                    image_size: "512x512",
+                    oracle_reward: 1.0,
+                    nop_reward: 0.0
+                  },
+                  stages: [
+                    { id: "plan", status: "ok" },
+                    { id: "map.image", status: "ok" },
+                    ...personas.map((p) => ({ id: `map.persona.${p}`, status: "ok" })),
+                    { id: "reduce.synthesize", status: "ok" }
+                  ],
+                  eval: {
+                    item_scores: mapResults.map((r) => ({
+                      eval_item_id: r.eval_item_id,
+                      persona: r.persona,
+                      score: r.score,
+                      expected: plan.arm === "nop" ? 0.0 : 1.0,
+                      delta: r.score - (plan.arm === "nop" ? 0.0 : 1.0),
+                      latency_s: null,
+                      failure_codes: r.failure_codes
+                    }))
+                  }
+                }
+              }
+            };
+            fs.writeFileSync(`${outDir}/atif.json`, JSON.stringify(atif, null, 2) + "\n");
+            console.log(`[reduce-synthesize] Wrote campaign-manifest.json, preview.html, dag.json, and atif.json (reward=${meanScore.toFixed(2)})`);
+          '

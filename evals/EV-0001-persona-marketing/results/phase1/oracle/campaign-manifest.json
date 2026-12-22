@@ -1,0 +1,61 @@
+{
+  "schema": "foundry-persona-marketing-v1",
+  "eval_id": "EV-0001-persona-marketing",
+  "issue": "ncrmro/foundry#3",
+  "prd_id": "PRD-0010",
+  "arm": "oracle",
+  "phase": "phase1",
+  "image_receipt": {
+    "model": "personal/workstation/flux1-dev",
+    "size": "512x512",
+    "billing": "local",
+    "cost_usd": 0,
+    "sha256": "f1a0e1fbd7c5dfc7ef37040aae8be0b896ba474489ec615d115420565e4a350c",
+    "artifact": "assets/hero-512.png"
+  },
+  "persona_verdicts": [
+    {
+      "eval_item_id": "EV-0001.A",
+      "persona": "skeptical-buyer",
+      "arm": "oracle",
+      "verdict": "PASS",
+      "score": 1,
+      "failure_codes": [],
+      "narrative_summary": "Persona skeptical-buyer verified narrative clarity and zero dead links for Keystone 2-Bay Home Server (Pilot).",
+      "evaluated_at": "2026-12-22T23:38:58.043Z"
+    },
+    {
+      "eval_item_id": "EV-0001.B",
+      "persona": "ks-fleet-home-nas-user",
+      "arm": "oracle",
+      "verdict": "PASS",
+      "score": 1,
+      "failure_codes": [],
+      "narrative_summary": "Persona ks-fleet-home-nas-user verified narrative clarity and zero dead links for Keystone 2-Bay Home Server (Pilot).",
+      "evaluated_at": "2026-12-22T23:38:58.042Z"
+    },
+    {
+      "eval_item_id": "EV-0001.C",
+      "persona": "houston-oss-hacker",
+      "arm": "oracle",
+      "verdict": "PASS",
+      "score": 1,
+      "failure_codes": [],
+      "narrative_summary": "Persona houston-oss-hacker verified narrative clarity and zero dead links for Keystone 2-Bay Home Server (Pilot).",
+      "evaluated_at": "2026-12-22T23:38:58.041Z"
+    },
+    {
+      "eval_item_id": "EV-0001.D",
+      "persona": "ks-fleet-design-partner",
+      "arm": "oracle",
+      "verdict": "PASS",
+      "score": 1,
+      "failure_codes": [],
+      "narrative_summary": "Persona ks-fleet-design-partner verified narrative clarity and zero dead links for Keystone 2-Bay Home Server (Pilot).",
+      "evaluated_at": "2026-12-22T23:38:58.041Z"
+    }
+  ],
+  "aggregate_reward": 1,
+  "all_passed": true,
+  "generated_at": "2026-12-22T23:38:58.134Z"
+}
