@@ -9,9 +9,7 @@ labels:
 
 resources:
   - serviceaccount.yaml
-  - configmap.yaml
   - statefulset.yaml
-  - runner-deployment.yaml
   - service.yaml
   - reconcile-job.yaml
   - reconcile-cronjob.yaml
@@ -19,7 +17,13 @@ resources:
 configMapGenerator:
   - name: foundry-reconciler-script
     files:
-      - reconcile-repos.py=files/reconcile-repos.py
+      - reconcile-repos.mjs=files/reconcile-repos.mjs
+      - provision-user.mjs=files/provision-user.mjs
   - name: foundry-repos-spec
     files:
       - repos.json=files/repos.json
+      - identities.json=files/identities.json
+      - research-dag.yaml=files/research-dag.yaml
+      - code-reaper.yaml=files/code-reaper.yaml
+      - workshop-release.yaml=files/workshop-release.yaml
+      - marketing-release.yaml=files/marketing-release.yaml

@@ -1,0 +1,66 @@
+{
+  "schema_version": "ATIF-v1.8",
+  "session_id": "foundry-deep-research-rq-0001",
+  "agent": {
+    "name": "foundry-research-dag",
+    "version": "0.1.0",
+    "model_name": null
+  },
+  "steps": [
+    {
+      "step_id": 1,
+      "timestamp": "2026-12-22T00:00:00Z",
+      "source": "user",
+      "message": "RQ-0001 (deep-research): What is the cold-start latency and memory overhead of running Foundry under runtimeClassName: kata?"
+    },
+    {
+      "step_id": 2,
+      "timestamp": "2026-12-22T00:00:02Z",
+      "source": "agent",
+      "message": "Stage deep.plan decomposed RQ-0001 into 2 subquestions: sq-1 (cold-start boot latency under Kata microVM vs containerd) and sq-2 (resident memory overhead and PSA restricted compliance)."
+    },
+    {
+      "step_id": 3,
+      "timestamp": "2026-12-22T00:00:05Z",
+      "source": "agent",
+      "message": "Stage deep.evidence[sq-1]: Collected cold-start latency evidence comparing dev vs dev-kata overlays under data_boundary=self-hosted-only."
+    },
+    {
+      "step_id": 4,
+      "timestamp": "2026-12-22T00:00:05Z",
+      "source": "agent",
+      "message": "Stage deep.evidence[sq-2]: Collected memory footprint and Pod Security Admission (restricted) evidence for Forgejo rootless StatefulSet."
+    },
+    {
+      "step_id": 5,
+      "timestamp": "2026-12-22T00:00:08Z",
+      "source": "agent",
+      "message": "Stage deep.synthesize: Merged sq-1 and sq-2 into findings.md, dag.json (eval-dag-v1), and ATIF-v1.8 leaf trajectory; opened PR as foundry-bot awaiting human review from @foundry-admin."
+    }
+  ],
+  "final_metrics": {
+    "total_prompt_tokens": null,
+    "total_completion_tokens": null,
+    "total_cost_usd": null,
+    "total_steps": 5
+  },
+  "extra": {
+    "foundry": {
+      "flow": "deep-research",
+      "actor": "foundry-bot",
+      "reviewer": "foundry-reviewer",
+      "repo": "foundry-admin/research",
+      "issue_number": 1,
+      "data_boundary": "self-hosted-only",
+      "driver": "forgejo-actions",
+      "stages": [
+        { "id": "classify", "status": "ok" },
+        { "id": "deep.plan", "status": "ok" },
+        { "id": "deep.evidence.sq-1", "status": "ok" },
+        { "id": "deep.evidence.sq-2", "status": "ok" },
+        { "id": "deep.synthesize", "status": "ok" },
+        { "id": "publish-pr", "status": "ok" }
+      ]
+    }
+  }
+}

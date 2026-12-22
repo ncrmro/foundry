@@ -4,11 +4,19 @@
   "version": "0.1.0",
   "packageManager": "pnpm@12.28.0",
   "scripts": {
+    "bootstrap": "node deploy/compose/bootstrap.mjs",
+    "validate:atif": "node scripts/validate-atif.mjs examples/atif/*.json",
+    "act:deep": "./scripts/run-act.sh deep-research",
+    "act:contemporary": "./scripts/run-act.sh contemporary-research",
+    "act:reaper": "./scripts/run-act.sh code-reaper",
+    "act:workshop": "./scripts/run-act.sh workshop-release",
+    "act:marketing": "./scripts/run-act.sh marketing-release",
+    "act:all": "pnpm act:deep && pnpm act:contemporary && pnpm act:reaper && pnpm act:workshop && pnpm act:marketing",
     "test:e2e": "pnpm --filter @foundry/e2e test",
     "test:e2e:evidence": "pnpm --filter @foundry/e2e test:evidence",
-    "test:e2e:diagnostic": "pnpm --filter @foundry/e2e test:diagnostic",
-    "test:e2e:reset": "pnpm --filter @foundry/e2e test:reset",
-    "test:e2e:fresh": "pnpm --filter @foundry/e2e test:fresh",
+    "test:e2e:lighthouse": "pnpm --filter @foundry/e2e test:lighthouse",
+    "test:e2e:release": "pnpm --filter @foundry/e2e test:release",
+    "smoke": "./scripts/smoke.sh",
     "typecheck": "pnpm --filter @foundry/e2e typecheck"
   }
 }

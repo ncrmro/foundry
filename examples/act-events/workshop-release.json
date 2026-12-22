@@ -1,0 +1,11 @@
+{
+  "inputs": {
+    "stage": "pr",
+    "prd_id": "PRD-0001",
+    "project_slug": "desk-sensor-enclosure",
+    "release_tag": "v0.1.0-rc.local"
+  },
+  "repository": {
+    "full_name": "foundry-admin/workshop"
+  }
+}

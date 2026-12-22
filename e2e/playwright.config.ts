@@ -1,52 +1,46 @@
 import path from "node:path";
 import { defineConfig, devices } from "@playwright/test";
 import {
+  evidenceEnabled,
   getEvidenceRoot,
-  isDiagnosticEnabled,
-  isEvidenceEnabled,
-  loadDevAuthEnv,
+  loadAuthEnv,
   resolveChromiumExecutable,
-} from "./src/runtime.js";
+} from "./src/env.js";
 
-const auth = loadDevAuthEnv();
+const auth = loadAuthEnv();
 const executablePath = resolveChromiumExecutable();
-const diagnostic = isDiagnosticEnabled();
-const evidence = isEvidenceEnabled();
-const htmlReportDir = evidence
-  ? path.join(getEvidenceRoot(), "report")
-  : "playwright-report";
+const evidenceRoot = getEvidenceRoot();
 
 export default defineConfig({
   testDir: "./tests",
+  outputDir: path.join(evidenceRoot, "artifacts"),
   fullyParallel: true,
   forbidOnly: !!process.env.CI,
   retries: process.env.CI ? 2 : 0,
   workers: process.env.CI ? 2 : undefined,
-  timeout: diagnostic ? 90_000 : 30_000,
-  globalSetup: "./src/global-setup.ts",
-  globalTeardown: "./src/evidence-teardown.ts",
+  timeout: 90_000,
   reporter: [
     ["list"],
-    ["./src/metrics-reporter.ts"],
-    ["html", { open: "never", outputFolder: htmlReportDir }],
+    ["html", { open: "never", outputFolder: path.join(evidenceRoot, "report") }],
+    ["json", { outputFile: path.join(evidenceRoot, "results.json") }],
   ],
   use: {
-    baseURL: auth.FORGEJO_AUTOLOGIN_URL,
+    baseURL: auth.url,
     viewport: { width: 1440, height: 900 },
-    trace: evidence ? "off" : "on-first-retry",
-    screenshot: "only-on-failure",
+    video: evidenceEnabled ? "on" : "off",
+    trace: evidenceEnabled ? "on" : "on-first-retry",
+    screenshot: evidenceEnabled ? "on" : "only-on-failure",
     ...(executablePath ? { launchOptions: { executablePath } } : {}),
   },
   projects: [
     {
-      name: "setup",
-      testMatch: /.*\.setup\.ts/,
+      name: "chromium",
+      testIgnore: [/.*\.release\.spec\.ts/],
       use: { ...devices["Desktop Chrome"] },
     },
     {
-      name: "chromium",
-      dependencies: ["setup"],
-      testIgnore: /.*\.setup\.ts/,
+      name: "release",
+      testMatch: /.*\.release\.spec\.ts/,
       use: { ...devices["Desktop Chrome"] },
     },
   ],

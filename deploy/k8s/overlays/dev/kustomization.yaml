@@ -1,3 +1,5 @@
+# Runtime-agnostic dev overlay for `ncrmro-development` (Podman/kind/containerd).
+# Inject `foundry-secrets` out-of-band (see secret-dev.yaml.example) before apply.
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 
@@ -5,8 +7,18 @@ namespace: ncrmro-development
 
 resources:
   - ../../base
-  - rbac.yaml
-  - secret-dev.yaml
 
 patches:
-  - path: patch-kata.yaml
+  - patch: |-
+      apiVersion: apps/v1
+      kind: StatefulSet
+      metadata:
+        name: foundry
+      spec:
+        template:
+          spec:
+            containers:
+              - name: forgejo
+                env:
+                  - name: FORGEJO__server__ROOT_URL
+                    value: "http://foundry-forgejo.ncrmro-development.svc.cluster.local:3000/"

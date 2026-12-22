@@ -1,58 +1,45 @@
-import { test } from "../src/evidence.js";
-import { ForgejoPage } from "../src/pom/forgejo.page.js";
-import { loadDevAuthEnv } from "../src/runtime.js";
+import { loadRepoSpec } from "../src/env.js";
+import { test } from "../src/fixtures.js";
+import { attachLighthouseAudit } from "../src/lighthouse.js";
 
-const auth = loadDevAuthEnv();
-const adminUser = auth.FORGEJO_ADMIN_USER;
+const spec = loadRepoSpec("wiki");
 
-test.describe(`${adminUser}/wiki declarative Forgejo provisioning`, () => {
+test.describe(`${spec.owner}/${spec.name} declarative provisioning & manual cron dispatch`, () => {
+  test.describe.configure({ mode: "serial" });
+  test.use({ e2eRepos: ["wiki"] });
+
   test("verifies repo, CODEOWNERS, branch protection, Actions, and completes a Wiki Entry Proposal issue", async ({
-    evidencePage,
-    evidence,
+    fj,
     baseURL,
-  }) => {
-    const fj = new ForgejoPage(evidencePage, evidence);
-    evidence.setMetadata({
-      repo: `${adminUser}/wiki`,
-      template: ".forgejo/ISSUE_TEMPLATE/wiki-entry.yaml",
-    });
-
-    await fj.verifyRepo(
-      adminUser,
-      "wiki",
-      "Foundry knowledge base and operational wiki",
-      "main"
-    );
-    await evidence.captureMemory(evidencePage, "after-repo-verify");
-
-    await fj.verifyCodeowners(adminUser, "wiki", "main", [
-      "# Declaratively managed by Foundry repo reconciler",
-      `* @${adminUser}`,
-    ]);
-
-    await fj.verifyBranchProtection(adminUser, "wiki", "main");
-
-    const runTag = Date.now();
-    await fj.completeIssueFromTemplate(adminUser, "wiki", {
+  }, testInfo) => {
+    await fj.verifyRepo(spec);
+    await fj.verifyCodeowners(spec);
+    await fj.verifyBranchProtection(spec);
+    await fj.completeIssueFromTemplate(spec, {
       templateName: "Wiki Entry Proposal",
-      title: `[Wiki]: Forgejo Actions Runner Runbook (${runTag})`,
+      title: `[Wiki]: Forgejo Actions Runner Runbook (${Date.now()})`,
       fields: {
         topic: "runbooks/forgejo-actions-runner",
-        summary:
-          "Document zero-auth loopback proxy boundaries, runner registration, and interval repo audit.",
+        summary: "Document Forgejo Actions runner registration and interval repo audit.",
       },
-      dropdowns: {
-        category: "Runbook",
-      },
+      dropdowns: { category: "Runbook" },
       expectedBodySnippets: [
         "runbooks/forgejo-actions-runner",
         "Runbook",
-        "Document zero-auth loopback proxy boundaries",
+        "Document Forgejo Actions runner registration",
       ],
     });
-    await evidence.captureMemory(evidencePage, "after-issue-submit");
+    await fj.verifyActions(spec);
+    await attachLighthouseAudit(`${baseURL}/${spec.owner}/${spec.name}`, "wiki", testInfo);
+  });
 
-    await fj.verifyActions(adminUser, "wiki");
-    await evidence.captureLighthouse(`${baseURL}/${adminUser}/wiki`);
+  test("manually dispatches scheduled Code Reaper cronjob via browser UI -> foundry-bot PR -> foundry-reviewer APPROVE -> merge", async ({
+    fj,
+  }) => {
+    await fj.dispatchCodeReaperInBrowser(spec, {
+      targetDir: "src",
+      reason: "manual-dispatch",
+      expectedRemovedFile: "src/legacy-unused.js",
+    });
   });
 });

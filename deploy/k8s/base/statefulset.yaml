@@ -17,59 +17,50 @@ spec:
     spec:
       serviceAccountName: foundry-workload
       automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: forgejo
-          image: codeberg.org/forgejo/forgejo:17.0.2
+          image: codeberg.org/forgejo/forgejo:17.0.2-rootless
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
           env:
-            - name: USER_UID
-              value: "1000"
-            - name: USER_GID
-              value: "1000"
             - name: FORGEJO__database__DB_TYPE
               value: sqlite3
             - name: FORGEJO__database__PATH
-              value: /data/gitea/forgejo.db
-            - name: FORGEJO__server__HTTP_ADDR
-              value: "127.0.0.1"
+              value: /var/lib/gitea/data/forgejo.db
             - name: FORGEJO__server__HTTP_PORT
               value: "3000"
             - name: FORGEJO__server__ROOT_URL
-              value: "http://127.0.0.1:3000/"
+              value: "http://foundry-forgejo:3000/"
             - name: FORGEJO__actions__ENABLED
               value: "true"
             - name: FORGEJO__actions__DEFAULT_ACTIONS_URL
               value: "self"
             - name: FORGEJO__security__INSTALL_LOCK
               value: "true"
-            - name: FORGEJO__security__REVERSE_PROXY_LIMIT
-              value: "1"
-            - name: FORGEJO__security__REVERSE_PROXY_TRUSTED_PROXIES
-              value: "127.0.0.0/8"
-            - name: AUTO_LOGIN_HEADER_SECRET
-              valueFrom:
-                secretKeyRef:
-                  name: foundry-secrets
-                  key: AUTO_LOGIN_HEADER_SECRET
-            - name: FORGEJO__security__REVERSE_PROXY_AUTHENTICATION_USER
-              value: "X-Local-Autologin-$(AUTO_LOGIN_HEADER_SECRET)"
-            - name: FORGEJO__service__ENABLE_REVERSE_PROXY_AUTHENTICATION
-              value: "true"
-            - name: FORGEJO__service__ENABLE_REVERSE_PROXY_AUTO_REGISTRATION
-              value: "false"
             - name: FORGEJO__service__DISABLE_REGISTRATION
               value: "true"
+          ports:
+            - name: http
+              containerPort: 3000
           readinessProbe:
             httpGet:
               path: /api/v1/version
-              port: 3000
-              host: 127.0.0.1
+              port: http
             initialDelaySeconds: 10
             periodSeconds: 5
           livenessProbe:
             httpGet:
               path: /api/v1/version
-              port: 3000
-              host: 127.0.0.1
+              port: http
             initialDelaySeconds: 20
             periodSeconds: 15
           resources:
@@ -81,48 +72,11 @@ spec:
               memory: 1Gi
           volumeMounts:
             - name: data
-              mountPath: /data
-              subPath: forgejo
-
-        - name: forgejo-proxy
-          image: docker.io/library/nginx:1.27-alpine
-          env:
-            - name: AUTO_LOGIN_HEADER_SECRET
-              valueFrom:
-                secretKeyRef:
-                  name: foundry-secrets
-                  key: AUTO_LOGIN_HEADER_SECRET
-            - name: FORGEJO_ADMIN_USER
-              valueFrom:
-                secretKeyRef:
-                  name: foundry-secrets
-                  key: FORGEJO_ADMIN_USER
-          ports:
-            - name: http
-              containerPort: 8081
-          readinessProbe:
-            httpGet:
-              path: /api/v1/version
-              port: 8081
-            initialDelaySeconds: 5
-            periodSeconds: 5
-          resources:
-            requests:
-              cpu: 25m
-              memory: 32Mi
-            limits:
-              cpu: 250m
-              memory: 128Mi
-          volumeMounts:
-            - name: config
-              mountPath: /etc/nginx/templates/default.conf.template
-              subPath: default.conf.template
-              readOnly: true
-
-      volumes:
-        - name: config
-          configMap:
-            name: foundry-config
+              mountPath: /var/lib/gitea
+              subPath: gitea
+            - name: data
+              mountPath: /etc/gitea
+              subPath: config
   volumeClaimTemplates:
     - metadata:
         name: data

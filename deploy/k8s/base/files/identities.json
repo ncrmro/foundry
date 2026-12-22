@@ -1,0 +1,54 @@
+{
+  "$schema": "../../../../schemas/identities.schema.json",
+  "version": 1,
+  "users": [
+    {
+      "username": "foundry-admin",
+      "email": "foundry-admin@foundry.localhost",
+      "role": "admin",
+      "env_prefix": "FORGEJO_ADMIN",
+      "token_env": "FORGEJO_TOKEN",
+      "scopes": ["write:repository", "write:issue", "write:user", "write:admin"]
+    },
+    {
+      "username": "foundry-bot",
+      "email": "foundry-bot@foundry.localhost",
+      "role": "bot",
+      "env_prefix": "FORGEJO_BOT",
+      "token_env": "FORGEJO_BOT_TOKEN",
+      "scopes": ["write:repository", "write:issue", "read:user"],
+      "repos": [
+        {
+          "repo": "foundry-admin/research",
+          "permission": "write",
+          "actions_secret": "FOUNDRY_BOT_TOKEN"
+        },
+        {
+          "repo": "foundry-admin/wiki",
+          "permission": "write",
+          "actions_secret": "FOUNDRY_BOT_TOKEN"
+        }
+      ]
+    },
+    {
+      "username": "foundry-reviewer",
+      "email": "foundry-reviewer@foundry.localhost",
+      "role": "bot",
+      "env_prefix": "FORGEJO_REVIEWER",
+      "token_env": "FORGEJO_REVIEWER_TOKEN",
+      "scopes": ["write:repository", "read:user"],
+      "repos": [
+        {
+          "repo": "foundry-admin/research",
+          "permission": "write",
+          "actions_secret": "FOUNDRY_REVIEWER_TOKEN"
+        },
+        {
+          "repo": "foundry-admin/wiki",
+          "permission": "write",
+          "actions_secret": "FOUNDRY_REVIEWER_TOKEN"
+        }
+      ]
+    }
+  ]
+}

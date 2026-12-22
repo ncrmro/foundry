@@ -12,7 +12,8 @@ spec:
   failedJobsHistoryLimit: 3
   jobTemplate:
     spec:
-      backoffLimit: 2
+      # Exit code 2 signals drift (not a transient error), so do not retry.
+      backoffLimit: 0
       template:
         metadata:
           labels:
@@ -21,13 +22,24 @@ spec:
         spec:
           serviceAccountName: foundry-reconciler
           automountServiceAccountToken: false
-          restartPolicy: OnFailure
+          restartPolicy: Never
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65534
+            runAsGroup: 65534
+            seccompProfile:
+              type: RuntimeDefault
           containers:
             - name: audit
-              image: docker.io/library/python:3.12-alpine
+              image: docker.io/library/node:22-alpine
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop: ["ALL"]
               command:
-                - python3
-                - /scripts/reconcile-repos.py
+                - node
+                - /scripts/reconcile-repos.mjs
                 - --spec
                 - /config/repos.json
                 - --mode
@@ -49,8 +61,7 @@ spec:
                   memory: 128Mi
               volumeMounts:
                 - name: config
-                  mountPath: /config/repos.json
-                  subPath: repos.json
+                  mountPath: /config
                   readOnly: true
                 - name: scripts
                   mountPath: /scripts

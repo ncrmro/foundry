@@ -9,8 +9,6 @@ spec:
   selector:
     app.kubernetes.io/name: foundry
   ports:
-    # Clean Forgejo API / Git / Web endpoint (strips autologin headers).
-    # Zero-auth admin proxy (127.0.0.1:8080) is intentionally NOT exposed on the Service.
     - name: http
       port: 3000
-      targetPort: 8081
+      targetPort: http

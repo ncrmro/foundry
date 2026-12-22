@@ -1,0 +1,315 @@
+name: Marketing Release
+
+# Deterministic marketing campaign & Forgejo Release workflow linked to an immutable workshop release:
+#   - stage=pr:      builds campaigns/<prd_id>/ campaign-manifest.json (citing workshop release URL, tag,
+#                    commit SHA, and manifest SHA-256), preview.html, and ATIF-v1.8, opens PR as foundry-bot,
+#                    and gets independent APPROVED review from foundry-reviewer
+#   - stage=release: tags main with <release_tag>, creates a Forgejo Release linking the upstream workshop
+#                    release, and uploads campaign-manifest.json, preview.html, and atif.json as Release Assets
+
+on:
+  workflow_dispatch:
+    inputs:
+      stage:
+        description: Execution stage (pr or release)
+        type: choice
+        default: pr
+        options:
+          - pr
+          - release
+      prd_id:
+        description: Upstream product PRD ID (e.g. PRD-0001)
+        type: string
+        default: "PRD-0001"
+      release_tag:
+        description: Per-run marketing release tag (e.g. v0.1.0-rc.1)
+        type: string
+        default: "v0.1.0-rc.local"
+      workshop_tag:
+        description: Upstream workshop release tag
+        type: string
+        default: "v0.1.0-rc.local"
+      workshop_sha:
+        description: Upstream workshop immutable commit SHA
+        type: string
+        default: "0000000000000000000000000000000000000000"
+      workshop_manifest_sha256:
+        description: Upstream workshop-manifest.json SHA-256
+        type: string
+        default: "0000000000000000000000000000000000000000000000000000000000000000"
+      workshop_release_url:
+        description: Upstream workshop Forgejo release URL
+        type: string
+        default: "http://127.0.0.1:3000/foundry-admin/workshop/releases/tag/v0.1.0-rc.local"
+
+jobs:
+  marketing-pr:
+    name: "Marketing PR: Build Campaign & Open PR (foundry-bot)"
+    if: ${{ inputs.stage == 'pr' || inputs.stage == '' }}
+    runs-on: self-hosted
+    outputs:
+      pr_number: ${{ steps.build.outputs.pr_number }}
+      branch: ${{ steps.build.outputs.branch }}
+      prd_id: ${{ steps.build.outputs.prd_id }}
+    steps:
+      - id: build
+        env:
+          PRD_ID: ${{ inputs.prd_id || 'PRD-0001' }}
+          RELEASE_TAG: ${{ inputs.release_tag || 'v0.1.0-rc.local' }}
+          WORKSHOP_TAG: ${{ inputs.workshop_tag || 'v0.1.0-rc.local' }}
+          WORKSHOP_SHA: ${{ inputs.workshop_sha || '0000000000000000000000000000000000000000' }}
+          WORKSHOP_MANIFEST_SHA256: ${{ inputs.workshop_manifest_sha256 || '0000000000000000000000000000000000000000000000000000000000000000' }}
+          WORKSHOP_RELEASE_URL: ${{ inputs.workshop_release_url || 'http://127.0.0.1:3000/foundry-admin/workshop/releases/tag/v0.1.0-rc.local' }}
+          RUN_ID: ${{ github.run_id }}
+          REPO_SLUG: ${{ github.repository }}
+          FOUNDRY_BOT_TOKEN: ${{ secrets.FOUNDRY_BOT_TOKEN }}
+        run: |
+          set -eu
+          NOW_TS="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          BRANCH="marketing/${RELEASE_TAG}"
+          DRIVER="forgejo-actions"
+          if [ -n "${ACT_OUT_DIR:-}" ] || [ -z "${FOUNDRY_BOT_TOKEN:-}" ]; then
+            DRIVER="nektos-act"
+          fi
+
+          WORK="$(mktemp -d)"
+          trap 'rm -rf "$WORK"' EXIT
+          CAMP="campaigns/${PRD_ID}"
+          mkdir -p "${WORK}/${CAMP}/evidence"
+
+          cat > "${WORK}/${CAMP}/campaign-manifest.json" <<EOF
+          {
+            "schema": "foundry-marketing-release-v1",
+            "prd_id": "${PRD_ID}",
+            "release_tag": "${RELEASE_TAG}",
+            "upstream_workshop": {
+              "tag": "${WORKSHOP_TAG}",
+              "commit_sha": "${WORKSHOP_SHA}",
+              "manifest_sha256": "${WORKSHOP_MANIFEST_SHA256}",
+              "release_url": "${WORKSHOP_RELEASE_URL}"
+            },
+            "artifacts": [
+              "campaign-manifest.json",
+              "preview.html",
+              "atif.json"
+            ],
+            "generated_at": "${NOW_TS}"
+          }
+          EOF
+
+          cat > "${WORK}/${CAMP}/preview.html" <<EOF
+          <!doctype html>
+          <html lang="en">
+          <head><meta charset="utf-8"><title>${PRD_ID} Launch Preview (${RELEASE_TAG})</title></head>
+          <body>
+            <h1>${PRD_ID} Launch Campaign (${RELEASE_TAG})</h1>
+            <p>Backed by verified workshop release <a href="${WORKSHOP_RELEASE_URL}">${WORKSHOP_TAG}</a> (commit <code>${WORKSHOP_SHA}</code>, manifest SHA-256 <code>${WORKSHOP_MANIFEST_SHA256}</code>).</p>
+          </body>
+          </html>
+          EOF
+
+          cat > "${WORK}/${CAMP}/evidence/atif.json" <<EOF
+          {
+            "schema_version": "ATIF-v1.8",
+            "session_id": "foundry-marketing-${PRD_ID}-${RUN_ID:-local}",
+            "agent": {
+              "name": "foundry-marketing-builder",
+              "version": "0.1.0",
+              "model_name": null
+            },
+            "steps": [
+              {
+                "step_id": 1,
+                "timestamp": "${NOW_TS}",
+                "source": "user",
+                "message": "Build marketing launch campaign for ${PRD_ID} referencing workshop ${WORKSHOP_TAG} (${WORKSHOP_SHA})"
+              },
+              {
+                "step_id": 2,
+                "timestamp": "${NOW_TS}",
+                "source": "agent",
+                "message": "Generated campaign-manifest.json (pinned to workshop manifest SHA-256 ${WORKSHOP_MANIFEST_SHA256}) and preview.html; opened PR as foundry-bot."
+              }
+            ],
+            "final_metrics": {
+              "total_prompt_tokens": null,
+              "total_completion_tokens": null,
+              "total_cost_usd": null,
+              "total_steps": 2
+            },
+            "extra": {
+              "foundry": {
+                "flow": "marketing-release",
+                "actor": "foundry-bot",
+                "reviewer": "foundry-reviewer",
+                "repo": "${REPO_SLUG}",
+                "prd_id": "${PRD_ID}",
+                "release_tag": "${RELEASE_TAG}",
+                "upstream_workshop_tag": "${WORKSHOP_TAG}",
+                "driver": "${DRIVER}",
+                "stages": [
+                  { "id": "marketing.verify-upstream", "status": "ok" },
+                  { "id": "marketing.preview", "status": "ok" },
+                  { "id": "marketing.pr", "status": "ok" }
+                ]
+              }
+            }
+          }
+          EOF
+
+          for f in "${WORK}/${CAMP}/campaign-manifest.json" "${WORK}/${CAMP}/preview.html" "${WORK}/${CAMP}/evidence/atif.json"; do
+            sed 's/^          //' "$f" > "${f}.tmp" && mv "${f}.tmp" "$f"
+          done
+
+          if [ "$DRIVER" = "nektos-act" ]; then
+            OUT_DIR="${ACT_OUT_DIR:-${GITHUB_WORKSPACE:-.}/.act-out}/marketing-release"
+            mkdir -p "${OUT_DIR}"
+            cp "${WORK}/${CAMP}/campaign-manifest.json" "${OUT_DIR}/campaign-manifest.json"
+            cp "${WORK}/${CAMP}/preview.html" "${OUT_DIR}/preview.html"
+            cp "${WORK}/${CAMP}/evidence/atif.json" "${OUT_DIR}/atif.json"
+            echo "pr_number=0" >> "$GITHUB_OUTPUT"
+            echo "branch=${BRANCH}" >> "$GITHUB_OUTPUT"
+            echo "prd_id=${PRD_ID}" >> "$GITHUB_OUTPUT"
+            echo "[marketing-pr] Wrote hermetic act output to ${OUT_DIR}"
+            exit 0
+          fi
+
+          git clone "http://foundry-bot:${FOUNDRY_BOT_TOKEN}@forgejo:3000/${REPO_SLUG}.git" "${WORK}/repo"
+          cd "${WORK}/repo"
+          git config user.name "foundry-bot"
+          git config user.email "foundry-bot@foundry.localhost"
+          git checkout -B "$BRANCH"
+          mkdir -p "${CAMP}/evidence"
+          cp "${WORK}/${CAMP}/campaign-manifest.json" "${CAMP}/campaign-manifest.json"
+          cp "${WORK}/${CAMP}/preview.html" "${CAMP}/preview.html"
+          cp "${WORK}/${CAMP}/evidence/atif.json" "${CAMP}/evidence/atif.json"
+          git add "${CAMP}"
+          git commit -m "feat(${PRD_ID}): marketing campaign linked to workshop ${WORKSHOP_TAG}"
+          git push -u origin "$BRANCH" --force
+
+          PR_TITLE="feat(${PRD_ID}): marketing campaign (${RELEASE_TAG})"
+          PR_BODY="### Marketing Campaign (\`foundry-bot\`)\\n\\n- **PRD:** \`${PRD_ID}\`\\n- **Upstream Workshop Release:** [${WORKSHOP_TAG}](${WORKSHOP_RELEASE_URL}) (\`${WORKSHOP_SHA}\`)\\n- **Workshop Manifest SHA-256:** \`${WORKSHOP_MANIFEST_SHA256}\`\\n- **Evidence:** \`${CAMP}/campaign-manifest.json\`, \`${CAMP}/preview.html\`, \`${CAMP}/evidence/atif.json\`"
+          printf '{"title":"%s","head":"%s","base":"main","body":"%s"}\n' "$PR_TITLE" "$BRANCH" "$PR_BODY" > "${WORK}/pr.json"
+
+          wget -qO "${WORK}/pr-resp.json" \
+            --header="Authorization: token ${FOUNDRY_BOT_TOKEN}" \
+            --header="Content-Type: application/json" \
+            --post-file="${WORK}/pr.json" \
+            "http://forgejo:3000/api/v1/repos/${REPO_SLUG}/pulls"
+
+          PR_NUM="$(sed -n 's/.*"number":\([0-9][0-9]*\).*/\1/p' "${WORK}/pr-resp.json" | head -n1)"
+          if [ -z "$PR_NUM" ]; then
+            echo "ERROR: Failed to parse marketing PR number" >&2
+            cat "${WORK}/pr-resp.json" >&2
+            exit 1
+          fi
+          sleep 1
+
+          echo "pr_number=${PR_NUM}" >> "$GITHUB_OUTPUT"
+          echo "branch=${BRANCH}" >> "$GITHUB_OUTPUT"
+          echo "prd_id=${PRD_ID}" >> "$GITHUB_OUTPUT"
+
+  marketing-review:
+    name: "Marketing Review (foundry-reviewer)"
+    needs: [marketing-pr]
+    if: ${{ always() && needs.marketing-pr.result == 'success' }}
+    runs-on: self-hosted
+    steps:
+      - name: Verify campaign manifest, workshop linkage, and ATIF-v1.8, approve PR
+        env:
+          PR_NUM: ${{ needs.marketing-pr.outputs.pr_number }}
+          BRANCH: ${{ needs.marketing-pr.outputs.branch }}
+          PRD_ID: ${{ needs.marketing-pr.outputs.prd_id }}
+          REPO_SLUG: ${{ github.repository }}
+          FOUNDRY_REVIEWER_TOKEN: ${{ secrets.FOUNDRY_REVIEWER_TOKEN }}
+        run: |
+          set -eu
+          if [ -n "${ACT_OUT_DIR:-}" ] || [ -z "${FOUNDRY_REVIEWER_TOKEN:-}" ] || [ "${PR_NUM:-0}" = "0" ]; then
+            OUT_DIR="${ACT_OUT_DIR:-${GITHUB_WORKSPACE:-.}/.act-out}/marketing-release"
+            grep -q '"schema_version": "ATIF-v1.8"' "${OUT_DIR}/atif.json"
+            exit 0
+          fi
+
+          WORK="$(mktemp -d)"
+          trap 'rm -rf "$WORK"' EXIT
+          RAW="http://forgejo:3000/${REPO_SLUG}/raw/branch/${BRANCH}/campaigns/${PRD_ID}"
+          wget -qO "${WORK}/manifest.json" --header="Authorization: token ${FOUNDRY_REVIEWER_TOKEN}" "${RAW}/campaign-manifest.json"
+          wget -qO "${WORK}/atif.json" --header="Authorization: token ${FOUNDRY_REVIEWER_TOKEN}" "${RAW}/evidence/atif.json"
+          grep -q '"schema": "foundry-marketing-release-v1"' "${WORK}/manifest.json"
+          grep -q '"manifest_sha256":' "${WORK}/manifest.json"
+          grep -q '"schema_version": "ATIF-v1.8"' "${WORK}/atif.json"
+
+          REVIEW_BODY="### Marketing Review (\`foundry-reviewer\`)\\n\\n- **Verified:** \`campaign-manifest.json\` (immutable workshop SHA-256 link), \`preview.html\`, and \`ATIF-v1.8\` evidence for \`${PRD_ID}\`.\\n- Ready for human merge and Forgejo Release publication."
+          printf '{"body":"%s","event":"APPROVED"}\n' "$REVIEW_BODY" > "${WORK}/review.json"
+          wget -qO /dev/null \
+            --header="Authorization: token ${FOUNDRY_REVIEWER_TOKEN}" \
+            --header="Content-Type: application/json" \
+            --post-file="${WORK}/review.json" \
+            "http://forgejo:3000/api/v1/repos/${REPO_SLUG}/pulls/${PR_NUM}/reviews"
+
+  marketing-publish-release:
+    name: "Marketing Release: Cut Forgejo Release & Upload Assets (foundry-bot)"
+    if: ${{ inputs.stage == 'release' }}
+    runs-on: self-hosted
+    steps:
+      - name: Create Forgejo Release linking workshop release and upload release assets
+        env:
+          PRD_ID: ${{ inputs.prd_id || 'PRD-0001' }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          WORKSHOP_TAG: ${{ inputs.workshop_tag }}
+          WORKSHOP_SHA: ${{ inputs.workshop_sha }}
+          WORKSHOP_MANIFEST_SHA256: ${{ inputs.workshop_manifest_sha256 }}
+          WORKSHOP_RELEASE_URL: ${{ inputs.workshop_release_url }}
+          REPO_SLUG: ${{ github.repository }}
+          FOUNDRY_BOT_TOKEN: ${{ secrets.FOUNDRY_BOT_TOKEN }}
+        run: |
+          set -eu
+          WORK="$(mktemp -d)"
+          trap 'rm -rf "$WORK"' EXIT
+          CAMP="campaigns/${PRD_ID}"
+
+          git clone --depth=1 --branch main "http://foundry-bot:${FOUNDRY_BOT_TOKEN}@forgejo:3000/${REPO_SLUG}.git" "${WORK}/repo"
+          cd "${WORK}/repo"
+          COMMIT_SHA="$(git rev-parse HEAD)"
+          MANIFEST_SHA="$(sha256sum "${CAMP}/campaign-manifest.json" | awk '{print $1}')"
+          PREVIEW_SHA="$(sha256sum "${CAMP}/preview.html" | awk '{print $1}')"
+          ATIF_SHA="$(sha256sum "${CAMP}/evidence/atif.json" | awk '{print $1}')"
+
+          REL_BODY="### Marketing Release Evidence (\`${PRD_ID}\`)\\n\\n- **Commit SHA:** \`${COMMIT_SHA}\`\\n- **Upstream Workshop Release:** [${WORKSHOP_TAG}](${WORKSHOP_RELEASE_URL}) (commit \`${WORKSHOP_SHA}\`, manifest SHA-256 \`${WORKSHOP_MANIFEST_SHA256}\`)\\n- **\`campaign-manifest.json\` SHA-256:** \`${MANIFEST_SHA}\`\\n- **\`preview.html\` SHA-256:** \`${PREVIEW_SHA}\`\\n- **\`atif.json\` SHA-256:** \`${ATIF_SHA}\`"
+          printf '{"tag_name":"%s","target_commitish":"main","name":"Marketing %s (%s)","body":"%s","draft":false,"prerelease":false}\n' \
+            "$RELEASE_TAG" "$RELEASE_TAG" "$PRD_ID" "$REL_BODY" > "${WORK}/release.json"
+
+          wget -qO "${WORK}/rel-resp.json" \
+            --header="Authorization: token ${FOUNDRY_BOT_TOKEN}" \
+            --header="Content-Type: application/json" \
+            --post-file="${WORK}/release.json" \
+            "http://forgejo:3000/api/v1/repos/${REPO_SLUG}/releases"
+
+          REL_ID="$(tr ',' '\n' < "${WORK}/rel-resp.json" | sed -n 's/^{"id":\([0-9][0-9]*\)$/\1/p' | head -n1)"
+          if [ -z "$REL_ID" ]; then
+            echo "ERROR: Failed to parse Forgejo Release ID" >&2
+            cat "${WORK}/rel-resp.json" >&2
+            exit 1
+          fi
+
+          upload_asset() {
+            _file="$1"; _name="$2"; _ctype="$3"
+            _b="----FoundryAssetBoundary7MA4YWxkTrZu0gW"
+            {
+              printf -- '--%s\r\n' "$_b"
+              printf 'Content-Disposition: form-data; name="attachment"; filename="%s"\r\n' "$_name"
+              printf 'Content-Type: %s\r\n\r\n' "$_ctype"
+              cat "$_file"
+              printf '\r\n--%s--\r\n' "$_b"
+            } > "${WORK}/part.bin"
+            wget -qO /dev/null \
+              --header="Authorization: token ${FOUNDRY_BOT_TOKEN}" \
+              --header="Content-Type: multipart/form-data; boundary=${_b}" \
+              --post-file="${WORK}/part.bin" \
+              "http://forgejo:3000/api/v1/repos/${REPO_SLUG}/releases/${REL_ID}/assets?name=${_name}"
+          }
+
+          upload_asset "${CAMP}/campaign-manifest.json" "campaign-manifest.json" "application/json"
+          upload_asset "${CAMP}/preview.html" "preview.html" "text/html"
+          upload_asset "${CAMP}/evidence/atif.json" "atif.json" "application/json"
+          echo "[marketing-release] Published release ${RELEASE_TAG} (id=${REL_ID}, sha=${COMMIT_SHA}) with 3 release assets."

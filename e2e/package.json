@@ -4,11 +4,10 @@
   "version": "0.1.0",
   "type": "module",
   "scripts": {
-    "test": "playwright test",
-    "test:evidence": "E2E_EVIDENCE=1 playwright test",
-    "test:diagnostic": "E2E_DIAGNOSTIC=1 E2E_EVIDENCE=1 playwright test",
-    "test:reset": "E2E_INIT_MODE=reset-repos playwright test",
-    "test:fresh": "E2E_INIT_MODE=fresh E2E_EVIDENCE=1 playwright test",
+    "test": "playwright test --project=chromium",
+    "test:evidence": "E2E_EVIDENCE=1 playwright test --project=chromium",
+    "test:lighthouse": "E2E_EVIDENCE=1 E2E_LIGHTHOUSE=1 playwright test --project=chromium",
+    "test:release": "E2E_EVIDENCE=1 playwright test --project=release",
     "typecheck": "tsc --noEmit"
   },
   "devDependencies": {

@@ -1,0 +1,15 @@
+{
+  "action": "opened",
+  "repository": {
+    "full_name": "foundry-admin/research"
+  },
+  "issue": {
+    "number": 2,
+    "title": "RQ [Contemporary]: What is the current ecosystem consensus on lowest-common-denominator CI workflow portability?",
+    "body": "Contemporary research question fixture for nektos/act local dev loop.",
+    "labels": [
+      { "name": "research-question" },
+      { "name": "dag:contemporary-research" }
+    ]
+  }
+}

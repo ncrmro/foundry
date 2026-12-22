@@ -1,0 +1,9 @@
+{
+  "inputs": {
+    "target_dir": "src",
+    "reason": "manual-dispatch"
+  },
+  "repository": {
+    "full_name": "foundry-admin/wiki"
+  }
+}

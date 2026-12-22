@@ -5,10 +5,6 @@ metadata:
   labels:
     app.kubernetes.io/name: foundry-reconciler
     app.kubernetes.io/component: repo-init
-  annotations:
-    "helm.sh/hook": post-install,post-upgrade
-    "helm.sh/hook-weight": "0"
-    "helm.sh/hook-delete-policy": before-hook-creation
 spec:
   backoffLimit: 6
   ttlSecondsAfterFinished: 600
@@ -21,27 +17,40 @@ spec:
       serviceAccountName: foundry-reconciler
       automountServiceAccountToken: false
       restartPolicy: OnFailure
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534
+        runAsGroup: 65534
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: reconcile
-          image: docker.io/library/python:3.12-alpine
+          image: docker.io/library/node:22-alpine
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
           command:
             - sh
             - -c
             - |
               set -eu
-              python3 -c '
-              import os, sys, time, urllib.request
-              url = os.environ["FORGEJO_URL"].rstrip("/") + "/api/v1/version"
-              for _ in range(60):
-                  try:
-                      with urllib.request.urlopen(url, timeout=5) as r:
-                          if r.status == 200:
-                              sys.exit(0)
-                  except Exception:
-                      time.sleep(2)
-              sys.exit("Forgejo API did not become ready in time")
+              node -e '
+              const url = process.env.FORGEJO_URL.replace(/\/+$/, "") + "/api/v1/version";
+              (async () => {
+                for (let i = 0; i < 60; i++) {
+                  try {
+                    const r = await fetch(url, { signal: AbortSignal.timeout(5000) });
+                    if (r.ok) process.exit(0);
+                  } catch {}
+                  await new Promise((r) => setTimeout(r, 2000));
+                }
+                console.error("Forgejo API did not become ready in time");
+                process.exit(1);
+              })();
               '
-              exec python3 /scripts/reconcile-repos.py --spec /config/repos.json --mode reconcile
+              exec node /scripts/reconcile-repos.mjs --spec /config/repos.json --mode reconcile
           env:
             - name: FORGEJO_URL
               value: "http://foundry-forgejo:3000"
@@ -59,8 +68,7 @@ spec:
               memory: 128Mi
           volumeMounts:
             - name: config
-              mountPath: /config/repos.json
-              subPath: repos.json
+              mountPath: /config
               readOnly: true
             - name: scripts
               mountPath: /scripts
