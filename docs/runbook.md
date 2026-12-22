@@ -94,3 +94,520 @@ sum by (reason) (increase(supervisor_policy_blocks_total[1h]))
 2. **Rising `forgejo_actions_oldest_waiting_job_age_seconds`:** Check whether lightweight CPU tasks (`classify`, `reduce`, `review-pr`, `reconcile`) are accidentally scheduled onto GPU runners instead of `ubuntu-slim` / `self-hosted`.
 3. **Repeated timeouts at `240s` on local models:** Route constrained single-component extraction (`Wave 1`) to `$0` local models, and reserve long-form code/CAD generation (`Wave 3`) for frontier/hosted models or increase the local timeout with an iterative build-repair loop.
 4. **`supervisor_circuit_breaker_open == 1`:** Inspect the last 3 failed runs on the repo before re-enabling automated recovery dispatches.
+
+---
+
+## 4. Reference Manifests: Envoy AI Gateway, Personal Codex Subscription & Presence-Aware Kueue
+
+The manifests below are **Keystone-agnostic** reference configurations for a single-author cluster with one Spark node (`spark-node`), one desktop workstation GPU (`workstation-gpu`), Envoy AI Gateway (`aigateway.envoyproxy.io/v1beta1`), and Kueue (`kueue.x-k8s.io/v1beta1`). Replace `foundry.example.internal` and `inference` / `foundry-dev` namespaces to match your cluster.
+
+### A. Kueue ResourceFlavors, PriorityClasses & Preempting ClusterQueue
+
+Maps node labels (`foundry.gpu=none|workstation|spark`) to unified quotas and lets `interactive-high` preempt `batch-deferrable` immediately:
+
+```yaml
+# kueue-foundry.yaml
+apiVersion: kueue.x-k8s.io/v1beta1
+kind: ResourceFlavor
+metadata:
+  name: cpu-default
+spec:
+  nodeLabels:
+    foundry.gpu: none
+---
+apiVersion: kueue.x-k8s.io/v1beta1
+kind: ResourceFlavor
+metadata:
+  name: gpu-workstation
+spec:
+  nodeLabels:
+    foundry.gpu: workstation
+  # Interactive pods add matching toleration; batch-deferrable pods do not.
+  tolerations:
+    - key: foundry.example/desktop-active
+      operator: Equal
+      value: "true"
+      effect: NoSchedule
+---
+apiVersion: kueue.x-k8s.io/v1beta1
+kind: ResourceFlavor
+metadata:
+  name: gpu-spark
+spec:
+  nodeLabels:
+    foundry.gpu: spark
+---
+apiVersion: kueue.x-k8s.io/v1beta1
+kind: WorkloadPriorityClass
+metadata:
+  name: interactive-high
+value: 1000
+description: "Interactive author sessions; preempts batch-deferrable."
+---
+apiVersion: kueue.x-k8s.io/v1beta1
+kind: WorkloadPriorityClass
+metadata:
+  name: batch-deferrable
+value: 100
+description: "Unattended Foundry Actions / eval jobs; preemptable by interactive-high."
+---
+apiVersion: kueue.x-k8s.io/v1beta1
+kind: ClusterQueue
+metadata:
+  name: foundry-cluster-queue
+spec:
+  namespaceSelector:
+    matchLabels:
+      kueue.x-k8s.io/managed: "true"
+  preemption:
+    withinClusterQueue: LowerPriority
+    reclaimWithinCohort: Any
+    borrowWithinCohort:
+      policy: Never
+  resourceGroups:
+    - coveredResources: ["cpu", "memory", "nvidia.com/gpu"]
+      flavors:
+        - name: cpu-default
+          resources:
+            - { name: cpu, nominalQuota: "4" }
+            - { name: memory, nominalQuota: 8Gi }
+            - { name: nvidia.com/gpu, nominalQuota: "0" }
+        - name: gpu-workstation
+          resources:
+            - { name: cpu, nominalQuota: "4" }
+            - { name: memory, nominalQuota: 16Gi }
+            - { name: nvidia.com/gpu, nominalQuota: "1" }
+        - name: gpu-spark
+          resources:
+            - { name: cpu, nominalQuota: "8" }
+            - { name: memory, nominalQuota: 32Gi }
+            - { name: nvidia.com/gpu, nominalQuota: "1" }
+---
+apiVersion: kueue.x-k8s.io/v1beta1
+kind: LocalQueue
+metadata:
+  name: foundry-local-queue
+  namespace: foundry-dev
+spec:
+  clusterQueue: foundry-cluster-queue
+```
+
+### B. Workstation Presence Signal (Taint Toggle)
+
+Run from the workstation's desktop lock/idle hook (e.g., `hypridle`, `loginctl`, or a systemd user unit) with a kubeconfig scoped solely to tainting `workstation-gpu`:
+
+```sh
+# When author unlocks / becomes active:
+kubectl taint nodes workstation-gpu foundry.example/desktop-active=true:NoSchedule --overwrite
+
+# When author locks / goes idle (> 10m):
+kubectl taint nodes workstation-gpu foundry.example/desktop-active:NoSchedule- || true
+```
+
+### C. Envoy AI Gateway Backends & Routes (Spark + Workstation + Personal Codex Subscription + Anthropic)
+
+```yaml
+# ai-gateway-backends.yaml (no credential values in Git)
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: Backend
+metadata:
+  name: llama-swap
+  namespace: inference
+spec:
+  endpoints:
+    - fqdn:
+        hostname: llama-swap.llama-swap.svc.cluster.local
+        port: 8080
+---
+apiVersion: aigateway.envoyproxy.io/v1beta1
+kind: AIServiceBackend
+metadata:
+  name: llama-swap
+  namespace: inference
+spec:
+  schema:
+    name: OpenAI
+    prefix: /v1
+  backendRef:
+    group: gateway.envoyproxy.io
+    kind: Backend
+    name: llama-swap
+---
+# Personal Anthropic API backend (strips caller gateway Bearer token; injects x-api-key)
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: Backend
+metadata:
+  name: personal-anthropic
+  namespace: inference
+spec:
+  endpoints:
+    - fqdn:
+        hostname: api.anthropic.com
+        port: 443
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: BackendTLSPolicy
+metadata:
+  name: personal-anthropic
+  namespace: inference
+spec:
+  targetRefs:
+    - { group: gateway.envoyproxy.io, kind: Backend, name: personal-anthropic }
+  validation:
+    wellKnownCACertificates: System
+    hostname: api.anthropic.com
+---
+apiVersion: aigateway.envoyproxy.io/v1beta1
+kind: AIServiceBackend
+metadata:
+  name: personal-anthropic
+  namespace: inference
+spec:
+  schema:
+    name: Anthropic
+    prefix: /v1
+  backendRef:
+    group: gateway.envoyproxy.io
+    kind: Backend
+    name: personal-anthropic
+  headerMutation:
+    remove: [authorization]
+---
+apiVersion: aigateway.envoyproxy.io/v1beta1
+kind: BackendSecurityPolicy
+metadata:
+  name: personal-anthropic
+  namespace: inference
+spec:
+  targetRefs:
+    - { group: aigateway.envoyproxy.io, kind: AIServiceBackend, name: personal-anthropic }
+  type: AnthropicAPIKey
+  anthropicAPIKey:
+    secretRef:
+      name: personal-anthropic-api-key
+---
+# Personal ChatGPT/Codex subscription backend (/v1/responses -> chatgpt.com/backend-api/codex/responses)
+# Set chatgpt-account-id via an out-of-git server-side patch (separate field manager) so the
+# account ID stays out of Git while declarative applies leave headerMutation intact.
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: Backend
+metadata:
+  name: personal-codex
+  namespace: inference
+spec:
+  endpoints:
+    - fqdn:
+        hostname: chatgpt.com
+        port: 443
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: BackendTLSPolicy
+metadata:
+  name: personal-codex
+  namespace: inference
+spec:
+  targetRefs:
+    - { group: gateway.envoyproxy.io, kind: Backend, name: personal-codex }
+  validation:
+    wellKnownCACertificates: System
+    hostname: chatgpt.com
+---
+apiVersion: aigateway.envoyproxy.io/v1beta1
+kind: AIServiceBackend
+metadata:
+  name: personal-codex
+  namespace: inference
+spec:
+  schema:
+    name: OpenAI
+    prefix: /backend-api/codex
+  backendRef:
+    group: gateway.envoyproxy.io
+    kind: Backend
+    name: personal-codex
+  # Matches Codex CLI request shape: always store: false, no output-token cap.
+  bodyMutation:
+    set:
+      - path: store
+        value: "false"
+    remove: [max_output_tokens, max_completion_tokens]
+---
+apiVersion: aigateway.envoyproxy.io/v1beta1
+kind: BackendSecurityPolicy
+metadata:
+  name: personal-codex
+  namespace: inference
+spec:
+  targetRefs:
+    - { group: aigateway.envoyproxy.io, kind: AIServiceBackend, name: personal-codex }
+  type: APIKey
+  apiKey:
+    secretRef:
+      name: personal-codex-oauth
+---
+# Example AIGatewayRoutes (exact model match, no silent fallback, 1h stream timeout)
+apiVersion: aigateway.envoyproxy.io/v1beta1
+kind: AIGatewayRoute
+metadata:
+  name: foundry-models
+  namespace: inference
+spec:
+  parentRefs:
+    - { group: gateway.networking.k8s.io, kind: Gateway, name: ai-gateway, sectionName: tokens }
+  rules:
+    - matches:
+        - headers: [{ type: Exact, name: x-ai-eg-model, value: personal/spark-cluster-0/GLM-5.3-Flash-EXL3 }]
+      modelsOwnedBy: personal
+      timeouts: { request: 3600s, backendRequest: 3600s }
+      backendRefs:
+        - { group: inference.networking.k8s.io, kind: InferencePool, name: glm53, modelNameOverride: GLM-5.3-Flash-EXL3 }
+    - matches:
+        - headers: [{ type: Exact, name: x-ai-eg-model, value: personal/workstation/nemotron-nano-9b-v2 }]
+      modelsOwnedBy: personal
+      timeouts: { request: 3600s, backendRequest: 3600s }
+      backendRefs:
+        - { name: llama-swap, modelNameOverride: nemotron-nano-9b-v2 }
+    - matches:
+        - headers: [{ type: Exact, name: x-ai-eg-model, value: personal/codex-subscription/gpt-6.2-astra }]
+      modelsOwnedBy: personal
+      timeouts: { request: 3600s, backendRequest: 3600s }
+      backendRefs:
+        - { name: personal-codex, modelNameOverride: gpt-6.2-astra }
+    - matches:
+        - headers: [{ type: Exact, name: x-ai-eg-model, value: personal/anthropic-api/claude-sonnet-5-5 }]
+      modelsOwnedBy: personal
+      timeouts: { request: 3600s, backendRequest: 3600s }
+      backendRefs:
+        - { name: personal-anthropic, modelNameOverride: claude-sonnet-5-5 }
+```
+
+### D. Personal Codex Subscription OAuth Setup & Refresh CronJob
+
+Because ChatGPT/Codex OAuth refresh tokens are **single-use** (`refresh_token_reused` locks out the session), follow the **one-login-per-holder** rule:
+
+1. **Enroll a dedicated gateway login** in a throwaway `CODEX_HOME` (never copy the author's desktop `~/.codex/auth.json` and never run `codex logout` on the throwaway directory — just `rm -rf` it after seeding the Secret).
+2. **Seed Secret `inference/personal-codex-oauth`** out of Git with keys `apiKey` (access JWT), `refreshToken`, and `accountId`, then patch `chatgpt-account-id` onto `AIServiceBackend/personal-codex` using a dedicated `--field-manager=codex-account-header`.
+3. **Keep the Secret rotated** with a least-privilege, non-concurrent CronJob (proves Secret write permission with `?dryRun=All` before spending the refresh token, ignores `SIGTERM` while writing the rotated token, and never logs token bodies):
+
+```yaml
+# codex-oauth-refresh.yaml
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: codex-oauth-refresh
+  namespace: inference
+automountServiceAccountToken: false
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: codex-oauth-refresh
+  namespace: inference
+rules:
+  - apiGroups: [""]
+    resources: [secrets]
+    resourceNames: [personal-codex-oauth]
+    verbs: [get, update]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: codex-oauth-refresh
+  namespace: inference
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: codex-oauth-refresh
+subjects:
+  - kind: ServiceAccount
+    name: codex-oauth-refresh
+    namespace: inference
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: codex-oauth-refresh
+  namespace: inference
+spec:
+  schedule: "*/15 * * * *"
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 600
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      activeDeadlineSeconds: 900
+      ttlSecondsAfterFinished: 86400
+      template:
+        spec:
+          serviceAccountName: codex-oauth-refresh
+          automountServiceAccountToken: true
+          restartPolicy: Never
+          terminationGracePeriodSeconds: 360
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65534
+            runAsGroup: 65534
+            seccompProfile: { type: RuntimeDefault }
+          containers:
+            - name: refresh
+              image: docker.io/library/node:22-alpine
+              env:
+                - { name: SECRET_NAME, value: personal-codex-oauth }
+                - { name: TOKEN_URL, value: "https://auth.openai.com/oauth/token" }
+                - { name: CLIENT_ID, value: "app_EMoamEEZ73f0CkXaXp7hrann" }
+              command: ["node", "/script/refresh.mjs"]
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities: { drop: [ALL] }
+              resources:
+                requests: { cpu: 10m, memory: 32Mi }
+                limits: { cpu: 200m, memory: 128Mi }
+              volumeMounts:
+                - { name: script, mountPath: /script, readOnly: true }
+          volumes:
+            - name: script
+              configMap:
+                name: codex-oauth-refresh-script
+                defaultMode: 0444
+```
+
+### E. Envoy AI Gateway Priority & Traffic-Class Policy (Lua)
+
+Requires `extensionApis.enableLua: true` on Envoy Gateway. Runs after token verification and before AI routing so clients can never forge higher priority:
+
+```yaml
+# request-priority.yaml
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: EnvoyExtensionPolicy
+metadata:
+  name: request-priority
+  namespace: inference
+spec:
+  targetRefs:
+    - { group: gateway.networking.k8s.io, kind: Gateway, name: ai-gateway }
+  lua:
+    - type: Inline
+      inline: |
+        -- vLLM --scheduling-policy priority uses Unix nice ordering (lower = served first):
+        --   -10 = interactive author harness (codex / pi / agy / claude)
+        --     0 = Foundry Actions batch jobs
+        --    10 = evals
+        local interactive_issuers = {
+          ["https://idm.foundry.example.internal/oauth2/openid/author-cli"] = true,
+          ["https://kubernetes.default.svc.cluster.local"] = true,
+        }
+        local unattended_clients = { ["evals"] = "10", ["forgejo-actions"] = "0" }
+
+        function envoy_on_request(request_handle)
+          local headers = request_handle:headers()
+          local client_name = string.lower(headers:get("client-name") or "")
+          local priority = unattended_clients[client_name]
+          local traffic_class = nil
+
+          if priority == nil then
+            if interactive_issuers[headers:get("client-issuer") or ""] then
+              priority = "-10"
+              traffic_class = "interactive"
+            else
+              priority = "0"
+              traffic_class = "batch"
+            end
+          else
+            traffic_class = (client_name == "evals") and "eval" or "batch"
+          end
+
+          headers:replace("x-vllm-priority", priority)
+          headers:replace("x-foundry-traffic-class", traffic_class)
+        end
+```
+
+### F. Client Wiring Quick Reference (`codex`, `pi`, `agy`, `claude`)
+
+```bash
+# 1. Codex CLI (personal Codex subscription or local Spark/Workstation via gateway)
+OPENAI_BASE_URL="https://ai-gateway.foundry.example.internal/v1" \
+OPENAI_API_KEY="$FOUNDRY_GATEWAY_TOKEN" \
+codex exec --model "personal/codex-subscription/gpt-6.2-astra" "Reply OK."
+
+# 2. Pi (extension selects /v1/responses, /v1/chat/completions, or /anthropic per model)
+pi --provider ai-gateway --model "personal/codex-subscription/gpt-6.2-astra" -p "Reply OK."
+pi --provider ai-gateway --model "personal/spark-cluster-0/GLM-5.3-Flash-EXL3" -p "Reply OK."
+
+# 3. Claude Code (Anthropic Messages API; gateway strips Bearer and injects x-api-key)
+ANTHROPIC_BASE_URL="https://ai-gateway.foundry.example.internal/anthropic" \
+ANTHROPIC_AUTH_TOKEN="$FOUNDRY_GATEWAY_TOKEN" \
+claude -p --model "personal/anthropic-api/claude-sonnet-5-5" "Reply OK."
+
+# 4. Antigravity (agy) — point custom OpenAI/Anthropic provider profile at:
+#    https://ai-gateway.foundry.example.internal/v1  (or /anthropic)
+#    Interactive sessions use the author's device token (-10);
+#    Foundry Actions / eval runs add header: Client-Name: forgejo-actions (0) or evals (10).
+```
+
+---
+
+## 5. Standardized Benchmark PromQL & A/B Measurement Protocol
+
+These queries back the three standardized Foundry benchmarks in [usecases.md](./usecases.md#5-standardized-foundry-measurement-benchmarks) (B1 Preemption & Backoff, B2 Static Website PRs, B3 JSON-Schema MCP Issue Templates).
+
+### A. Benchmark B1 — Historical Missed-Preemption Windows & Interactive Response Time
+
+1. **Historical Missed-Preemption Minutes (last 24h):** Counts minutes where the author was present (`human_present == 1`), requests were queued on `spark-node`, and TTFT p95 exceeded `15 s` — i.e., moments an unattended Actions/eval job *should* have been interrupted or backed off:
+   ```promql
+   sum_over_time(
+     (
+       (foundry_fleet:human_present == 1)
+       and on () (max(vllm:num_requests_waiting) > 0)
+       and on () (
+         histogram_quantile(
+           0.95,
+           sum by (le) (rate(vllm:time_to_first_token_seconds_bucket[5m]))
+         ) > 15
+       )
+     )[24h:1m]
+   )
+   ```
+2. **Interactive Chat-Agent First-Reply Latency (p95 while Author Is Present):**
+   ```promql
+   histogram_quantile(
+     0.95,
+     sum by (le, agent, model) (
+       rate(chat_agent_first_reply_seconds_bucket[15m])
+     )
+   ) and on () (foundry_fleet:human_present == 1)
+   ```
+3. **Idle-Backfill GPU Utilization (Harvested `$0` Capacity while Author Is Away):**
+   ```promql
+   (
+     avg by (instance, gpu) (DCGM_FI_DEV_GPU_UTIL{job="dcgm"} / 100)
+   ) and on () (foundry_fleet:human_present == 0)
+   ```
+
+### B. Benchmark B3 — Fast Workstation-GPU MCP Tool Calling (Warm VRAM + Error Rate)
+
+1. **Warm Workstation Model TTFT p95 (`human_present == 1` — catches cold `llama-swap` thrash):**
+   ```promql
+   histogram_quantile(
+     0.95,
+     sum by (le, gen_ai_request_model) (
+       rate(gen_ai_server_time_to_first_token_seconds_bucket{gen_ai_request_model=~"personal/workstation/.*"}[15m])
+     )
+   ) and on () (foundry_fleet:human_present == 1)
+   ```
+2. **MCP Server 4xx/5xx Error Rate (catches invalid tool payloads & schema drift):**
+   ```promql
+   sum by (envoy_cluster_name, envoy_response_code_class) (
+     rate(envoy_cluster_upstream_rq_xx{envoy_cluster_name=~".*-mcp.*", envoy_response_code_class=~"4|5"}[15m])
+   )
+   /
+   sum by (envoy_cluster_name) (
+     rate(envoy_cluster_upstream_rq_xx{envoy_cluster_name=~".*-mcp.*"}[15m])
+   )
+   ```
+
+### C. 15-Minute Controlled A/B Protocol (Reproducible Evidence)
+1. **Arm A (Baseline — FIFO, no presence gate, default 2/4/8s client retries):** Run a 60s synthetic interactive chat probe alongside 1 Foundry `research-dag` + 1 eval matrix for 15 minutes. Record `chat_agent_first_reply_seconds` p50/p95, `missed_preemption_minutes_24h`, and failed/timed-out Actions jobs.
+2. **Arm B (Priority `-10`/`0`/`10` + Presence Taint/Gate + `503`/`Retry-After` Harness Backoff + `max-parallel: 1`):** Repeat the exact same 15-minute load. Compare the delta on interactive response time (`< 15 s` target vs. `~300 s` FIFO tail), backoff recovery rate (`>= 99%`), and `workstation-gpu` MCP first-try validity (`>= 95%`, `< 5 s` p50).
