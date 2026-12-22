@@ -1,0 +1,76 @@
+name: foundry-local
+
+# Minimal local development stack:
+#   - forgejo:        Forgejo 17.0.2 (SQLite3 + Actions enabled)
+#   - forgejo-proxy:  Nginx reverse proxy (:3000 clean endpoint, 127.0.0.1:3001 zero-auth admin proxy)
+#   - forgejo-runner: Forgejo Actions runner (auto-registered by deploy/compose/bootstrap.sh)
+#
+# Usage:
+#   ./deploy/compose/bootstrap.sh
+#
+# Tailscale / non-loopback access:
+#   BIND_HOST="$(tailscale ip -4 | head -n1)" FORGEJO_ROOT_URL="http://${BIND_HOST}:3000/" \
+#     ./deploy/compose/bootstrap.sh
+#   (Zero-auth admin proxy on :3001 stays strictly pinned to 127.0.0.1.)
+
+services:
+  forgejo:
+    image: codeberg.org/forgejo/forgejo:17.0.2
+    restart: unless-stopped
+    environment:
+      USER_UID: "1000"
+      USER_GID: "1000"
+      FORGEJO__database__DB_TYPE: sqlite3
+      FORGEJO__database__PATH: /data/gitea/forgejo.db
+      FORGEJO__server__ROOT_URL: ${FORGEJO_ROOT_URL:-http://127.0.0.1:3000/}
+      FORGEJO__server__HTTP_PORT: "3000"
+      FORGEJO__actions__ENABLED: "true"
+      FORGEJO__actions__DEFAULT_ACTIONS_URL: "self"
+      FORGEJO__security__INSTALL_LOCK: "true"
+      FORGEJO__security__REVERSE_PROXY_LIMIT: "1"
+      FORGEJO__security__REVERSE_PROXY_TRUSTED_PROXIES: "*"
+      FORGEJO__security__REVERSE_PROXY_AUTHENTICATION_USER: "X-Local-Autologin-${AUTO_LOGIN_HEADER_SECRET:?AUTO_LOGIN_HEADER_SECRET must be set}"
+      FORGEJO__service__ENABLE_REVERSE_PROXY_AUTHENTICATION: "true"
+      FORGEJO__service__ENABLE_REVERSE_PROXY_AUTO_REGISTRATION: "false"
+      FORGEJO__service__DISABLE_REGISTRATION: "true"
+    ports:
+      - "${BIND_HOST:-127.0.0.1}:${FORGEJO_SSH_PORT:-2222}:22"
+    volumes:
+      - forgejo_data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:3000/api/v1/version >/dev/null || exit 1"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  forgejo-proxy:
+    image: docker.io/library/nginx:1.27-alpine
+    restart: unless-stopped
+    depends_on:
+      forgejo:
+        condition: service_healthy
+    environment:
+      AUTO_LOGIN_HEADER_SECRET: ${AUTO_LOGIN_HEADER_SECRET:?AUTO_LOGIN_HEADER_SECRET must be set}
+      FORGEJO_ADMIN_USER: ${FORGEJO_ADMIN_USER:-foundry-admin}
+    ports:
+      # Clean Forgejo API / Git / Web endpoint (strips caller-supplied autologin headers).
+      - "${BIND_HOST:-127.0.0.1}:${FORGEJO_PORT:-3000}:8081"
+      # Zero-auth admin proxy is strictly loopback-only (never exposed on BIND_HOST/tailnet).
+      - "127.0.0.1:${FORGEJO_AUTOLOGIN_PORT:-3001}:8080"
+    volumes:
+      - ./auto-login.conf.template:/etc/nginx/templates/default.conf.template:ro
+
+  forgejo-runner:
+    image: data.forgejo.org/forgejo/runner:13.0.0
+    restart: unless-stopped
+    depends_on:
+      forgejo:
+        condition: service_healthy
+    volumes:
+      - runner_data:/data
+      - ./config/runner.yaml:/config/runner.yaml:ro
+    command: ["forgejo-runner", "daemon", "--config", "/config/runner.yaml"]
+
+volumes:
+  forgejo_data:
+  runner_data:

@@ -1,0 +1,14 @@
+{
+  "name": "foundry",
+  "private": true,
+  "version": "0.1.0",
+  "packageManager": "pnpm@12.28.0",
+  "scripts": {
+    "test:e2e": "pnpm --filter @foundry/e2e test",
+    "test:e2e:evidence": "pnpm --filter @foundry/e2e test:evidence",
+    "test:e2e:diagnostic": "pnpm --filter @foundry/e2e test:diagnostic",
+    "test:e2e:reset": "pnpm --filter @foundry/e2e test:reset",
+    "test:e2e:fresh": "pnpm --filter @foundry/e2e test:fresh",
+    "typecheck": "pnpm --filter @foundry/e2e typecheck"
+  }
+}

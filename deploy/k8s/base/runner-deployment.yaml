@@ -1,0 +1,60 @@
+# Isolated Forgejo Actions runner Deployment.
+# Intentionally separated from the Forgejo StatefulSet pod so runner workloads
+# cannot reach the pod-local 127.0.0.1:8080 zero-auth admin proxy and can only
+# communicate with Forgejo over the clean ClusterIP Service (foundry-forgejo:3000).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: foundry-runner
+  labels:
+    app.kubernetes.io/name: foundry-runner
+    app.kubernetes.io/component: actions-runner
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: foundry-runner
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: foundry-runner
+        app.kubernetes.io/component: actions-runner
+    spec:
+      serviceAccountName: foundry-workload
+      automountServiceAccountToken: false
+      containers:
+        - name: forgejo-runner
+          image: data.forgejo.org/forgejo/runner:13.0.0
+          env:
+            - name: FORGEJO_INSTANCE_URL
+              value: "http://foundry-forgejo:3000"
+          command:
+            - sh
+            - -c
+            - |
+              set -eu
+              if [ ! -s /data/.runner ]; then
+                echo "Waiting for /data/.runner registration..."
+                while [ ! -s /data/.runner ]; do sleep 5; done
+              fi
+              exec forgejo-runner daemon --config /config/runner.yaml
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 1000m
+              memory: 1Gi
+          volumeMounts:
+            - name: runner-data
+              mountPath: /data
+            - name: config
+              mountPath: /config/runner.yaml
+              subPath: runner.yaml
+              readOnly: true
+      volumes:
+        - name: runner-data
+          emptyDir: {}
+        - name: config
+          configMap:
+            name: foundry-config

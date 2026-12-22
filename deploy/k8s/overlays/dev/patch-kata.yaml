@@ -1,0 +1,22 @@
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: foundry
+spec:
+  template:
+    spec:
+      runtimeClassName: kata
+      containers:
+        - name: forgejo
+          env:
+            - name: FORGEJO__server__ROOT_URL
+              value: "http://foundry-forgejo.ncrmro-development.svc.cluster.local:3000/"
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: foundry-runner
+spec:
+  template:
+    spec:
+      runtimeClassName: kata

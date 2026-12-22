@@ -1,0 +1,25 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+labels:
+  - pairs:
+      app.kubernetes.io/part-of: foundry
+      app.kubernetes.io/managed-by: kustomize
+    includeSelectors: false
+
+resources:
+  - serviceaccount.yaml
+  - configmap.yaml
+  - statefulset.yaml
+  - runner-deployment.yaml
+  - service.yaml
+  - reconcile-job.yaml
+  - reconcile-cronjob.yaml
+
+configMapGenerator:
+  - name: foundry-reconciler-script
+    files:
+      - reconcile-repos.py=files/reconcile-repos.py
+  - name: foundry-repos-spec
+    files:
+      - repos.json=files/repos.json

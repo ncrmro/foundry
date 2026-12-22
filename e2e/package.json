@@ -1,0 +1,20 @@
+{
+  "name": "@foundry/e2e",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "test": "playwright test",
+    "test:evidence": "E2E_EVIDENCE=1 playwright test",
+    "test:diagnostic": "E2E_DIAGNOSTIC=1 E2E_EVIDENCE=1 playwright test",
+    "test:reset": "E2E_INIT_MODE=reset-repos playwright test",
+    "test:fresh": "E2E_INIT_MODE=fresh E2E_EVIDENCE=1 playwright test",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.52.0",
+    "@types/node": "^22.0.0",
+    "lighthouse": "^12.4.0",
+    "typescript": "^5.8.0"
+  }
+}

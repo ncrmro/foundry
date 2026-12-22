@@ -1,0 +1,65 @@
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: foundry-repo-audit
+  labels:
+    app.kubernetes.io/name: foundry-reconciler
+    app.kubernetes.io/component: repo-audit
+spec:
+  schedule: "*/15 * * * *"
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 2
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/name: foundry-reconciler
+            app.kubernetes.io/component: repo-audit
+        spec:
+          serviceAccountName: foundry-reconciler
+          automountServiceAccountToken: false
+          restartPolicy: OnFailure
+          containers:
+            - name: audit
+              image: docker.io/library/python:3.12-alpine
+              command:
+                - python3
+                - /scripts/reconcile-repos.py
+                - --spec
+                - /config/repos.json
+                - --mode
+                - audit
+              env:
+                - name: FORGEJO_URL
+                  value: "http://foundry-forgejo:3000"
+                - name: FORGEJO_TOKEN
+                  valueFrom:
+                    secretKeyRef:
+                      name: foundry-secrets
+                      key: FORGEJO_TOKEN
+              resources:
+                requests:
+                  cpu: 50m
+                  memory: 64Mi
+                limits:
+                  cpu: 250m
+                  memory: 128Mi
+              volumeMounts:
+                - name: config
+                  mountPath: /config/repos.json
+                  subPath: repos.json
+                  readOnly: true
+                - name: scripts
+                  mountPath: /scripts
+                  readOnly: true
+          volumes:
+            - name: config
+              configMap:
+                name: foundry-repos-spec
+            - name: scripts
+              configMap:
+                name: foundry-reconciler-script
+                defaultMode: 0555
