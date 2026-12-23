@@ -20,13 +20,10 @@ on:
         required: false
         default: "true"
 
-permissions:
-  contents: read
-  id-token: write
-
 jobs:
   deploy:
     runs-on: self-hosted
+    enable-openid-connect: true
     steps:
       - name: Render manifests and verify OIDC push contract
         shell: bash

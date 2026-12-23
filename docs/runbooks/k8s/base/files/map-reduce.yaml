@@ -87,6 +87,7 @@ jobs:
           GH_RUN_ATTEMPT: ${{ github.run_attempt }}
         run: |
           set -eu
+          set -f
           USE_CASE="${RAW_USE_CASE:-persona-review}"
           case "$USE_CASE" in
             persona-review|code-review|cots-research|marketing-pages|skill-ablation) ;;
@@ -98,7 +99,7 @@ jobs:
 
           TARGET="${RAW_TARGET:-wiki/preview/index.html}"
           case "$TARGET" in
-            ""|*"://"*|*".."*|/*|*" "*|*";"*)
+            ""|*"://"*|*".."*|/*|*[!a-zA-Z0-9._/-]*)
               echo "ERROR: target must be a safe repo-scoped relative path (got: $TARGET)" >&2
               exit 1
               ;;
@@ -167,9 +168,11 @@ jobs:
 
           ATTEMPT_KEY="${GH_RUN_ID:-local}-${GH_RUN_ATTEMPT:-1}"
           OUT_DIR="${ACT_OUT_DIR:-.act-out}/map-reduce"
-          mkdir -p "${OUT_DIR}/cells"
+          ATTEMPT_DIR="${OUT_DIR}/${ATTEMPT_KEY}"
+          rm -rf "$ATTEMPT_DIR"
+          mkdir -p "${ATTEMPT_DIR}/cells"
           printf '{"attempt_key":"%s","use_case":"%s","target":"%s","expected_ids":"%s","expected_count":%s}\n' \
-            "$ATTEMPT_KEY" "$USE_CASE" "$TARGET" "$IDS_CSV" "$COUNT" > "${OUT_DIR}/manifest.json"
+            "$ATTEMPT_KEY" "$USE_CASE" "$TARGET" "$IDS_CSV" "$COUNT" > "${ATTEMPT_DIR}/manifest.json"
 
           echo "use_case=${USE_CASE}" >> "$GITHUB_OUTPUT"
           echo "target=${TARGET}" >> "$GITHUB_OUTPUT"
@@ -198,7 +201,8 @@ jobs:
         run: |
           set -eu
           OUT_DIR="${ACT_OUT_DIR:-.act-out}/map-reduce"
-          mkdir -p "${OUT_DIR}/cells"
+          ATTEMPT_DIR="${OUT_DIR}/${ATTEMPT_KEY}"
+          mkdir -p "${ATTEMPT_DIR}/cells"
 
           STATUS="ok"
           VERDICT="APPROVE"
@@ -211,7 +215,7 @@ jobs:
           fi
 
           printf '{"attempt_key":"%s","use_case":"%s","item":"%s","status":"%s","verdict":"%s","note":"%s"}\n' \
-            "$ATTEMPT_KEY" "$USE_CASE" "$ITEM" "$STATUS" "$VERDICT" "$NOTE" > "${OUT_DIR}/cells/${ITEM}.json"
+            "$ATTEMPT_KEY" "$USE_CASE" "$ITEM" "$STATUS" "$VERDICT" "$NOTE" > "${ATTEMPT_DIR}/cells/${ITEM}.json"
           echo "Cell ${USE_CASE}/${ITEM} -> status=${STATUS} verdict=${VERDICT}"
 
   reduce:
@@ -233,6 +237,7 @@ jobs:
         run: |
           set -eu
           OUT_DIR="${ACT_OUT_DIR:-.act-out}/map-reduce"
+          ATTEMPT_DIR="${OUT_DIR}/${ATTEMPT_KEY}"
           mkdir -p "$OUT_DIR"
 
           FINAL_VERDICT="APPROVE"
@@ -243,8 +248,8 @@ jobs:
           OLD_IFS="$IFS"
           IFS=','
           for ID in $EXPECTED_IDS; do
-            CELL_FILE="${OUT_DIR}/cells/${ID}.json"
-            if [ ! -s "$CELL_FILE" ]; then
+            CELL_FILE="${ATTEMPT_DIR}/cells/${ID}.json"
+            if [ ! -s "$CELL_FILE" ] || ! grep -q "\"attempt_key\":\"${ATTEMPT_KEY}\"" "$CELL_FILE"; then
               MISSING=$((MISSING + 1))
               FINAL_VERDICT="INCOMPLETE"
             else

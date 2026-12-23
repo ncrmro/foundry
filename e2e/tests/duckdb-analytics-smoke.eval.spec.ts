@@ -55,7 +55,7 @@ test.describe("Out-of-Band DuckDB Analytics Smoke Test (RustFS ATIF + Feature Sn
       accessKey: RUSTFS_ACCESS_KEY,
       secretKey: RUSTFS_SECRET_KEY,
       bucket: RUSTFS_BUCKET,
-      publicRead: true,
+      publicReadPrefix: "pages",
     });
 
     const runId = `duckdb-smoke-${crypto.randomBytes(3).toString("hex")}`;

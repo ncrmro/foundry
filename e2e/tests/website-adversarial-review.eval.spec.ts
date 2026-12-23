@@ -97,7 +97,7 @@ test.describe("B4: Website Release Adversarial Review (Single-Asset Pointer Chai
       accessKey: RUSTFS_ACCESS_KEY,
       secretKey: RUSTFS_SECRET_KEY,
       bucket: RUSTFS_BUCKET,
-      publicRead: true,
+      publicReadPrefix: "pages",
     });
 
     // 1. Capture clean + seeded-defect screenshots ONCE and store canonically in RustFS

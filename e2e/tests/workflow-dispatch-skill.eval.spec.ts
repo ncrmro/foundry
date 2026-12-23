@@ -109,7 +109,7 @@ test.describe("B5: Workflow Dispatch Skill Eval (TPR/FPR + Live Forgejo Actions 
       accessKey: RUSTFS_ACCESS_KEY,
       secretKey: RUSTFS_SECRET_KEY,
       bucket: RUSTFS_BUCKET,
-      publicRead: true,
+      publicReadPrefix: "pages",
     });
 
     const systemPrompt = [

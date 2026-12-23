@@ -385,7 +385,7 @@ test.describe("USC-0015: Automated Skill Ablation & Publishable S3 Eval Review T
       accessKey: RUSTFS_ACCESS_KEY,
       secretKey: RUSTFS_SECRET_KEY,
       bucket: RUSTFS_BUCKET,
-      publicRead: true,
+      publicReadPrefix: "pages",
     });
 
     // 1. Anchor the eval to a monotonic Forgejo issue number -> EV-NNNN

@@ -16,8 +16,8 @@ Deploy Kubernetes workloads to a generic **K3s** cluster directly from Forgejo A
 
 1. **Pull Request (Plan / Dry-Run only):** On a PR, the workflow renders manifests (`kubectl kustomize`) and validates them offline. Because the OIDC `sub` claim is `repo:<owner>/<repo>:pull_request` (not `ref:refs/heads/main`), the cluster RBAC **rejects** any write attempt from an unmerged PR.
 2. **Human Merge to Protected `main`:** A maintainer reviews and merges the PR to protected `main` (or triggers `workflow_dispatch` on `main`).
-3. **Forgejo Mints Short-Lived OIDC Token:** The job declares `permissions: id-token: write` and requests an OIDC JWT from `$ACTIONS_ID_TOKEN_REQUEST_URL` scoped to audience `k3s-deploy.example.com`.
-4. **K3s `kube-apiserver` Verifies JWT Directly:** K3s validates the JWT signature against Forgejo's JWKS endpoint (`https://forgejo.example.com/login/oauth/.well-known/openid-configuration`) and maps the `sub` claim to Kubernetes user `forgejo-oidc:repo:example-org/example-app:ref:refs/heads/main`.
+3. **Forgejo Mints Short-Lived OIDC Token:** The job sets `enable-openid-connect: true` and requests an OIDC JWT from `$ACTIONS_ID_TOKEN_REQUEST_URL` scoped to audience `k3s-deploy.example.com`.
+4. **K3s `kube-apiserver` Verifies JWT Directly:** K3s validates the JWT signature against Forgejo's Actions OIDC issuer (`https://forgejo.example.com/api/actions/.well-known/openid-configuration`) and maps the `sub` claim to Kubernetes user `forgejo-oidc:repo:example-org/example-app:ref:refs/heads/main` (note: repositories enabling Actions on Forgejo 16+ may emit numeric IDs in `sub`; verify the exact claim in a dry-run first).
 5. **Namespace-Scoped Apply & Rollout Check:** The workflow runs `kubectl apply --server-side` strictly inside its assigned namespace (`app-prod`), waits for `kubectl rollout status`, and records an `ATIF-v1.8` deployment trace.
 
 ```text

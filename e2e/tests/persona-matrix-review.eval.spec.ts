@@ -90,7 +90,7 @@ test.describe("B6: Multimodal Persona Matrix Review (3 Personas × Vision Models
       accessKey: RUSTFS_ACCESS_KEY,
       secretKey: RUSTFS_SECRET_KEY,
       bucket: RUSTFS_BUCKET,
-      publicRead: true,
+      publicReadPrefix: "pages",
     });
 
     // Serve generated Foundry demo app if present, else fallback self-contained release app
