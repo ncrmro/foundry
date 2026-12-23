@@ -6,6 +6,7 @@
   "scripts": {
     "bootstrap": "node deploy/compose/bootstrap.mjs",
     "assets:publish": "node scripts/s3-assets.mjs",
+    "assets:port": "node scripts/port-run-assets.mjs",
     "bench:cache": "node scripts/bench-cache-compression.mjs",
     "bench:baseline": "node scripts/measure-migration-baseline.mjs",
     "sync:duckdb": "node examples/daily-duckdb-sync/sync.mjs",

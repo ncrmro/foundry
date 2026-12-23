@@ -85,6 +85,14 @@ SQL
 # 3. Verify Foundry Pages anonymous render, 403 bucket-list denial, and iframe embedding
 PAGES_BASE_URL=https://pages.foundry.example.internal \
   pnpm --filter @foundry/e2e exec playwright test --project=chromium tests/pages.spec.ts
+
+# 4. Port legacy zipped/gzipped run assets by UNCOMPRESSING first to measure ZFS block ratios
+pnpm assets:port -- --owner org --repo app --run-id legacy-001 \
+  --src ./legacy-artifacts/ --zfs-dataset rpool/rustfs-data
 ```
 
-Append the resulting `### Migration Delta (before → after)` table and `repo_action_runs` diff to a follow-up changelog entry once the cluster cutover completes.
+### Standardized Grafana Dashboard & Declarative Repo Cleanup
+- **Dashboard:** Import [`deploy/k8s/dashboards/foundry-observability-dashboard.json`](../../deploy/k8s/dashboards/foundry-observability-dashboard.json) (`uid: foundry-observability-v1`) to continuously track real `ubuntu-slim` / Kata working-set RAM & CPU vs. requests, NVMe TBW (`node_disk_written_bytes_total`), Envoy edge compression (`envoy_http_compressor_total_{uncompressed,compressed}_bytes`), Spegel peer hits, and AI Gateway token economics.
+- **Declarative repo management:** Use `scripts/reconcile-repos.mjs` + `repos-audit.yaml` going forward to enforce managed workflows, branch protection, and `CODEOWNERS` while retiring ad-hoc legacy workflows.
+
+Append the resulting `### Migration Delta (before → after)` table, `pnpm assets:port` ZFS ratio diff, and `repo_action_runs` query to a follow-up changelog entry once the cluster cutover completes.
