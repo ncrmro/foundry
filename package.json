@@ -6,6 +6,7 @@
   "scripts": {
     "bootstrap": "node deploy/compose/bootstrap.mjs",
     "assets:publish": "node scripts/s3-assets.mjs",
+    "bench:cache": "node scripts/bench-cache-compression.mjs",
     "sync:duckdb": "node examples/daily-duckdb-sync/sync.mjs",
     "sql:check": "node scripts/check-sql.mjs",
     "validate:atif": "node scripts/validate-atif.mjs examples/atif/*.json",

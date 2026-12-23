@@ -83,6 +83,30 @@ services:
       - ./config/runner.yaml:/config/runner.yaml:ro
     command: ["forgejo-runner", "daemon", "--config", "/config/runner.yaml"]
 
+  # Optional OCI pull-through registry mirror backed by RustFS (`foundry-mirror`).
+  # Enable with: docker compose -f deploy/compose/compose.yaml --profile mirror up -d
+  registry-mirror:
+    image: registry:3.0.0
+    profiles: ["mirror"]
+    restart: unless-stopped
+    depends_on:
+      rustfs:
+        condition: service_healthy
+    environment:
+      REGISTRY_STORAGE: s3
+      REGISTRY_STORAGE_S3_REGION: us-east-1
+      REGISTRY_STORAGE_S3_REGIONENDPOINT: http://rustfs:9000
+      REGISTRY_STORAGE_S3_BUCKET: ${RUSTFS_MIRROR_BUCKET:-foundry-mirror}
+      REGISTRY_STORAGE_S3_ACCESSKEY: ${RUSTFS_ACCESS_KEY:-foundry}
+      REGISTRY_STORAGE_S3_SECRETKEY: ${RUSTFS_SECRET_KEY:-foundry-dev-secret}
+      REGISTRY_STORAGE_S3_FORCEPATHSTYLE: "true"
+      REGISTRY_STORAGE_REDIRECT_DISABLE: "true"
+      REGISTRY_STORAGE_DELETE_ENABLED: "true"
+      REGISTRY_PROXY_REMOTEURL: ${REGISTRY_PROXY_REMOTEURL:-https://registry-1.docker.io}
+      REGISTRY_PROXY_TTL: "0"
+    ports:
+      - "${BIND_HOST:-127.0.0.1}:${REGISTRY_MIRROR_PORT:-5000}:5000"
+
 volumes:
   rustfs_data:
   forgejo_data:
