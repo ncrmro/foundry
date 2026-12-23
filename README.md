@@ -2,18 +2,6 @@
 
 Foundry is a self-hosted Git, CI, and S3-compatible artifact stack you can run on one machine with Docker Compose.
 
-## Support Matrix
-
-| Surface | Status | Location |
-| --- | --- | --- |
-| Forgejo + Docker Compose | **Supported** | [`compose/`](compose/) · [`docs/docker-compose.services.md`](docs/docker-compose.services.md) |
-| Local `nektos/act` workflow examples | Progressive disclosure / example only | [`actions/workflows/`](actions/workflows/) · [`scripts/run-act.sh`](scripts/run-act.sh) |
-| Kubernetes (Kustomize) | Reference example | [`docs/runbooks/k8s/`](docs/runbooks/k8s/) · [`docs/kubernetes.services.md`](docs/kubernetes.services.md) |
-| Grafana dashboard | Reference example | [`docs/runbooks/grafana/`](docs/runbooks/grafana/) |
-| GitHub Actions | Not supported | [`.github/`](.github/) is optional release automation only |
-
-Only **Forgejo + Docker Compose** is a committed, maintained runtime. Everything else is provided as progressive-disclosure examples you can adapt to your own environment (see [`CONTRIBUTING.md`](CONTRIBUTING.md#scope-and-support-boundaries)).
-
 ## Getting Started with Docker Compose
 
 You only need Docker with `docker compose` to bring up the stack. Run all commands from the repository root.

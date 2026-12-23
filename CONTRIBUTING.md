@@ -22,9 +22,21 @@ Do not expand the supported surface area in PRs unless the scope change is expli
 2. Start the stack with `pnpm bootstrap`. It is safe to re-run.
 3. Load credentials into your shell when you need the API or S3: `source .local/dev-auth.env`.
 4. Make your change and run the matching checks below.
-5. Open a pull request with a [Conventional Commits](https://www.conventionalcommits.org/) title, such as `fix(compose): …`, and list the checks you ran.
+5. Open a pull request using [Conventional Commits](https://www.conventionalcommits.org/) (`<type>(<scope>): <subject>`) and list the checks you ran.
 
 To stop or reset the stack, see [Stop or reset](README.md#4-stop-or-reset).
+
+## Conventional Commits & Scopes
+
+Use [Conventional Commits](https://www.conventionalcommits.org/) (`feat`, `fix`, `docs`, `chore`, `refactor`, `test`) with one of the following scopes in both commit messages and PR titles:
+
+| Scope | Covers | Example |
+| --- | --- | --- |
+| `core` | Docker Compose stack (`compose/`), `bootstrap.mjs`, `config/`, image pinning, and core E2E behavior | `fix(core): wait for rustfs healthcheck before bootstrap` |
+| `actions-templates` | Workflow templates (`docs/runbooks/k8s/base/files/*.yaml`, `actions/workflows/`) | `feat(actions-templates): add release-images-bom workflow` |
+| `action-runners` | Runner config (`compose/config/runner.yaml`), runner labels, runner image digests, and CI limits | `chore(action-runners): bump forgejo-runner digest to 13.0.0` |
+| `examples` | Progressive-disclosure examples: `examples/`, DuckDB SQL macros, Grafana dashboard, Kubernetes runbooks, `act` fixtures | `docs(examples): add atif_sessions query snippet` |
+| `usecases` | Use-case specifications (`docs/usecases/USC-NNNN-*.md`) and `README.md` index entries | `docs(usecases): add USC-0013 datalake ETL repository` |
 
 ## Verification gates
 
