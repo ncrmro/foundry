@@ -111,10 +111,17 @@ Body: Let's test if 9B models are accurate enough on issue templates.
 }
 ```
 
-- Lands the exact same durable Forgejo issue shown in Tab 1, triggers Forgejo Actions, and emits a validated `ATIF-v1.8` trace to RustFS.
-- Verified end-to-end across evolving model rosters in [`e2e/tests/mcp-issue-template.eval.spec.ts`](e2e/tests/mcp-issue-template.eval.spec.ts) and [`e2e/tests/skill-ablation-models.eval.spec.ts`](e2e/tests/skill-ablation-models.eval.spec.ts).
+- Lands a schema-valid Forgejo issue and triggers Actions, verified in [`e2e/tests/mcp-issue-template.eval.spec.ts`](e2e/tests/mcp-issue-template.eval.spec.ts).
 
 </details>
+
+## Self-Eval Example
+
+Foundry runs the same prompt without vs. with a skill, stores uncompressed `ATIF-v1.8` traces in RustFS, queries them with the [`ablation_lift()`](docs/runbooks/duckdb/evals/20_evals.sql) DuckDB macro straight to `EV-NNNN.json`, and displays them with the static [`examples/eval-report/index.html`](examples/eval-report/index.html) template.
+
+*Sample report with scripted fixture responses below; pass `AI_GATEWAY_URL` + `EVAL_MODELS` to run live models:*
+
+![Sample Foundry skill eval report rendered from RustFS S3](docs/assets/readme/eval-ablation-proof.png)
 
 ## Planned README Visuals & Header Concept
 
@@ -124,9 +131,6 @@ These visuals are planned for `docs/assets/readme/` (and the Foundry lab page) s
 - **Hero GIF (12–15 s, Playwright capture):** Open an issue → Actions workflow runs → bot opens a Draft PR with linked evidence → independent reviewer approves → human merges and closes the issue. *Caption: "One request, from issue to merge. Every step stays on the record."*
 - **PR evidence still (cropped Forgejo PR UI):** Bot author, audit summary, canonical RustFS screenshot/trace links, independent approval, and human merge control. *Caption: "The agent proposes. A second account reviews. You decide."*
 - **Chat-to-issue side-by-side still:** Left: tagging `@foundry-bot` in Slack or Chatto and receiving an issue link. Right: the Forgejo issue carrying the full run and PR link. *Caption: "Ask in chat. Keep the answer in the issue."*
-- **Skill ablation proof (live Playwright capture from RustFS S3):** DuckDB writes `EV-NNNN.json` directly to S3, and static `index.html` compares the same model without vs. with `skills/workflow-dispatch/SKILL.md` across model waves (*deterministic fixture shown; pass `AI_GATEWAY_URL` + `EVAL_MODELS` for live models*):
-
-  ![Foundry self-eval skill ablation proof rendered from RustFS S3](docs/assets/readme/eval-ablation-proof.png)
 
 ## Use Cases
 

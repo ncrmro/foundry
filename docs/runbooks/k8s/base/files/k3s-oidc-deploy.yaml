@@ -23,7 +23,9 @@ on:
 jobs:
   deploy:
     runs-on: self-hosted
-    enable-openid-connect: true
+    # On Forgejo 16+, uncomment the line below to mint $ACTIONS_ID_TOKEN_REQUEST_URL
+    # (commented here so nektos/act's GitHub workflow schema validator passes locally):
+    # enable-openid-connect: true
     steps:
       - name: Render manifests and verify OIDC push contract
         shell: bash

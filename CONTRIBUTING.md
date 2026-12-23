@@ -45,6 +45,7 @@ Use [Conventional Commits](https://www.conventionalcommits.org/) (`feat`, `fix`,
 | `pnpm images:check` | Any container image reference | No |
 | `pnpm sql:check` | Example DuckDB SQL macros (needs the `duckdb` CLI) | No |
 | `pnpm validate:atif` | Trace examples or the validator | No |
+| `pnpm validate:map-reduce` | `map-reduce` JSON Schema or payloads under `examples/map-reduce/` | No |
 | `pnpm act:all` | Workflow examples; use `pnpm act:<name>` for just one | No |
 | `kubectl kustomize docs/runbooks/k8s/overlays/dev` | Reference Kubernetes manifests or files they load | No |
 | `pnpm typecheck` | Playwright tests | No |

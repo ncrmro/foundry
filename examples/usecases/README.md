@@ -2,7 +2,7 @@
 
 Each folder below is a **self-contained use case** with its own `README.md`, runnable workflow `workflow.yaml`, JSON payload (`payload.json`), and `eval-dag-v1` manifest (`dag.json`) side-by-side. Playwright injects these folders directly into a local Forgejo test repository ([`e2e/tests/usecase-folders.spec.ts`](../../e2e/tests/usecase-folders.spec.ts)) to keep a clean boundary between Foundry's minimal core and each domain use case.
 
-## Comparing the Four Patterns
+## Use-Case Patterns
 
 | Use Case Folder | Pattern | What `map` Fans Out Over | Output / Gate |
 | --- | --- | --- | --- |

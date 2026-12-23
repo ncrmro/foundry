@@ -25,36 +25,28 @@ Foundry keeps this intentionally simple via progressive disclosure: workflows em
 .read docs/runbooks/duckdb/evals/00_init.sql
 .read docs/runbooks/duckdb/evals/20_evals.sql
 
-SELECT
-  agent->>'$.model_name'                     AS model,
-  extra->>'$.ablation_arm'                   AS arm,
-  COUNT(*)                                   AS trials,
-  AVG(CASE WHEN CAST(extra->>'$.oracle_passed' AS BOOLEAN) THEN 1.0 ELSE 0.0 END) AS pass_rate,
-  AVG(CAST(final_metrics->>'$.total_prompt_tokens' AS DOUBLE)) AS avg_prompt_tokens
-FROM read_json(
-  's3://foundry/pages/**/skill-ablation/**/atif*.json',
-  format = 'auto',
-  columns = {agent: 'JSON', final_metrics: 'JSON', extra: 'JSON'}
-)
-GROUP BY 1, 2
-ORDER BY 1, 2;
+COPY (
+  SELECT * FROM ablation_lift('s3://foundry/pages/**/evals/EV-*/runs/**/atif.json')
+) TO 's3://foundry/pages/foundry-admin/wiki/evals/EV-0001/EV-0001.json' (FORMAT JSON, ARRAY true);
 ```
 
-## Example DAG, S3 Layout & Playwright Proof
+## Example DAG, Standardized Static S3 Report & Playwright Proof
 
 Every eval is anchored to a monotonic Forgejo issue (`#N` → `EV-NNNN`, per [`USC-0012`](USC-0012-monotonic-artifact-prefixes.md)) and writes to an append-only RustFS layout:
 
 ```text
 s3://foundry/pages/<owner>/<repo>/evals/EV-NNNN/
 ├── runs/<wave>/<model>/{baseline,skill}/atif.json   # uncompressed ATIF-v1.8 per wave
-├── EV-NNNN.json                                     # DuckDB (eval_id, wave, model) ablation-lift JSON written straight to S3
-└── index.html                                       # static S3 review template that fetches ./EV-NNNN.json
+├── EV-NNNN.json                                     # written directly by DuckDB ablation_lift()
+├── meta.json                                        # eval_id, mode ("fixture"|"live"), skill, prompt
+└── index.html                                       # copied untouched from examples/eval-report/index.html
 ```
 
 *(Long-term multi-eval Parquet compaction lives in `lake/silver/` under [`USC-0013`](USC-0013-datalake-etl-repository.md); per-eval review pages read plain JSON directly.)*
 
+- **Standardized static S3 template:** [`examples/eval-report/`](../../examples/eval-report/README.md)
 - **Example DAG for Foundry's own skills:** [`examples/atif/foundry-skill-ablation.dag.json`](../../examples/atif/foundry-skill-ablation.dag.json)
-- **End-to-end Playwright proof:** [`e2e/tests/skill-ablation-models.eval.spec.ts`](../../e2e/tests/skill-ablation-models.eval.spec.ts) — mints `EV-NNNN`, runs Wave 1 + Wave 2 across models, has DuckDB write `EV-NNNN.json` directly to RustFS S3 (`FORMAT JSON, ARRAY true`), publishes the static `index.html` review template, and verifies `index.html` fetches `EV-NNNN.json` live in Playwright:
+- **End-to-end Playwright test:** [`e2e/tests/skill-ablation-models.eval.spec.ts`](../../e2e/tests/skill-ablation-models.eval.spec.ts) — mints `EV-NNNN`, runs `ablation_lift()` to write `EV-NNNN.json` directly to RustFS S3, copies `examples/eval-report/index.html`, and verifies the rendered report in Playwright:
 
 ![Published S3 EV-NNNN skill ablation proof rendered in Playwright](../assets/readme/eval-ablation-proof.png)
 
