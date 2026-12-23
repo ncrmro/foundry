@@ -436,8 +436,8 @@ test.describe("Leader Agent -> Child 3-Step Map-Reduce Analysis Workflow Chain",
         const iframe = document.querySelector("iframe.preview-frame") as HTMLIFrameElement | null;
         return {
           iframePresent: Boolean(iframe && iframe.src.includes("artifact-preview.html")),
-          fanOutEdges: document.querySelectorAll('#metro-svg path[data-edge^="child-plan->map-"]').length,
-          fanInEdges: document.querySelectorAll('#metro-svg path[data-edge$="->child-analyze"]').length,
+          fanOutEdges: document.querySelectorAll('#workspace-bridge path[data-edge^="child-plan->map-"]').length,
+          fanInEdges: document.querySelectorAll('#workspace-bridge path[data-edge$="->child-analyze"]').length,
           reduceVisible: Boolean(document.querySelector("#reduce-section")),
           overflow: document.documentElement.scrollWidth - window.innerWidth,
         };

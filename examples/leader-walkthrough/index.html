@@ -112,11 +112,21 @@
     .tag.inf { border-color: rgba(88, 166, 255, 0.55); color: var(--inf); }
 
     .workspace {
+      position: relative;
       grid-area: workspace;
       display: grid;
-      grid-template: minmax(0, 1fr) / 340px minmax(0, 1fr);
+      grid-template: minmax(0, 1fr) / 310px minmax(0, 1fr);
       min-height: 0;
       overflow: hidden;
+    }
+    svg.workspace-bridge {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      pointer-events: none;
+      z-index: 5;
+      overflow: visible;
     }
     .mobile-back { display: none; }
     @container (max-width: 860px) {
@@ -124,6 +134,7 @@
       .workspace[data-pane="nav"] .canvas { display: none; }
       .workspace[data-pane="canvas"] .sidebar { display: none; }
       .mobile-back { display: inline-flex; }
+      svg.workspace-bridge { display: none; }
     }
 
     .sidebar {
@@ -203,12 +214,12 @@
       min-width: 0;
       min-height: 0;
       overflow-y: auto;
-      padding: 16px 20px 36px;
+      padding: 16px 24px 36px 40px;
     }
     .canvas-inner {
       width: 100%;
-      max-width: 1180px;
-      margin: 0 auto;
+      max-width: 1200px;
+      margin: 0;
       display: flex;
       flex-direction: column;
       gap: 14px;
@@ -391,6 +402,7 @@
     </header>
 
     <div class="workspace" id="workspace" data-pane="canvas">
+      <svg class="workspace-bridge" id="workspace-bridge" aria-hidden="true"></svg>
       <aside class="sidebar" aria-label="Metro DAG timeline">
         <div class="side-head">
           <div style="display:flex;justify-content:space-between;align-items:center;">
@@ -460,6 +472,9 @@
       }
 
       const workspace = document.getElementById("workspace");
+      const bridgeSvg = document.getElementById("workspace-bridge");
+      const canvasEl = document.getElementById("canvas");
+      const metroScrollEl = document.querySelector(".metro-scroll");
       const rowsEl = document.getElementById("metro-rows");
       const svgEl = document.getElementById("metro-svg");
       const canvasInner = document.getElementById("canvas-inner");
@@ -509,21 +524,6 @@
           }
         }
 
-        const planPt = posById.get("child-plan");
-        const reducePt = posById.get("child-analyze");
-        if (planPt && reducePt && mapNodes.length > 0) {
-          const rightEdge = totalW + 8;
-          const mid = (mapNodes.length - 1) / 2;
-          mapNodes.forEach((m, idx) => {
-            const dy = (idx - mid) * 6;
-            const outY = planPt.y + 18 + dy;
-            const inY = reducePt.y - 18 + dy;
-            const midX = planPt.x + 28;
-            paths += `<path data-edge="child-plan->${esc(m.id)}" d="M ${planPt.x} ${planPt.y} C ${midX} ${planPt.y}, ${midX} ${outY}, ${rightEdge} ${outY}" fill="none" stroke="${TRACK_COLOR.map}" stroke-width="1.8" stroke-opacity="0.85" />`;
-            paths += `<path data-edge="${esc(m.id)}->child-analyze" d="M ${rightEdge} ${inY} C ${midX} ${inY}, ${midX} ${reducePt.y}, ${reducePt.x} ${reducePt.y}" fill="none" stroke="${TRACK_COLOR.map}" stroke-width="1.8" stroke-opacity="0.85" />`;
-          });
-        }
-
         for (const n of spineNodes) {
           const p = posById.get(n.id);
           if (!p) continue;
@@ -532,6 +532,64 @@
           paths += `<circle cx="${p.x}" cy="${p.y}" r="${r}" fill="${p.selected ? color : "#141922"}" stroke="${color}" stroke-width="2" />`;
         }
         svgEl.innerHTML = paths;
+        drawWorkspaceBridge();
+      }
+
+      function drawWorkspaceBridge() {
+        bridgeSvg.innerHTML = "";
+        if (workspace.clientWidth <= 860 || mapNodes.length === 0) return;
+        const planBtn = rowsEl.querySelector('[data-node-id="child-plan"]');
+        const reduceBtn = rowsEl.querySelector('[data-node-id="child-analyze"]');
+        const gapEl = document.getElementById("map-bridge-gap");
+        const mapSec = document.getElementById("map-section");
+        if (!planBtn || !reduceBtn || !gapEl || !mapSec) return;
+
+        const wsRect = workspace.getBoundingClientRect();
+        const planRect = planBtn.getBoundingClientRect();
+        const reduceRect = reduceBtn.getBoundingClientRect();
+        const gapRect = gapEl.getBoundingClientRect();
+        const mapRect = mapSec.getBoundingClientRect();
+        const reduceSec = document.getElementById("reduce-section");
+        const redRect = reduceSec ? reduceSec.getBoundingClientRect() : null;
+
+        const w = workspace.clientWidth;
+        const h = workspace.clientHeight;
+        bridgeSvg.setAttribute("width", String(w));
+        bridgeSvg.setAttribute("height", String(h));
+        bridgeSvg.setAttribute("viewBox", `0 0 ${w} ${h}`);
+
+        const railX = planRect.left - wsRect.left + TRACK_X.child;
+        const planY = planRect.top - wsRect.top + planRect.height / 2;
+        const reduceY = reduceRect.top - wsRect.top + reduceRect.height / 2;
+        const outY = gapRect.top - wsRect.top + 14;
+        const inY = gapRect.bottom - wsRect.top - 14;
+        const mapLeft = mapRect.left - wsRect.left;
+        const gutterMidX = mapLeft - 20;
+        const mapHeadY = mapRect.top - wsRect.top + 22;
+        const mapFootY = redRect ? (redRect.top - wsRect.top + 22) : (mapRect.bottom - wsRect.top - 22);
+        const r = 12;
+
+        let out = "";
+        // Outbound trunk: drop straight down the cyan rail into the empty spacer, turn right cleanly, then fan into 3 strands on #map-section's left border
+        out += `<path data-bridge="fan-out-trunk" d="M ${railX} ${planY + 5} L ${railX} ${outY - r} Q ${railX} ${outY} ${railX + r} ${outY} L ${gutterMidX - 10} ${outY}" fill="none" stroke="${TRACK_COLOR.map}" stroke-width="2.2" stroke-opacity="0.92" />`;
+        const mid = (mapNodes.length - 1) / 2;
+        mapNodes.forEach((m, idx) => {
+          const dy = (idx - mid) * 7;
+          const targetY = mapHeadY + dy;
+          out += `<path data-edge="child-plan->${esc(m.id)}" d="M ${gutterMidX - 10} ${outY} C ${gutterMidX + 4} ${outY}, ${gutterMidX + 4} ${targetY}, ${mapLeft} ${targetY}" fill="none" stroke="${TRACK_COLOR.map}" stroke-width="1.8" stroke-opacity="0.88" />`;
+          out += `<circle cx="${mapLeft}" cy="${targetY}" r="3" fill="${TRACK_COLOR.map}" />`;
+        });
+
+        // Inbound fan-in: 3 strands from #reduce-section (or #map-section bottom) converge in the gutter, run horizontally through the empty spacer, and turn down into 4. Reduce & Analyze
+        mapNodes.forEach((m, idx) => {
+          const dy = (idx - mid) * 7;
+          const srcY = mapFootY + dy;
+          out += `<path data-edge="${esc(m.id)}->child-analyze" d="M ${mapLeft} ${srcY} C ${gutterMidX + 4} ${srcY}, ${gutterMidX + 4} ${inY}, ${gutterMidX - 10} ${inY}" fill="none" stroke="${TRACK_COLOR.map}" stroke-width="1.8" stroke-opacity="0.88" />`;
+          out += `<circle cx="${mapLeft}" cy="${srcY}" r="3" fill="${TRACK_COLOR.map}" />`;
+        });
+        out += `<path data-bridge="fan-in-trunk" d="M ${gutterMidX - 10} ${inY} L ${railX + r} ${inY} Q ${railX} ${inY} ${railX} ${inY + r} L ${railX} ${reduceY - 5}" fill="none" stroke="${TRACK_COLOR.map}" stroke-width="2.2" stroke-opacity="0.92" />`;
+
+        bridgeSvg.innerHTML = out;
       }
 
       function renderSidebar() {
@@ -566,7 +624,8 @@
 
           if (n.id === "child-plan" && mapNodes.length > 0) {
             const gap = document.createElement("div");
-            gap.style.cssText = "height:38px;display:flex;align-items:center;padding-left:64px;font-family:var(--mono);font-size:10px;color:var(--trk-map);";
+            gap.id = "map-bridge-gap";
+            gap.style.cssText = "height:72px;display:flex;align-items:center;padding-left:62px;font-family:var(--mono);font-size:10px;color:var(--trk-map);";
             gap.textContent = `${mapNodes.length}× parallel map →`;
             rowsEl.appendChild(gap);
           }
@@ -617,6 +676,7 @@
           if ((node.track === "leader" || node.track === "child") && mapNodes.length > 0) {
             const sec = document.createElement("section");
             sec.className = "section-card";
+            sec.id = "map-section";
             sec.innerHTML = `
               <div class="section-head">
                 <h2>Parallel Map Agents (Fan-Out from 2. Child Plan → ${mapNodes.length}× Workers)</h2>
@@ -821,6 +881,7 @@
           sec.appendChild(body);
           canvasInner.appendChild(sec);
         }
+        requestAnimationFrame(drawWorkspaceBridge);
       }
 
       function renderAll() {
@@ -848,6 +909,8 @@
         renderAll();
       });
       window.addEventListener("resize", drawMetroRail);
+      canvasEl.addEventListener("scroll", () => requestAnimationFrame(drawWorkspaceBridge), { passive: true });
+      metroScrollEl.addEventListener("scroll", () => requestAnimationFrame(drawWorkspaceBridge), { passive: true });
 
       parseHash();
       syncHash();
