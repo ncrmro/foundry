@@ -42,28 +42,45 @@ function mergeByKey(defaultsList, repoList, keyFn) {
   return [...byKey.values()];
 }
 
-function mergeSpec(defaults, repo) {
-  const merged = { ...defaults, ...repo };
-  if (defaults.branch_protection || repo.branch_protection) {
+function applyLayer(base, layer) {
+  if (!layer) return base;
+  const merged = { ...base, ...layer };
+  if (base.branch_protection || layer.branch_protection) {
     merged.branch_protection = {
-      ...(defaults.branch_protection ?? {}),
-      ...(repo.branch_protection ?? {}),
+      ...(base.branch_protection ?? {}),
+      ...(layer.branch_protection ?? {}),
     };
   }
-  if (defaults.branch_protections || repo.branch_protections) {
+  if (base.branch_protections || layer.branch_protections) {
     merged.branch_protections = mergeByKey(
-      defaults.branch_protections,
-      repo.branch_protections,
+      base.branch_protections,
+      layer.branch_protections,
       (bp) => bp.rule_name ?? bp.branch_name
     );
   }
-  if (defaults.tag_protections || repo.tag_protections) {
+  if (base.tag_protections || layer.tag_protections) {
     merged.tag_protections = mergeByKey(
-      defaults.tag_protections,
-      repo.tag_protections,
+      base.tag_protections,
+      layer.tag_protections,
       (tp) => tp.name_pattern
     );
   }
+  return merged;
+}
+
+function mergeSpec(defaults, repo, profiles = {}, owners = {}) {
+  const ownerName = repo.owner ?? defaults.owner;
+  const ownerSpec = ownerName ? owners[ownerName] : null;
+  const defaultProfile = defaults.profile ? profiles[defaults.profile] : null;
+  const ownerProfile = ownerSpec?.profile ? profiles[ownerSpec.profile] : null;
+  const repoProfile = repo.profile ? profiles[repo.profile] : null;
+
+  let merged = applyLayer({}, defaults);
+  merged = applyLayer(merged, defaultProfile);
+  merged = applyLayer(merged, ownerProfile);
+  merged = applyLayer(merged, ownerSpec);
+  merged = applyLayer(merged, repoProfile);
+  merged = applyLayer(merged, repo);
   return merged;
 }
 
@@ -295,7 +312,9 @@ async function main() {
   const specDir = path.dirname(realSpec);
   const doc = JSON.parse(fs.readFileSync(realSpec, "utf-8"));
   const defaults = doc.defaults ?? {};
-  const repos = (doc.repositories ?? []).map((r) => mergeSpec(defaults, r));
+  const profiles = doc.profiles ?? {};
+  const owners = doc.owners ?? {};
+  const repos = (doc.repositories ?? []).map((r) => mergeSpec(defaults, r, profiles, owners));
   if (repos.length === 0) {
     console.error(`ERROR: No repositories defined in ${values.spec}.`);
     process.exit(1);

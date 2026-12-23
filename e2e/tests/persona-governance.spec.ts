@@ -1,4 +1,6 @@
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { validatePersonaPanelPayload } from "../../scripts/validate-persona-panel.mjs";
@@ -129,6 +131,16 @@ test.describe("Parallel Persona Governance, Cross-Repo Issue Handoff & CODEOWNER
         expect(bp!.required_approvals).toBeGreaterThanOrEqual(1);
         expect(bp!.enable_merge_whitelist).toBe(true);
       }
+      const mainBp = bpList.find((b) => b.rule_name === "main" || b.branch_name === "main") as
+        | {
+            apply_to_admins?: boolean;
+            protected_file_patterns?: string;
+            require_signed_commits?: boolean;
+          }
+        | undefined;
+      expect(mainBp?.apply_to_admins).toBe(false);
+      expect(mainBp?.protected_file_patterns).toBe("CODEOWNERS");
+      expect(mainBp?.require_signed_commits).toBe(false);
 
       const tpListRes = await fetch(
         `${auth.url}/api/v1/repos/${repo.owner}/${repo.name}/tag_protections`,
@@ -161,6 +173,87 @@ test.describe("Parallel Persona Governance, Cross-Repo Issue Handoff & CODEOWNER
       expect(yaml).toMatch(/^name:\s+/m);
       expect(yaml).toMatch(/^body:\s*$/m);
       expect(yaml).toContain("required: true");
+    }
+
+    // 4. Verify granular "release" security posture reconciles cleanly on an ephemeral repo
+    const baseSpec = JSON.parse(
+      fs.readFileSync(path.join(REPO_ROOT, "config", "repos.json"), "utf-8")
+    ) as {
+      profiles: Record<string, unknown>;
+      owners: Record<string, unknown>;
+      defaults: Record<string, unknown>;
+    };
+    const tmpRepoName = `release-posture-e2e-${Date.now()}`;
+    const tmpSpecPath = path.join(os.tmpdir(), `${tmpRepoName}.json`);
+    const tmpSpec = {
+      profiles: baseSpec.profiles,
+      owners: baseSpec.owners,
+      defaults: baseSpec.defaults,
+      repositories: [
+        {
+          name: tmpRepoName,
+          description: "Ephemeral E2E repo verifying granular release security posture",
+          profile: "release",
+        },
+      ],
+    };
+    fs.writeFileSync(tmpSpecPath, JSON.stringify(tmpSpec, null, 2), "utf-8");
+
+    try {
+      const reconciler = path.join(REPO_ROOT, "scripts", "reconcile-repos.mjs");
+      execFileSync(
+        "node",
+        [reconciler, "--spec", tmpSpecPath, "--mode", "reconcile", "--url", auth.url, "--token", auth.token],
+        { encoding: "utf-8", stdio: "pipe" }
+      );
+      const auditOut = execFileSync(
+        "node",
+        [reconciler, "--spec", tmpSpecPath, "--mode", "audit", "--url", auth.url, "--token", auth.token],
+        { encoding: "utf-8", stdio: "pipe" }
+      );
+      expect(auditOut).toContain("drift=0");
+
+      const relBpRes = await fetch(
+        `${auth.url}/api/v1/repos/${auth.user}/${tmpRepoName}/branch_protections`,
+        { headers: { Authorization: `token ${auth.token}`, Accept: "application/json" } }
+      );
+      expect(relBpRes.status).toBe(200);
+      const relBps = (await relBpRes.json()) as Array<{
+        rule_name?: string;
+        branch_name?: string;
+        apply_to_admins: boolean;
+        protected_file_patterns: string;
+        enable_status_check: boolean;
+        status_check_contexts: string[];
+        require_signed_commits: boolean;
+      }>;
+
+      const relMain = relBps.find((b) => b.rule_name === "main" || b.branch_name === "main");
+      expect(relMain).toBeDefined();
+      expect(relMain!.apply_to_admins).toBe(true);
+      expect(relMain!.require_signed_commits).toBe(true);
+      expect(relMain!.protected_file_patterns).toBe(
+        "CODEOWNERS;.forgejo/workflows/*;sources.yaml;releases/*"
+      );
+      expect(relMain!.enable_status_check).toBe(true);
+      expect(relMain!.status_check_contexts).toEqual(
+        expect.arrayContaining([
+          "PR Policy Gate / conventional-commits",
+          "PR Policy Gate / lfs-and-pins",
+        ])
+      );
+
+      const relHotfix = relBps.find((b) => b.rule_name === "hotfix/*");
+      expect(relHotfix).toBeDefined();
+      expect(relHotfix!.apply_to_admins).toBe(false);
+      expect(relHotfix!.require_signed_commits).toBe(true);
+      expect(relHotfix!.enable_status_check).toBe(true);
+    } finally {
+      fs.rmSync(tmpSpecPath, { force: true });
+      await fetch(`${auth.url}/api/v1/repos/${auth.user}/${tmpRepoName}`, {
+        method: "DELETE",
+        headers: { Authorization: `token ${auth.token}` },
+      });
     }
   });
 });

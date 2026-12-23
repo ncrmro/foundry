@@ -29,6 +29,27 @@ Foundry's declarative repository reconciler ([`scripts/reconcile-repos.mjs`](../
 | Artifact-scoped release tags | `*-v*` | Issue-anchored releases & CAD/marketing drops (`WSA-0043-v1.2.0`, `WSA-0043-v1.2.1`, `WSA-0043-v1.2.0-rev2`, `MKT-0045-v1.0.0`) | Tag protection: immutable once cut so downstream `sources.yaml` pins never silently break |
 | Standalone revision tags | `*-rev*` | Hardware/CAD/BOM revisions out of `workshop` (`WSA-0043-rev2`) | Tag protection: only whitelisted maintainers/release bots can create, move, or delete |
 
+### Granular Security Postures (`profiles` + `owners`)
+
+Different owners, orgs, and repositories have different security postures. [`config/repos.json`](../../config/repos.json) layers policies in order: **`defaults` → `profiles[owner.profile]` → `owners[owner]` → `profiles[repo.profile]` → `repo`**:
+
+| Posture (`profile`) | `apply_to_admins` | `protected_file_patterns` | `enable_status_check` (`status_check_contexts`) | `require_signed_commits` |
+| --- | --- | --- | --- | --- |
+| `personal` | `false` | `""` | `false` | `false` |
+| `knowledge` (`wiki`, `research`) | `false` | `CODEOWNERS` | `false` | `false` |
+| `release` (`workshop`, `marketing`, `product`) | `true` (`main`, `release/*`), `false` (`hotfix/*`) | `CODEOWNERS;.forgejo/workflows/*;sources.yaml;releases/*` | `true` (`PR Policy Gate / conventional-commits`, `PR Policy Gate / lfs-and-pins`) | `true` |
+
+The reference PR gate workflow lives at [`docs/runbooks/k8s/base/files/pr-policy-gate.yaml`](../runbooks/k8s/base/files/pr-policy-gate.yaml) (`pnpm act:pr-policy-gate`).
+
+### Signing Bot-Generated Commits (`require_signed_commits: true`)
+
+Never copy a human's long-lived master GPG/SSH key into CI—that destroys human non-repudiation and turns CI compromise into human identity compromise. When `require_signed_commits: true` is active on `main`, `release/*`, or `hotfix/*`, choose one of four sound patterns:
+
+1. **Dedicated Bot Signing Key (Recommended for Automation):** Issue an Ed25519 SSH signing key (`git config gpg.format ssh`) for `foundry-bot`, register its public key as a Verified Signing Key on the bot's Forgejo account, and inject the private key from OpenBao/Actions secrets. Forgejo marks bot commits `Verified` while keeping bot vs. human authorship distinct.
+2. **Human-Approved Forgejo Merge Signing:** Bot opens an unsigned (or bot-signed) PR; a human reviews and approves (`required_approvals >= 1`), and Forgejo signs the merge/squash commit on `main` via `[repository.signing]` in `app.ini`.
+3. **Scoped Short-Lived Delegated Key (YubiKey / OpenBao SSH CA):** If policy requires commits chained to a human authority, issue a short-lived, repo-scoped SSH certificate or dedicated GPG signing subkey (independently revocable from the hardware YubiKey master key).
+4. **Local Human Re-Sign for High-Assurance Releases/Hotfixes:** Maintainer checks out the bot's PR branch, reviews the diff, and signs commits locally with a hardware key (`git rebase --exec 'git commit --amend --no-edit -S'`) before pushing/merging.
+
 ## Storage & Security Boundaries
 
 - **Forgejo is the system of record:** Issues, PRs, `CODEOWNERS`, release tags, and `sha256` pins live in Git/Forgejo; RustFS serves strictly as Forgejo's transparent object backend plus live HTML previews (`pages/`) and DuckDB trace analytics.

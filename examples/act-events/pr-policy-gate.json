@@ -1,0 +1,6 @@
+{
+  "inputs": {
+    "pr_title": "feat(examples): pin WSA-0043-v1.2.0 release asset in sources.yaml",
+    "sources_path": "examples/usecases/product-asset-pin-sync/sources.yaml"
+  }
+}

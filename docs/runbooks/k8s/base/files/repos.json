@@ -1,4 +1,65 @@
 {
+  "profiles": {
+    "personal": {
+      "branch_protection": {
+        "apply_to_admins": false,
+        "protected_file_patterns": "",
+        "enable_status_check": false,
+        "status_check_contexts": [],
+        "require_signed_commits": false
+      }
+    },
+    "knowledge": {
+      "branch_protection": {
+        "apply_to_admins": false,
+        "protected_file_patterns": "CODEOWNERS",
+        "enable_status_check": false,
+        "status_check_contexts": [],
+        "require_signed_commits": false
+      }
+    },
+    "release": {
+      "branch_protection": {
+        "apply_to_admins": true,
+        "protected_file_patterns": "CODEOWNERS;.forgejo/workflows/*;sources.yaml;releases/*",
+        "enable_status_check": true,
+        "status_check_contexts": [
+          "PR Policy Gate / conventional-commits",
+          "PR Policy Gate / lfs-and-pins"
+        ],
+        "require_signed_commits": true
+      },
+      "branch_protections": [
+        {
+          "rule_name": "release/*",
+          "apply_to_admins": true,
+          "protected_file_patterns": "CODEOWNERS;.forgejo/workflows/*;sources.yaml;releases/*",
+          "enable_status_check": true,
+          "status_check_contexts": [
+            "PR Policy Gate / conventional-commits",
+            "PR Policy Gate / lfs-and-pins"
+          ],
+          "require_signed_commits": true
+        },
+        {
+          "rule_name": "hotfix/*",
+          "apply_to_admins": false,
+          "protected_file_patterns": "CODEOWNERS;.forgejo/workflows/*",
+          "enable_status_check": true,
+          "status_check_contexts": [
+            "PR Policy Gate / conventional-commits",
+            "PR Policy Gate / lfs-and-pins"
+          ],
+          "require_signed_commits": true
+        }
+      ]
+    }
+  },
+  "owners": {
+    "foundry-admin": {
+      "profile": "knowledge"
+    }
+  },
   "defaults": {
     "owner": "foundry-admin",
     "private": false,
