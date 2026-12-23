@@ -113,6 +113,43 @@ function unpackSource(srcPath, destDir) {
   return { legacyBytes, unpackedFiles, archivesUnpacked };
 }
 
+function verifyDuckdbHttpfs({ endpoint, accessKey, secretKey, bucket, prefix }) {
+  const host = new URL(endpoint).host;
+  const useSsl = endpoint.startsWith("https://") ? "true" : "false";
+  const glob = `s3://${bucket}/${prefix}/**/*.json`;
+  const sql = `
+INSTALL httpfs; LOAD httpfs;
+CREATE SECRET rustfs (TYPE S3, KEY_ID '${accessKey}', SECRET '${secretKey}', ENDPOINT '${host}', URL_STYLE 'path', USE_SSL ${useSsl});
+SELECT COUNT(*) AS json_docs FROM read_json_auto('${glob}', union_by_name=true);
+`;
+  const started = Date.now();
+  try {
+    const out = execFileSync("duckdb", ["-jsonlines", ":memory:"], {
+      input: sql,
+      encoding: "utf-8",
+      stdio: ["pipe", "pipe", "pipe"],
+    }).trim();
+    const row = out
+      .split(/\r?\n/)
+      .filter(Boolean)
+      .map((l) => JSON.parse(l))
+      .find((r) => "json_docs" in r);
+    return {
+      ok: true,
+      glob,
+      json_docs: row?.json_docs ?? 0,
+      query_ms: Date.now() - started,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      glob,
+      query_ms: Date.now() - started,
+      error: String(err.stderr || err.message).slice(0, 160),
+    };
+  }
+}
+
 async function main() {
   const endpoint = (process.env.RUSTFS_ENDPOINT ?? "http://127.0.0.1:9000").replace(/\/$/, "");
   const accessKey = process.env.RUSTFS_ACCESS_KEY ?? "foundry";
@@ -149,10 +186,17 @@ async function main() {
       compressText: "none",
     });
     const zfsAfter = readZfsDataset(opts["zfs-dataset"]);
+    const duckdbVerify = verifyDuckdbHttpfs({
+      endpoint,
+      accessKey,
+      secretKey,
+      bucket,
+      prefix,
+    });
     console.log(
       JSON.stringify(
         {
-          status: "ok",
+          status: duckdbVerify.ok ? "ok" : "warn",
           bucket,
           prefix,
           url: uploaded.url,
@@ -162,6 +206,7 @@ async function main() {
           ported_raw_bytes: uploaded.rawBytes,
           compression_mode: uploaded.compressText,
           upload_ms: uploaded.durationMs,
+          duckdb_httpfs_verify: duckdbVerify,
           zfs_before: zfsBefore,
           zfs_after: zfsAfter,
         },
