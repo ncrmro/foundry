@@ -1,7 +1,9 @@
 import crypto from "node:crypto";
+import fs from "node:fs";
 import { test as base } from "@playwright/test";
 import { ensureUser } from "../../scripts/provision-user.mjs";
-import { loadAuthEnv, loadRepoSpec } from "./env.js";
+import { evidenceEnabled, loadAuthEnv, loadRepoSpec } from "./env.js";
+import type { EvalModelSpec } from "./eval-models.js";
 import { ForgejoPage } from "./pom/forgejo.page.js";
 
 export interface E2eUser {
@@ -11,10 +13,24 @@ export interface E2eUser {
 
 export const test = base.extend<{
   e2eRepos: string[];
+  evalModel: EvalModelSpec;
   e2eUser: E2eUser;
   fj: ForgejoPage;
 }>({
   e2eRepos: [["wiki"], { option: true }],
+  evalModel: [{ id: "oracle", slug: "oracle", kind: "oracle", protocol: "oracle" }, { option: true }],
+
+  contextOptions: async ({ contextOptions }, use, testInfo) => {
+    if (!evidenceEnabled) {
+      await use(contextOptions);
+      return;
+    }
+    const harPath = testInfo.outputPath("network.har");
+    await use({ ...contextOptions, recordHar: { path: harPath, mode: "minimal" } });
+    if (fs.existsSync(harPath)) {
+      await testInfo.attach("network.har", { path: harPath, contentType: "application/json" });
+    }
+  },
 
   e2eUser: async ({ e2eRepos }, use, testInfo) => {
     const auth = loadAuthEnv();

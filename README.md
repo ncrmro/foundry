@@ -40,9 +40,15 @@ pnpm typecheck
 pnpm validate:atif
 pnpm act:all
 
-# 3. Run Playwright E2E (core lane, release lane, or with Lighthouse)
+# 3. Run Playwright E2E (core lane, release lane, multi-model evals, or with Lighthouse)
 pnpm test:e2e
 pnpm test:e2e:release
+pnpm test:e2e:evals
+# Live multi-model eval matrix via Envoy AI Gateway:
+# AI_GATEWAY_URL=https://ai-gateway.foundry.example.internal \
+# AI_GATEWAY_TOKEN=... \
+# EVAL_MODELS="oracle,personal/workstation/nemotron-nano-9b-v2,personal/spark-cluster-0/GLM-5.3-Flash-EXL3" \
+# pnpm test:e2e:evals
 pnpm test:e2e:lighthouse
 
 # 4. Full cold-start + idempotency + live drift + evidence smoke test

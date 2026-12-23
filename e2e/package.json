@@ -8,6 +8,7 @@
     "test:evidence": "E2E_EVIDENCE=1 playwright test --project=chromium",
     "test:lighthouse": "E2E_EVIDENCE=1 E2E_LIGHTHOUSE=1 playwright test --project=chromium",
     "test:release": "E2E_EVIDENCE=1 playwright test --project=release",
+    "test:evals": "E2E_EVIDENCE=1 playwright test --workers=1 --grep-invert '__never__' tests/*.eval.spec.ts",
     "typecheck": "tsc --noEmit"
   },
   "devDependencies": {

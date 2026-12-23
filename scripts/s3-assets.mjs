@@ -1,0 +1,172 @@
+#!/usr/bin/env node
+/**
+ * Zero-dependency S3 SigV4 helper for Foundry's local RustFS instance.
+ *
+ * Ensures buckets (private `foundry` for Forgejo global storage, public-read
+ * `foundry-pages` for static HTML, Playwright reports, ATIFs, HARs, Lighthouse)
+ * and uploads asset directories with browser-renderable Content-Type headers.
+ *
+ * CLI usage:
+ *   node scripts/s3-assets.mjs <prefix> <local-dir>
+ */
+import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+
+const MIME = {
+  ".html": "text/html; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".js": "application/javascript; charset=utf-8",
+  ".mjs": "application/javascript; charset=utf-8",
+  ".json": "application/json; charset=utf-8",
+  ".har": "application/json; charset=utf-8",
+  ".svg": "image/svg+xml",
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".webp": "image/webp",
+  ".webm": "video/webm",
+  ".zip": "application/zip",
+  ".md": "text/markdown; charset=utf-8",
+  ".txt": "text/plain; charset=utf-8",
+};
+
+const sha256 = (data) => crypto.createHash("sha256").update(data).digest("hex");
+const hmac = (key, data) => crypto.createHmac("sha256", key).update(data).digest();
+
+export async function s3Request({
+  endpoint,
+  accessKey,
+  secretKey,
+  method = "GET",
+  pathname,
+  query = "",
+  body = Buffer.alloc(0),
+  contentType,
+  region = "us-east-1",
+}) {
+  const url = new URL(`${pathname}${query ? `?${query}` : ""}`, endpoint);
+  const payload = Buffer.isBuffer(body) ? body : Buffer.from(body);
+  const payloadHash = sha256(payload);
+  const now = new Date();
+  const amzDate = now.toISOString().replace(/[:-]|\.\d{3}/g, "");
+  const dateStamp = amzDate.slice(0, 8);
+
+  const headers = {
+    host: url.host,
+    "x-amz-content-sha256": payloadHash,
+    "x-amz-date": amzDate,
+    ...(contentType ? { "content-type": contentType } : {}),
+  };
+  const signedKeys = Object.keys(headers).sort();
+  const canonicalHeaders = signedKeys.map((k) => `${k}:${headers[k]}\n`).join("");
+  const signedHeaders = signedKeys.join(";");
+  const canonicalQuery = query
+    ? query.split("&").map((p) => (p.includes("=") ? p : `${p}=`)).sort().join("&")
+    : "";
+  const canonicalRequest = [
+    method,
+    url.pathname,
+    canonicalQuery,
+    canonicalHeaders,
+    signedHeaders,
+    payloadHash,
+  ].join("\n");
+
+  const scope = `${dateStamp}/${region}/s3/aws4_request`;
+  const stringToSign = ["AWS4-HMAC-SHA256", amzDate, scope, sha256(canonicalRequest)].join("\n");
+  const kDate = hmac(`AWS4${secretKey}`, dateStamp);
+  const kRegion = hmac(kDate, region);
+  const kService = hmac(kRegion, "s3");
+  const kSigning = hmac(kService, "aws4_request");
+  const signature = crypto.createHmac("sha256", kSigning).update(stringToSign).digest("hex");
+
+  return fetch(url, {
+    method,
+    headers: {
+      ...headers,
+      Authorization: `AWS4-HMAC-SHA256 Credential=${accessKey}/${scope}, SignedHeaders=${signedHeaders}, Signature=${signature}`,
+    },
+    body: method === "GET" || method === "HEAD" ? undefined : payload,
+    signal: AbortSignal.timeout(20_000),
+  });
+}
+
+export async function ensureBucket({ endpoint, accessKey, secretKey, bucket, publicRead = false }) {
+  const res = await s3Request({ endpoint, accessKey, secretKey, method: "PUT", pathname: `/${bucket}` });
+  if (!res.ok && res.status !== 409) {
+    throw new Error(`RustFS create bucket ${bucket} failed (${res.status}): ${await res.text()}`);
+  }
+  if (publicRead) {
+    const policy = JSON.stringify({
+      Version: "2012-10-17",
+      Statement: [
+        {
+          Effect: "Allow",
+          Principal: "*",
+          Action: ["s3:GetObject"],
+          Resource: [`arn:aws:s3:::${bucket}/*`],
+        },
+      ],
+    });
+    const pol = await s3Request({
+      endpoint,
+      accessKey,
+      secretKey,
+      method: "PUT",
+      pathname: `/${bucket}`,
+      query: "policy",
+      body: policy,
+      contentType: "application/json",
+    });
+    if (!pol.ok) {
+      throw new Error(`RustFS bucket policy ${bucket} failed (${pol.status}): ${await pol.text()}`);
+    }
+  }
+}
+
+export async function uploadDir({ endpoint, accessKey, secretKey, bucket, prefix, localDir }) {
+  const cleanPrefix = prefix.replace(/^\/+|\/+$/g, "");
+  let count = 0;
+  const walk = async (dir) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        await walk(full);
+      } else if (entry.isFile()) {
+        const rel = path.relative(localDir, full).split(path.sep).join("/");
+        const key = cleanPrefix ? `${cleanPrefix}/${rel}` : rel;
+        const contentType = MIME[path.extname(entry.name).toLowerCase()] ?? "application/octet-stream";
+        const res = await s3Request({
+          endpoint,
+          accessKey,
+          secretKey,
+          method: "PUT",
+          pathname: `/${bucket}/${key.split("/").map(encodeURIComponent).join("/")}`,
+          body: fs.readFileSync(full),
+          contentType,
+        });
+        if (!res.ok) {
+          throw new Error(`RustFS upload ${key} failed (${res.status}): ${await res.text()}`);
+        }
+        count += 1;
+      }
+    }
+  };
+  await walk(localDir);
+  return { count, url: `${endpoint.replace(/\/$/, "")}/${bucket}/${cleanPrefix}/` };
+}
+
+if (import.meta.url === `file://${process.argv[1]}`) {
+  const [prefix, localDir] = process.argv.slice(2);
+  if (!prefix || !localDir) {
+    console.error("Usage: node scripts/s3-assets.mjs <prefix> <local-dir>");
+    process.exit(1);
+  }
+  const endpoint = process.env.RUSTFS_ENDPOINT ?? "http://127.0.0.1:9000";
+  const accessKey = process.env.RUSTFS_ACCESS_KEY ?? "foundry";
+  const secretKey = process.env.RUSTFS_SECRET_KEY ?? "foundry-dev-secret";
+  const bucket = process.env.RUSTFS_ASSETS_BUCKET ?? "foundry-pages";
+  await ensureBucket({ endpoint, accessKey, secretKey, bucket, publicRead: true });
+  const { count, url } = await uploadDir({ endpoint, accessKey, secretKey, bucket, prefix, localDir });
+  console.log(`Uploaded ${count} files -> ${url}`);
+}
