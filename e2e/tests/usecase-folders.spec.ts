@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { validateAssetPointer } from "../../scripts/validate-asset-pointer.mjs";
 import { validateAtifLeaf, validateDagV1 } from "../../scripts/validate-atif.mjs";
 import { validateMapReducePayload } from "../../scripts/validate-map-reduce.mjs";
 import { validatePersonaPanelPayload } from "../../scripts/validate-persona-panel.mjs";
@@ -19,6 +20,7 @@ const USE_CASE_SLUGS = [
   "persona-panel-review",
   "persona-generator",
   "research-paper-panel",
+  "product-asset-pin-sync",
   "cots-multi-harness-eval",
   "cots-eval-to-panel-gate",
 ] as const;
@@ -94,6 +96,11 @@ test.describe("Self-Contained Use-Case Folders Injection", () => {
       for (const wfFile of fs.readdirSync(dir).filter((f) => /^wave\d+.*\.json$/.test(f))) {
         const panelDoc = JSON.parse(fs.readFileSync(path.join(dir, wfFile), "utf-8"));
         expect(validatePersonaPanelPayload(panelDoc), `${slug}/${wfFile}`).toEqual([]);
+      }
+      const latestPath = path.join(dir, "latest.json");
+      if (fs.existsSync(latestPath)) {
+        const ptr = JSON.parse(fs.readFileSync(latestPath, "utf-8"));
+        expect(validateAssetPointer(ptr), `${slug}/latest.json`).toEqual([]);
       }
       const atifDir = path.join(dir, "atif");
       if (fs.existsSync(atifDir)) {

@@ -1,0 +1,77 @@
+name: Product Asset Pointer & Release Pin Sync
+
+on:
+  workflow_dispatch:
+    inputs:
+      artifact_id:
+        description: "Issue-anchored artifact ID (e.g. WSA-0043 or MKT-0045)"
+        type: string
+        required: true
+        default: "MKT-0045"
+      source_repo:
+        description: "Owning source repository (<owner>/<repo>)"
+        type: string
+        required: true
+        default: "org/marketing"
+      version_tag:
+        description: "Immutable release tag (<ID>-vX.Y.Z)"
+        type: string
+        required: true
+        default: "MKT-0045-v1.0.0"
+      asset_url:
+        description: "Canonical preview URL (pages/<owner>/<repo>/<ID>/)"
+        type: string
+        required: true
+        default: "https://pages.example.com/org/marketing/MKT-0045/"
+      asset_sha256:
+        description: "Immutable SHA-256 digest of the published artifact"
+        type: string
+        required: true
+        default: "3751194daae4eb7d7f136d098a5aeb2ffb1887f71b44b83b7c552d09a9c52cc3"
+      eval_report_url:
+        description: "Canonical eval report URL (pages/<owner>/evals/EV-NNNN/)"
+        type: string
+        required: false
+        default: "https://pages.example.com/org/evals/EV-0044/"
+      product_release_path:
+        description: "Target release manifest path in the product repo"
+        type: string
+        required: true
+        default: "releases/pilot/release.md"
+
+jobs:
+  emit_pointer_and_pin:
+    name: "Emit latest.json Pointer & Prepare Product Pin PR"
+    runs-on: self-hosted
+    steps:
+      - id: pointer
+        shell: sh
+        env:
+          ARTIFACT_ID: ${{ inputs.artifact_id }}
+          SOURCE_REPO: ${{ inputs.source_repo }}
+          VERSION_TAG: ${{ inputs.version_tag }}
+          COMMIT_SHA: ${{ github.sha }}
+          ASSET_URL: ${{ inputs.asset_url }}
+          ASSET_SHA256: ${{ inputs.asset_sha256 }}
+          EVAL_REPORT_URL: ${{ inputs.eval_report_url }}
+          PRODUCT_RELEASE_PATH: ${{ inputs.product_release_path }}
+        run: |
+          set -eu
+          NOW="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          SHA="${COMMIT_SHA:-0000000}"
+          OUT_DIR="${ACT_OUT_DIR:-.act-out}/asset-pointer/${ARTIFACT_ID}"
+          mkdir -p "$OUT_DIR"
+          cat > "${OUT_DIR}/latest.json" <<EOF
+          {
+            "schema_version": "foundry-asset-pointer-v1",
+            "artifact_id": "${ARTIFACT_ID}",
+            "repo": "${SOURCE_REPO}",
+            "version_tag": "${VERSION_TAG}",
+            "commit_sha": "${SHA}",
+            "asset_url": "${ASSET_URL}",
+            "asset_sha256": "${ASSET_SHA256}",
+            "eval_report_url": "${EVAL_REPORT_URL}",
+            "updated_at": "${NOW}"
+          }
+          EOF
+          echo "Wrote ${OUT_DIR}/latest.json for ${ARTIFACT_ID}@${VERSION_TAG}; target product pin: ${PRODUCT_RELEASE_PATH}"
