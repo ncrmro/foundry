@@ -1,0 +1,107 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: foundry-chatops-bridge
+  labels:
+    app.kubernetes.io/name: foundry-chatops-bridge
+data:
+  bridge.mjs: |
+    import crypto from "node:crypto";
+    import http from "node:http";
+
+    const PORT = Number(process.env.PORT ?? "8080");
+    const FORGEJO_URL = (process.env.FORGEJO_URL ?? "http://forgejo.foundry.svc.cluster.local:3000").replace(/\/$/, "");
+    const FORGEJO_TOKEN = process.env.FORGEJO_TOKEN ?? "";
+    const DEFAULT_REPO = process.env.DEFAULT_REPO ?? "foundry-admin/agents";
+    const CHAT_PROVIDER = process.env.CHAT_PROVIDER ?? "chatto"; // "chatto" | "slack"
+    const CHAT_SIGNING_SECRET = process.env.CHAT_SIGNING_SECRET ?? "";
+    const ALLOWED_ACTORS = new Set(
+      (process.env.ALLOWED_CHAT_ACTORS ?? "").split(",").map((s) => s.trim()).filter(Boolean)
+    );
+
+    function verifySignature(rawBody, signatureHeader) {
+      if (!CHAT_SIGNING_SECRET) return true; // local dev only
+      const expected = crypto.createHmac("sha256", CHAT_SIGNING_SECRET).update(rawBody).digest("hex");
+      const provided = String(signatureHeader ?? "").replace(/^sha256=/, "");
+      if (provided.length !== expected.length) return false;
+      return crypto.timingSafeEqual(Buffer.from(provided), Buffer.from(expected));
+    }
+
+    async function postForgejoComment({ repo, issueNumber, title, body }) {
+      const target = issueNumber
+        ? `${FORGEJO_URL}/api/v1/repos/${repo}/issues/${issueNumber}/comments`
+        : `${FORGEJO_URL}/api/v1/repos/${repo}/issues`;
+      const payload = issueNumber ? { body } : { title, body };
+      const res = await fetch(target, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `token ${FORGEJO_TOKEN}`,
+        },
+        body: JSON.stringify(payload),
+      });
+      if (!res.ok) {
+        throw new Error(`Forgejo API ${res.status}: ${await res.text()}`);
+      }
+      return res.json();
+    }
+
+    const server = http.createServer(async (req, res) => {
+      if (req.method === "GET" && req.url === "/healthz") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ ok: true, provider: CHAT_PROVIDER }));
+        return;
+      }
+      if (req.method !== "POST" || req.url !== "/events") {
+        res.writeHead(404).end();
+        return;
+      }
+
+      const chunks = [];
+      for await (const chunk of req) chunks.push(chunk);
+      const raw = Buffer.concat(chunks).toString("utf-8");
+
+      if (!verifySignature(raw, req.headers["x-chat-signature"] ?? req.headers["x-slack-signature"])) {
+        res.writeHead(401).end("invalid signature");
+        return;
+      }
+
+      try {
+        const event = JSON.parse(raw);
+        if (event.type === "url_verification" && event.challenge) {
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ challenge: event.challenge }));
+          return;
+        }
+        const actor = String(event.user ?? event.sender ?? "unknown");
+        if (ALLOWED_ACTORS.size > 0 && !ALLOWED_ACTORS.has(actor)) {
+          res.writeHead(403).end("actor not authorized");
+          return;
+        }
+        const text = String(event.text ?? "").trim();
+        const repo = String(event.repo ?? DEFAULT_REPO);
+        const issueNumber = event.issue_number ? Number(event.issue_number) : undefined;
+        const threadRef = String(event.thread_ts ?? event.thread_id ?? "none");
+        const created = await postForgejoComment({
+          repo,
+          issueNumber,
+          title: `[${CHAT_PROVIDER}] ${text.slice(0, 72) || "Agent request"}`,
+          body: [
+            `Triggered from **${CHAT_PROVIDER}** by \`${actor}\` (thread \`${threadRef}\`).`,
+            "",
+            text,
+            "",
+            `<!-- foundry-chat-bridge: provider=${CHAT_PROVIDER} thread=${threadRef} -->`,
+          ].join("\n"),
+        });
+        res.writeHead(202, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ ok: true, html_url: created.html_url ?? null }));
+      } catch (err) {
+        res.writeHead(500, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ ok: false, error: String(err) }));
+      }
+    });
+
+    server.listen(PORT, "0.0.0.0", () => {
+      console.log(`foundry-chatops-bridge listening on :${PORT} (${CHAT_PROVIDER} -> ${FORGEJO_URL})`);
+    });

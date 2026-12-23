@@ -1,0 +1,104 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: foundry-chatops-bridge
+  labels:
+    app.kubernetes.io/name: foundry-chatops-bridge
+    ks.class: interactive
+    ks.boundary: sanitized-external-ok
+    ks.gpu: none
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: foundry-chatops-bridge
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: foundry-chatops-bridge
+        ks.class: interactive
+        ks.boundary: sanitized-external-ok
+        ks.gpu: none
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: bridge
+          image: docker.io/library/node:22-alpine@sha256:83d923b3c7447fd998cbada9d918d67f64efc7375a104f4ce681f0e8cd496400
+          command: ["node", "/app/bridge.mjs"]
+          ports:
+            - name: http
+              containerPort: 8080
+          env:
+            - name: PORT
+              value: "8080"
+            - name: CHAT_PROVIDER
+              value: "chatto"
+            - name: FORGEJO_URL
+              value: "http://forgejo.foundry.svc.cluster.local:3000"
+            - name: DEFAULT_REPO
+              value: "foundry-admin/agents"
+            - name: ALLOWED_CHAT_ACTORS
+              value: "alice,bob"
+            - name: FORGEJO_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: foundry-chatops-secrets
+                  key: FORGEJO_TOKEN
+            - name: CHAT_SIGNING_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: foundry-chatops-secrets
+                  key: CHAT_SIGNING_SECRET
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 3
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 20
+          resources:
+            requests:
+              cpu: 25m
+              memory: 64Mi
+            limits:
+              cpu: 200m
+              memory: 128Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: bridge-script
+              mountPath: /app/bridge.mjs
+              subPath: bridge.mjs
+              readOnly: true
+      volumes:
+        - name: bridge-script
+          configMap:
+            name: foundry-chatops-bridge
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: foundry-chatops-bridge
+  labels:
+    app.kubernetes.io/name: foundry-chatops-bridge
+spec:
+  selector:
+    app.kubernetes.io/name: foundry-chatops-bridge
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http

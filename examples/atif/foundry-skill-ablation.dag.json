@@ -1,0 +1,36 @@
+{
+  "schema": "eval-dag-v1",
+  "v": 1,
+  "eval_id": "EV-0015-foundry-skill-ablation",
+  "issue": "foundry-admin/wiki#15",
+  "data_boundary": "sanitized-external-ok",
+  "stages": [
+    {
+      "id": "load-roster",
+      "run": "skill-ablation.yaml#load-roster",
+      "artifact": "evals/models.json",
+      "emits": "models=[model-a,model-b,model-c]",
+      "depends_on": []
+    },
+    {
+      "id": "ablate.baseline",
+      "run": "skill-ablation.yaml#run-arm",
+      "artifact": "pages/foundry-admin/wiki/skill-ablation/baseline/atif.json",
+      "emits": "arm=baseline,skill=none",
+      "depends_on": ["load-roster"]
+    },
+    {
+      "id": "ablate.skill",
+      "run": "skill-ablation.yaml#run-arm",
+      "artifact": "pages/foundry-admin/wiki/skill-ablation/skill/atif.json",
+      "emits": "arm=skill,skill=skills/workflow-dispatch/SKILL.md",
+      "depends_on": ["load-roster"]
+    },
+    {
+      "id": "duckdb.verify",
+      "run": "skill-ablation.yaml#duckdb-verify",
+      "artifact": "pages/foundry-admin/wiki/skill-ablation/summary.json",
+      "depends_on": ["ablate.baseline", "ablate.skill"]
+    }
+  ]
+}
