@@ -38,6 +38,11 @@ case "$FLOW" in
     WORKFLOW_FILE="actions/workflows/marketing-release.yaml"
     VALIDATE_FILES=(".act-out/${FLOW}/atif.json")
     ;;
+  release-images-bom)
+    EVENT_NAME="workflow_dispatch"
+    WORKFLOW_FILE="actions/workflows/release-images-bom.yaml"
+    VALIDATE_FILES=()
+    ;;
   *)
     echo "ERROR: Unknown flow '${FLOW}'." >&2
     exit 1
@@ -57,7 +62,15 @@ echo "==> Running ${WORKFLOW_FILE} locally via nektos/act (event=${EVENT_NAME}, 
   -e "$EVENT_FILE" \
   -P self-hosted=-self-hosted \
   --env "ACT_OUT_DIR=${REPO_ROOT}/.act-out" \
+  --env "FOUNDRY_REPO_ROOT=${REPO_ROOT}" \
   --action-offline-mode
 
-echo "==> Validating emitted ATIF-v1.8 / eval-dag-v1 artifacts..."
-node scripts/validate-atif.mjs "${VALIDATE_FILES[@]}"
+if [ "${#VALIDATE_FILES[@]}" -gt 0 ]; then
+  echo "==> Validating emitted ATIF-v1.8 / eval-dag-v1 artifacts..."
+  node scripts/validate-atif.mjs "${VALIDATE_FILES[@]}"
+else
+  echo "==> Verifying emitted BOM artifact..."
+  test -s ".act-out/${FLOW}/foundry-images-bom.json"
+  test -s ".act-out/${FLOW}/foundry-images-bom.json.sha256"
+  echo "OK: .act-out/${FLOW}/foundry-images-bom.json verified."
+fi
