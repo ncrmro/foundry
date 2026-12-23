@@ -156,3 +156,34 @@ for enc in identity gzip br zstd; do
     "https://forgejo.foundry.example.internal/explore/repos"
 done
 ```
+
+---
+
+## 7. Before / After Downstream Migration Measurement Protocol
+
+When cutting a downstream cluster overlay over to Foundry's RustFS buckets, Envoy Gateway `BackendTrafficPolicy` compression, Buildx `type=s3` cache, and `-nosnap` ZFS datasets, capture a paired JSON snapshot **immediately before** and **immediately after** rollout using [scripts/measure-migration-baseline.mjs](../scripts/measure-migration-baseline.mjs) (`pnpm bench:baseline`):
+
+```bash
+# 1. BEFORE rollout (saves .local/baseline-before.json)
+pnpm bench:baseline -- --phase before \
+  --http-url https://forgejo.foundry.example.internal/explore/repos \
+  --oci-url  https://forgejo.foundry.example.internal/v2/ \
+  --nix-url  https://s3.foundry.example.internal/foundry-cache/nix/nix-cache-info \
+  --include-zfs \
+  --out .local/baseline-before.json
+
+# 2. AFTER rollout (saves .local/baseline-after.json and prints the Markdown delta table)
+pnpm bench:baseline -- --phase after \
+  --http-url https://forgejo.foundry.example.internal/explore/repos \
+  --oci-url  https://forgejo.foundry.example.internal/v2/ \
+  --nix-url  https://s3.foundry.example.internal/foundry-cache/nix/nix-cache-info \
+  --include-zfs \
+  --out .local/baseline-after.json \
+  --compare .local/baseline-before.json
+```
+
+Pair the `pnpm bench:baseline` delta table with a 7-day before/after `repo_action_runs(...)` DuckDB query ([docs/runbooks/duckdb/evals/30_ops.sql](runbooks/duckdb/evals/30_ops.sql)) to verify:
+1. **Wire bytes & `Content-Encoding`:** Forgejo/`foundry-pages` HTML/HAR responses drop from uncompressed (`content_encoding: none`) to `zstd`/`br` (`~70–85%` fewer bytes over L3 VPNs).
+2. **CI build duration (`avg_run_s`, `p95_run_s`):** Buildx `type=s3` + Nix S3 cache hits reduce median CI job duration without `type=gha` v1/v2 failures.
+3. **ZFS reclamation:** `-nosnap` cache datasets release space immediately after ILM expiry instead of pinning deleted blocks in snapshots.
+
