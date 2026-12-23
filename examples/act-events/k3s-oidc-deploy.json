@@ -1,0 +1,8 @@
+{
+  "inputs": {
+    "kustomize_dir": "docs/runbooks/k8s/examples/k3s-oidc-push",
+    "namespace": "app-prod",
+    "oidc_audience": "k3s-deploy.example.com",
+    "dry_run": "true"
+  }
+}

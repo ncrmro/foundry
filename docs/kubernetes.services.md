@@ -12,6 +12,8 @@ Foundry's primary supported runtime is single-host Docker Compose ([`compose/`](
 | [`docs/runbooks/k8s/base/`](runbooks/k8s/base/) | Host-agnostic Kustomize base: Forgejo `StatefulSet`, `Service`, `ServiceAccount`, repo reconciliation `Job`/`CronJob`, and canonical workflow/config `files/` |
 | [`docs/runbooks/k8s/overlays/dev/`](runbooks/k8s/overlays/dev/) | Development Kustomize overlay for local or single-node clusters |
 | [`docs/runbooks/k8s/overlays/dev-kata/`](runbooks/k8s/overlays/dev-kata/) | Reference overlay illustrating Kata Containers (`runtimeClassName`) isolation for untrusted CI/agent workloads |
+| [`docs/runbooks/k8s/examples/chatops-bridge/`](runbooks/k8s/examples/chatops-bridge/) | Reference Slack/Chatto ChatOps bridge for [`USC-0014`](usecases/USC-0014-chatops-slack-chatto-bots.md) |
+| [`docs/runbooks/k8s/examples/k3s-oidc-push/`](runbooks/k8s/examples/k3s-oidc-push/) | Generic K3s OIDC push-to-cluster RBAC & auth config (non-GitOps) for [`USC-0016`](usecases/USC-0016-k3s-oidc-push-deploy.md) |
 | [`docs/runbooks/grafana/`](runbooks/grafana/) | Reference Grafana observability dashboard for Foundry CI, runners, and storage |
 
 Validate the Kustomize output locally without a cluster:

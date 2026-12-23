@@ -1,0 +1,23 @@
+# Host-level kube-apiserver AuthenticationConfiguration (Kubernetes 1.30+ / K3s)
+# Install at: /etc/rancher/k3s/oidc-auth-config.yaml
+# Enable via /etc/rancher/k3s/config.yaml:
+#   kube-apiserver-arg:
+#     - "authentication-config=/etc/rancher/k3s/oidc-auth-config.yaml"
+apiVersion: apiserver.config.k8s.io/v1beta1
+kind: AuthenticationConfiguration
+jwt:
+  - issuer:
+      url: "https://forgejo.example.com/login/oauth"
+      audiences:
+        - "k3s-deploy.example.com"
+    claimMappings:
+      username:
+        claim: "sub"
+        prefix: "forgejo-oidc:"
+    claimValidationRules:
+      # Reject tokens minted outside the expected Forgejo organization
+      - expression: 'claims.repository_owner == "example-org"'
+        message: "OIDC token must originate from example-org"
+      # Reject unmerged PRs or feature branches at authentication time
+      - expression: 'claims.ref == "refs/heads/main"'
+        message: "OIDC deploy tokens are only accepted from refs/heads/main"

@@ -1,0 +1,35 @@
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: forgejo-oidc-deployer
+  namespace: app-prod
+rules:
+  # Workload & service reconciliation only — no secrets, no pods/exec, no RBAC mutations
+  - apiGroups: ["apps"]
+    resources: ["deployments"]
+    verbs: ["get", "list", "watch", "create", "update", "patch"]
+  - apiGroups: [""]
+    resources: ["services", "configmaps"]
+    verbs: ["get", "list", "watch", "create", "update", "patch"]
+  - apiGroups: ["networking.k8s.io"]
+    resources: ["ingresses"]
+    verbs: ["get", "list", "watch", "create", "update", "patch"]
+  # Read-only pod/event inspection for `kubectl rollout status`
+  - apiGroups: [""]
+    resources: ["pods", "events"]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: forgejo-oidc-deployer
+  namespace: app-prod
+subjects:
+  # Exact repo + protected branch subject minted by Forgejo Actions OIDC
+  - kind: User
+    name: "forgejo-oidc:repo:example-org/example-app:ref:refs/heads/main"
+    apiGroup: rbac.authorization.k8s.io
+roleRef:
+  kind: Role
+  name: forgejo-oidc-deployer
+  apiGroup: rbac.authorization.k8s.io

@@ -82,6 +82,7 @@ These visuals are planned for `docs/assets/readme/` (and the Foundry lab page) s
 | `USC-0013` | Data-Lake ETL Repository on Forgejo & RustFS | [`USC-0013-datalake-etl-repository.md`](docs/usecases/USC-0013-datalake-etl-repository.md) |
 | `USC-0014` | ChatOps Slack & Chatto Bots Hooked to `agents.yml` | [`USC-0014-chatops-slack-chatto-bots.md`](docs/usecases/USC-0014-chatops-slack-chatto-bots.md) |
 | `USC-0015` | Automated Skill Ablation & New-Model Regression Evals | [`USC-0015-automated-skill-ablation-evals.md`](docs/usecases/USC-0015-automated-skill-ablation-evals.md) |
+| `USC-0016` | Generic K3s Push-to-Cluster Deployment via Forgejo OIDC | [`USC-0016-k3s-oidc-push-deploy.md`](docs/usecases/USC-0016-k3s-oidc-push-deploy.md) |
 
 ## Documentation
 
