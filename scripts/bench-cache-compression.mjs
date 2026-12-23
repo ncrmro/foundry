@@ -88,14 +88,14 @@ function presignGetUrl({ endpoint, accessKey, secretKey, bucket, key, expiresSec
 }
 
 function buildTextPayload() {
-  // Concatenate real repo ATIF + docs/usecases.md + docs/runbook.md (realistic ~120 KB - 1 MB text/JSON)
+  // Concatenate real repo ATIF + USC-0001 + docs/runbook.md (realistic ~120 KB - 1 MB text/JSON)
   const parts = [];
   for (const rel of [
-    "docs/usecases.md",
+    "docs/usecases/USC-0001-core-use-cases.md",
     "docs/runbook.md",
     "examples/atif/deep-research.atif.json",
     "examples/atif/website-adversarial-review.atif.json",
-    "deploy/k8s/base/files/research-dag.yaml",
+    "docs/runbooks/k8s/base/files/research-dag.yaml",
   ]) {
     const p = path.join(REPO_ROOT, rel);
     if (fs.existsSync(p)) parts.push(fs.readFileSync(p));

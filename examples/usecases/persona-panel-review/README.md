@@ -17,7 +17,7 @@ Standardizes how an upstream repository (for example, `workshop` finishing a CAD
 - **Wave 1 (initial CAD preview → `REQUEST_CHANGES`, `0.62`):** [`staged-render-v1.svg`](staged-render-v1.svg), [`wave1-dispatch.json`](wave1-dispatch.json), [`atif/wave1-panel.atif.json`](atif/wave1-panel.atif.json)
 - **Wave 2 (revised studio render → `APPROVE`, `0.91`, `+29 pp`):** [`staged-render-v2.svg`](staged-render-v2.svg), [`wave2-dispatch.json`](wave2-dispatch.json), [`atif/wave2-panel.atif.json`](atif/wave2-panel.atif.json)
 - **Human calibration labels:** [`human-labels.jsonl`](human-labels.jsonl)
-- **Base map-reduce payload & DAG:** [`payload.json`](payload.json), [`dag.json`](dag.json)
+- **Base map-reduce payload:** [`payload.json`](payload.json) (`workflow.yaml` is the DAG)
 
 ## Validate & Query with DuckDB
 

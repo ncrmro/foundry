@@ -133,3 +133,50 @@ CREATE OR REPLACE MACRO ablation_lift(atif_glob) AS TABLE (
   GROUP BY 1, 2, 3
   ORDER BY 2, 4, 3
 );
+
+-- Multi-iteration RSI trajectory computed directly from RustFS ATIF-v1.8 traces (LAG over model_wave)
+CREATE OR REPLACE MACRO iteration_trajectory(atif_glob) AS TABLE (
+  WITH ordered AS (
+    SELECT
+      COALESCE(extra->>'$.eval_id', 'EV-0000')                                          AS eval_id,
+      COALESCE(TRY_CAST(extra->>'$.model_wave' AS INT), 1)                              AS wave,
+      COALESCE(extra->>'$.artifact_id', agent->>'$.model_name', 'unknown')              AS model,
+      COALESCE(extra->>'$.model_tier', 'local')                                         AS tier,
+      COALESCE(extra->>'$.verdict', 'UNKNOWN')                                          AS verdict,
+      COALESCE(TRY_CAST(extra->>'$.score' AS DOUBLE), TRY_CAST(extra->>'$.recall_score' AS DOUBLE), 0.0) AS score,
+      steps[2]->>'$.message'                                                            AS transcript,
+      TRY_CAST(final_metrics->>'$.total_prompt_tokens' AS DOUBLE)
+        + TRY_CAST(final_metrics->>'$.total_completion_tokens' AS DOUBLE)               AS tokens,
+      COALESCE(TRY_CAST(final_metrics->>'$.total_cost_usd' AS DOUBLE), 0.0)             AS cost_usd,
+      TRY_CAST(extra->>'$.duration_ms' AS DOUBLE)                                       AS duration_ms,
+      COALESCE(extra->'$.tools_called', CAST('[]' AS JSON))                             AS tools_called
+    FROM read_json(
+      atif_glob,
+      format = 'auto',
+      columns = {agent: 'JSON', steps: 'JSON[]', final_metrics: 'JSON', extra: 'JSON'}
+    )
+  )
+  SELECT
+    eval_id,
+    wave,
+    model,
+    tier,
+    verdict,
+    ROUND(COALESCE(LAG(score) OVER (PARTITION BY eval_id, model ORDER BY wave), score), 3) AS baseline_score,
+    ROUND(score, 3)                                                                     AS skill_score,
+    ROUND((score - COALESCE(LAG(score) OVER (PARTITION BY eval_id, model ORDER BY wave), score)) * 100.0, 1) AS ablation_lift_pp,
+    ROUND(COALESCE(LAG(tokens) OVER (PARTITION BY eval_id, model ORDER BY wave), tokens), 0) AS baseline_tokens,
+    ROUND(tokens, 0)                                                                    AS skill_tokens,
+    ROUND(tokens - COALESCE(LAG(tokens) OVER (PARTITION BY eval_id, model ORDER BY wave), tokens), 0) AS token_delta,
+    ROUND(COALESCE(LAG(cost_usd) OVER (PARTITION BY eval_id, model ORDER BY wave), cost_usd), 6) AS baseline_cost_usd,
+    ROUND(cost_usd, 6)                                                                  AS skill_cost_usd,
+    ROUND(COALESCE(LAG(duration_ms) OVER (PARTITION BY eval_id, model ORDER BY wave), duration_ms), 0) AS baseline_duration_ms,
+    ROUND(duration_ms, 0)                                                               AS skill_duration_ms,
+    1::INT                                                                              AS trials,
+    COALESCE(LAG(tools_called) OVER (PARTITION BY eval_id, model ORDER BY wave), tools_called) AS baseline_tools,
+    tools_called                                                                        AS skill_tools,
+    COALESCE(LAG(transcript) OVER (PARTITION BY eval_id, model ORDER BY wave), transcript) AS baseline_transcript,
+    transcript                                                                          AS skill_transcript
+  FROM ordered
+  ORDER BY eval_id, model, wave
+);

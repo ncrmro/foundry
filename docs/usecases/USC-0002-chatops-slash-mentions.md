@@ -26,7 +26,7 @@ In GitHub, Gitea, and Forgejo Actions, `issue_comment` workflows always run from
 2. **Distinguish Issues vs. PRs & sanitize input:** `issue_comment` fires on both issues and PRs, so PR-only commands must check `github.event.issue.pull_request != null`. Never `eval` or unsafely interpolate raw `comment.body` into shell commands.
 
 ### Mapping `/slash` & `@mentions` onto Declarative Forgejo Identities
-Foundry's declarative identity model ([identities.json](../../deploy/k8s/base/files/identities.json)) provisions separate, least-privilege Forgejo accounts for humans and automated workers:
+Foundry's declarative identity model ([identities.json](../../docs/runbooks/k8s/base/files/identities.json)) provisions separate, least-privilege Forgejo accounts for humans and automated workers:
 
 - **`/slash` commands** (`/foundry ...`, `/reaper`) → **deterministic routing** to a specific Action or workflow (e.g., triggering `code-reaper.yaml`, re-running an eval, or queuing a known job).
 - **`@mentions`** (`@foundry-bot`, `@<agent-account>`) → **directed handoff to a specific account** in the context of an existing Issue or PR thread (e.g., asking an account to revise a Draft PR or investigate a failure).

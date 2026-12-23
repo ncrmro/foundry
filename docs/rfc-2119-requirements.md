@@ -9,7 +9,7 @@ The key words **MUST**, **MUST NOT**, **SHOULD**, and **MAY** in this document a
 
 ## Declarative Reconciler
 
-3. **Single Source of Truth:** `config/repos.json` (symlinked to `deploy/k8s/base/files/repos.json`) **MUST** be the sole declaration of managed repositories, files (including `CODEOWNERS` and issue templates), and branch protection—consumed without drift by Compose, Kubernetes, and E2E.
+3. **Single Source of Truth:** `config/repos.json` (symlinked to `docs/runbooks/k8s/base/files/repos.json`) **MUST** be the sole declaration of managed repositories, files (including `CODEOWNERS` and issue templates), and branch protection—consumed without drift by Compose, Kubernetes, and E2E.
 4. **Idempotency & Non-Destructiveness:** `--mode reconcile` **MUST** converge declared state with zero writes on a second pass and **MUST NOT** delete undeclared repositories or overwrite unmanaged files.
 5. **Read-Only Audit Contract:** `--mode audit` **MUST NOT** mutate state and **MUST** exit `0` when in sync, `2` on drift, and `1` on operational error.
 6. **Zero-Dependency Runtime:** `scripts/reconcile-repos.mjs` and `compose/bootstrap.mjs` **MUST** use only the Node.js standard library.

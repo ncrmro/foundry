@@ -73,22 +73,6 @@ export class ForgejoPage {
     );
   }
 
-  async verifyRunnerOnline(runnerName: string): Promise<void> {
-    await test.step(
-      "stack.runner-online",
-      async () => {
-        const res = await this.page.goto("/admin/actions/runners", {
-          waitUntil: "domcontentloaded",
-        });
-        expect(res?.status()).toBe(200);
-        const row = this.page.locator("tr").filter({ hasText: runnerName }).first();
-        await expect(row).toBeVisible();
-        await expect(row).toContainText(/Idle|Active/i);
-      },
-      { box: true }
-    );
-  }
-
   async verifyRepo(spec: RepoSpec): Promise<void> {
     await test.step(
       "repo.verify",

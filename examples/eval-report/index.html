@@ -98,7 +98,7 @@
     }
     #vega-chart {
       width: 100%;
-      min-height: 160px;
+      min-height: 170px;
     }
     .transcript-grid {
       display: grid;
@@ -197,7 +197,7 @@
     }
     th, td {
       text-align: left;
-      padding: 0.5rem 0.55rem;
+      padding: 0.5rem 0.6rem;
       border-bottom: 1px solid #e4e4e7;
       font-size: 0.82rem;
       white-space: nowrap;
@@ -243,14 +243,14 @@
     <p class="subtitle" id="report-subtitle"></p>
 
     <section class="prompt-box">
-      <div class="prompt-label">User Prompt</div>
+      <div class="prompt-label" id="prompt-label">User Prompt</div>
       <div id="recall-question"></div>
     </section>
 
-    <section class="chart-card" aria-label="Skill ablation Vega-Lite chart">
+    <section class="chart-card" aria-label="Eval Vega-Lite chart">
       <div class="chart-head">
-        <h2>Baseline vs. With-Skill Recall Score (%)</h2>
-        <span class="chart-meta">Vega-Lite v5 · Dumbbell comparison · n=1 pilot per model</span>
+        <h2 id="chart-title">Baseline vs. Treatment Score (%)</h2>
+        <span class="chart-meta" id="chart-meta">Vega-Lite v5</span>
       </div>
       <div id="vega-chart"></div>
     </section>
@@ -258,7 +258,7 @@
     <section class="transcript-grid" id="transcript-pane">
       <article class="arm-card">
         <div class="arm-head">
-          <span class="badge baseline">Without Foundry Skill</span>
+          <span class="badge baseline" id="baseline-arm-label">Without Foundry Skill</span>
           <span id="baseline-score"></span>
         </div>
         <div class="arm-metrics" id="baseline-metrics"></div>
@@ -267,7 +267,7 @@
       </article>
       <article class="arm-card">
         <div class="arm-head">
-          <span class="badge skill">With Foundry Skill</span>
+          <span class="badge skill" id="treatment-arm-label">With Foundry Skill</span>
           <span id="skill-score"></span>
         </div>
         <div class="arm-metrics" id="skill-metrics"></div>
@@ -281,17 +281,16 @@
       <div class="table-wrap">
         <table id="grain-features">
           <thead>
-            <tr>
+            <tr id="table-head-row">
               <th>Wave</th>
               <th>Tier</th>
               <th>Model</th>
-              <th>Without</th>
-              <th>With Skill</th>
-              <th>Lift</th>
+              <th id="th-baseline">Without</th>
+              <th id="th-treatment">With Skill</th>
+              <th>Delta</th>
               <th>Tokens (Δ)</th>
-              <th>Cost</th>
+              <th>Cost (Skill)</th>
               <th>Time (Skill)</th>
-              <th>Tools</th>
               <th>n</th>
             </tr>
           </thead>
@@ -361,85 +360,156 @@
       tools.forEach((t) => box.appendChild(el("span", t, "tool-chip")));
     }
 
-    function renderVegaChart(rows) {
+    function renderVegaChart(rows, meta) {
       const chartEl = document.getElementById("vega-chart");
-      const ruleValues = [];
-      const pointValues = [];
-      rows.forEach((r) => {
-        const tierLabel = (r.tier || "local") === "frontier" ? "Frontier" : "Local";
-        const label = "W" + (r.wave || 1) + " · " + r.model + " (" + tierLabel + ")";
-        const b = Math.round(Number(r.baseline_score || 0) * 100);
-        const s = Math.round(Number(r.skill_score || 0) * 100);
-        ruleValues.push({ model: label, baseline_pct: b, skill_pct: s });
-        pointValues.push({
-          model: label,
-          arm: "Without Skill",
-          recall_pct: b,
-          tokens: fmtNum(r.baseline_tokens),
-          cost: fmtCost(r.baseline_cost_usd),
-          time: fmtTime(r.baseline_duration_ms),
-        });
-        pointValues.push({
-          model: label,
-          arm: "With Foundry Skill",
-          recall_pct: s,
-          tokens: fmtNum(r.skill_tokens),
-          cost: fmtCost(r.skill_cost_usd),
-          time: fmtTime(r.skill_duration_ms),
-        });
-      });
+      const view = meta.view === "trajectory" ? "trajectory" : "ablation";
+      const baseLabel = meta.baseline_label || "Without Skill";
+      const treatLabel = meta.treatment_label || "With Foundry Skill";
+      const metricLabel = meta.metric_label || "Score (%)";
 
-      const spec = {
-        $schema: "https://vega.github.io/schema/vega-lite/v5.json",
-        width: "container",
-        height: Math.max(150, rows.length * 40),
-        background: "transparent",
-        config: {
-          view: { stroke: null },
-          axis: { labelFontSize: 12, titleFontSize: 11, gridColor: "#e4e4e7" },
-          legend: { orient: "top", title: null, labelFontSize: 12 },
-        },
-        layer: [
-          {
-            data: { values: ruleValues },
-            mark: { type: "rule", strokeWidth: 3, color: "#cbd5e1" },
-            encoding: {
-              y: { field: "model", type: "nominal", title: null, sort: null },
-              x: { field: "baseline_pct", type: "quantitative", scale: { domain: [0, 100] } },
-              x2: { field: "skill_pct" },
-            },
+      let spec;
+      if (view === "trajectory") {
+        const values = rows.map((r) => ({
+          iteration: "Iter " + (r.wave || 1),
+          wave_num: Number(r.wave || 1),
+          series: r.model || "artifact",
+          score_pct: Math.round(Number(r.skill_score ?? r.score ?? 0) * 100),
+          verdict: r.verdict || "",
+          tokens: fmtNum(r.skill_tokens),
+          time: fmtTime(r.skill_duration_ms),
+        }));
+        spec = {
+          $schema: "https://vega.github.io/schema/vega-lite/v5.json",
+          width: "container",
+          height: 210,
+          background: "transparent",
+          config: {
+            view: { stroke: null },
+            axis: { labelFontSize: 12, titleFontSize: 11, gridColor: "#e4e4e7", labelLimit: 260 },
+            legend: { orient: "top", title: null, labelFontSize: 12 },
           },
-          {
-            data: { values: pointValues },
-            mark: { type: "point", filled: true, size: 130, opacity: 0.95 },
-            encoding: {
-              y: { field: "model", type: "nominal", title: null, sort: null },
-              x: {
-                field: "recall_pct",
-                type: "quantitative",
-                title: "Recall Score (%)",
-                scale: { domain: [0, 100] },
+          data: { values },
+          layer: [
+            {
+              mark: { type: "line", strokeWidth: 3 },
+              encoding: {
+                x: { field: "iteration", type: "ordinal", title: "Parent-DAG Iteration", sort: { field: "wave_num" } },
+                y: { field: "score_pct", type: "quantitative", title: metricLabel, scale: { domain: [0, 100] } },
+                color: { field: "series", type: "nominal", scale: { range: ["#16a34a", "#2563eb", "#7c3aed"] } },
               },
-              color: {
-                field: "arm",
-                type: "nominal",
-                scale: {
-                  domain: ["Without Skill", "With Foundry Skill"],
-                  range: ["#64748b", "#16a34a"],
+            },
+            {
+              mark: { type: "point", filled: true, size: 120 },
+              encoding: {
+                x: { field: "iteration", type: "ordinal", sort: { field: "wave_num" } },
+                y: { field: "score_pct", type: "quantitative" },
+                color: { field: "series", type: "nominal" },
+                tooltip: [
+                  { field: "series", title: "Artifact" },
+                  { field: "iteration", title: "Iteration" },
+                  { field: "score_pct", title: metricLabel },
+                  { field: "verdict", title: "Verdict" },
+                  { field: "tokens", title: "Tokens" },
+                  { field: "time", title: "Latency" },
+                ],
+              },
+            },
+          ],
+        };
+      } else {
+        const ruleValues = [];
+        const basePoints = [];
+        const treatPoints = [];
+        rows.forEach((r) => {
+          const tierLabel = (r.tier || "local") === "frontier" ? "Frontier" : "Local";
+          const label = "W" + (r.wave || 1) + " · " + r.model + " (" + tierLabel + ")";
+          const b = Math.round(Number(r.baseline_score || 0) * 100);
+          const s = Math.round(Number(r.skill_score || 0) * 100);
+          ruleValues.push({ model: label, baseline_pct: b, skill_pct: s });
+          basePoints.push({
+            model: label,
+            arm: baseLabel,
+            recall_pct: b,
+            tokens: fmtNum(r.baseline_tokens),
+            cost: fmtCost(r.baseline_cost_usd),
+            time: fmtTime(r.baseline_duration_ms),
+          });
+          treatPoints.push({
+            model: label,
+            arm: treatLabel,
+            recall_pct: s,
+            tokens: fmtNum(r.skill_tokens),
+            cost: fmtCost(r.skill_cost_usd),
+            time: fmtTime(r.skill_duration_ms),
+          });
+        });
+
+        spec = {
+          $schema: "https://vega.github.io/schema/vega-lite/v5.json",
+          width: "container",
+          height: Math.max(150, rows.length * 42),
+          background: "transparent",
+          config: {
+            view: { stroke: null },
+            axis: { labelFontSize: 12, titleFontSize: 11, gridColor: "#e4e4e7", labelLimit: 260 },
+            legend: { orient: "top", title: null, labelFontSize: 12 },
+          },
+          layer: [
+            {
+              data: { values: ruleValues },
+              mark: { type: "rule", strokeWidth: 3, color: "#cbd5e1" },
+              encoding: {
+                y: { field: "model", type: "nominal", title: null, sort: null },
+                x: { field: "baseline_pct", type: "quantitative", scale: { domain: [0, 100] } },
+                x2: { field: "skill_pct" },
+              },
+            },
+            {
+              // Hollow outer ring for baseline so tied dots remain visible beneath treatment dot
+              data: { values: basePoints },
+              mark: { type: "point", filled: false, strokeWidth: 2.5, size: 190 },
+              encoding: {
+                y: { field: "model", type: "nominal", title: null, sort: null },
+                x: { field: "recall_pct", type: "quantitative", title: metricLabel, scale: { domain: [0, 100] } },
+                color: {
+                  field: "arm",
+                  type: "nominal",
+                  scale: { domain: [baseLabel, treatLabel], range: ["#64748b", "#16a34a"] },
                 },
+                tooltip: [
+                  { field: "model", title: "Model" },
+                  { field: "arm", title: "Arm" },
+                  { field: "recall_pct", title: metricLabel },
+                  { field: "tokens", title: "Tokens" },
+                  { field: "cost", title: "Cost" },
+                  { field: "time", title: "Latency" },
+                ],
               },
-              tooltip: [
-                { field: "model", title: "Model" },
-                { field: "arm", title: "Arm" },
-                { field: "recall_pct", title: "Recall (%)" },
-                { field: "tokens", title: "Tokens" },
-                { field: "cost", title: "Cost" },
-                { field: "time", title: "Latency" },
-              ],
             },
-          },
-        ],
-      };
+            {
+              data: { values: treatPoints },
+              mark: { type: "point", filled: true, size: 95 },
+              encoding: {
+                y: { field: "model", type: "nominal", title: null, sort: null },
+                x: { field: "recall_pct", type: "quantitative", scale: { domain: [0, 100] } },
+                color: {
+                  field: "arm",
+                  type: "nominal",
+                  scale: { domain: [baseLabel, treatLabel], range: ["#64748b", "#16a34a"] },
+                },
+                tooltip: [
+                  { field: "model", title: "Model" },
+                  { field: "arm", title: "Arm" },
+                  { field: "recall_pct", title: metricLabel },
+                  { field: "tokens", title: "Tokens" },
+                  { field: "cost", title: "Cost" },
+                  { field: "time", title: "Latency" },
+                ],
+              },
+            },
+          ],
+        };
+      }
 
       if (typeof window.vegaEmbed === "function") {
         window.vegaEmbed(chartEl, spec, { actions: false, renderer: "svg" }).catch(() => {
@@ -490,10 +560,11 @@
       .then(([rows, meta]) => {
         allRows = Array.isArray(rows) ? rows : [];
         const isLive = meta.mode === "live";
+        const isTrajectory = meta.view === "trajectory";
         const pill = document.getElementById("mode-pill");
         pill.textContent = isLive
           ? (meta.eval_id || "Eval") + " · Live gateway pilot"
-          : (meta.eval_id || "Sample") + " · Sample fixture";
+          : (meta.eval_id || "Sample") + " · Fixture / DuckDB trajectory";
         pill.classList.toggle("live", isLive);
 
         document.getElementById("report-title").textContent =
@@ -504,7 +575,18 @@
         document.getElementById("recall-question").textContent =
           meta.prompt ? "“" + meta.prompt + "”" : "";
 
-        renderVegaChart(allRows);
+        const baseLabel = meta.baseline_label || "Without Foundry Skill";
+        const treatLabel = meta.treatment_label || "With Foundry Skill";
+        document.getElementById("baseline-arm-label").textContent = baseLabel;
+        document.getElementById("treatment-arm-label").textContent = treatLabel;
+        document.getElementById("th-baseline").textContent = meta.baseline_short || (isTrajectory ? "Prior" : "Without");
+        document.getElementById("th-treatment").textContent = meta.treatment_short || (isTrajectory ? "Current" : "With Skill");
+        document.getElementById("chart-title").textContent =
+          meta.chart_title || (isTrajectory ? "Iteration Score Trajectory (%)" : "Baseline vs. With-Skill Recall Score (%)");
+        document.getElementById("chart-meta").textContent =
+          meta.chart_meta || (isTrajectory ? "Vega-Lite v5 · Multi-iteration RSI trajectory" : "Vega-Lite v5 · Dumbbell comparison · n=1 pilot per model");
+
+        renderVegaChart(allRows, meta);
 
         const tbody = document.getElementById("grain-body");
         tbody.textContent = "";
@@ -512,7 +594,7 @@
           const tr = document.createElement("tr");
           tr.addEventListener("click", () => selectRow(idx));
 
-          tr.appendChild(el("td", "W" + (g.wave || 1), "mono"));
+          tr.appendChild(el("td", (isTrajectory ? "Iter " : "W") + (g.wave || 1), "mono"));
 
           const tier = (g.tier || "local") === "frontier" ? "frontier" : "local";
           const tdTier = document.createElement("td");
@@ -540,31 +622,19 @@
             : "n/a";
           tr.appendChild(el("td", tokStr, "mono"));
 
-          const hasCost =
-            (g.baseline_cost_usd !== null && g.baseline_cost_usd !== undefined) ||
-            (g.skill_cost_usd !== null && g.skill_cost_usd !== undefined);
-          const totalCost = hasCost
-            ? Number(g.baseline_cost_usd || 0) + Number(g.skill_cost_usd || 0)
-            : null;
-          tr.appendChild(el("td", fmtCost(totalCost), "mono"));
-
+          tr.appendChild(el("td", fmtCost(g.skill_cost_usd), "mono"));
           tr.appendChild(el("td", fmtTime(g.skill_duration_ms), "mono"));
-
-          const tools = Array.from(
-            new Set([...parseTools(g.baseline_tools), ...parseTools(g.skill_tools)])
-          );
-          tr.appendChild(el("td", tools.length ? tools.join(", ") : "—", "mono"));
           tr.appendChild(el("td", String(g.trials || 1), "mono"));
 
           tbody.appendChild(tr);
         });
 
         document.getElementById("footer-source").textContent =
-          "Data: " + dataFile + " (DuckDB ablation_lift macro over RustFS ATIF-v1.8)";
+          meta.data_source || ("Data: " + dataFile + " (DuckDB over RustFS ATIF-v1.8)");
         document.getElementById("footer-meta").textContent =
           (meta.eval_id || "") + (meta.skill ? " · " + meta.skill : "");
 
-        if (allRows.length > 0) selectRow(0);
+        if (allRows.length > 0) selectRow(allRows.length - 1);
       })
       .catch((err) => {
         document.getElementById("mode-pill").textContent = "Load error";

@@ -41,6 +41,11 @@ on:
         type: string
         required: false
         default: ""
+      iteration:
+        description: "Optional iteration number (1..N) to isolate repeated calls inside a parent DAG"
+        type: string
+        required: false
+        default: "1"
   workflow_call:
     inputs:
       use_case:
@@ -56,6 +61,10 @@ on:
         type: string
         required: false
         default: ""
+      iteration:
+        type: string
+        required: false
+        default: "1"
     outputs:
       verdict:
         description: "Reduced verdict (APPROVE, REQUEST_CHANGES, or INCOMPLETE)"
@@ -81,6 +90,7 @@ jobs:
           RAW_TARGET: ${{ inputs.target }}
           RAW_ITEMS: ${{ inputs.items }}
           RAW_ISSUE: ${{ inputs.issue }}
+          RAW_ITERATION: ${{ inputs.iteration }}
           GH_RUN_ID: ${{ github.run_id }}
           GH_RUN_ATTEMPT: ${{ github.run_attempt }}
         run: |
@@ -173,7 +183,14 @@ jobs:
           IFS="$OLD_IFS"
           JSON_OUT="${JSON_OUT}]"
 
-          ATTEMPT_KEY="${GH_RUN_ID:-local}-${GH_RUN_ATTEMPT:-1}"
+          ITER="${RAW_ITERATION:-1}"
+          case "$ITER" in
+            *[!0-9]*|"")
+              echo "ERROR: iteration must be a positive integer (got: $ITER)" >&2
+              exit 1
+              ;;
+          esac
+          ATTEMPT_KEY="${GH_RUN_ID:-local}-${GH_RUN_ATTEMPT:-1}-iter${ITER}"
           if [ -n "${RAW_ISSUE:-}" ]; then
             EVAL_ID="EV-$(printf '%04d' "$RAW_ISSUE")"
           else

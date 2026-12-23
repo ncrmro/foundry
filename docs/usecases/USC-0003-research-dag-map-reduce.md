@@ -1,7 +1,7 @@
 # USC-0003: Research DAG Map-Reduce as a "Free Eval" (Anonymized DGX Spark Study)
 
 ### Why the Research DAG Doubles as an Eval Harness
-Because [research-dag.yaml](../../deploy/k8s/base/files/research-dag.yaml) already emits strict `eval-dag-v1` (`dag.json`) and `ATIF-v1.8` (`evidence/atif.json`) across a `strategy.matrix` fan-out and routes results through an independent verifier (`foundry-reviewer`), **any real research question can act as a zero-extra-harness model evaluation** when desirable:
+Because [research-dag.yaml](../../docs/runbooks/k8s/base/files/research-dag.yaml) already emits strict `eval-dag-v1` (`dag.json`) and `ATIF-v1.8` (`evidence/atif.json`) across a `strategy.matrix` fan-out and routes results through an independent verifier (`foundry-reviewer`), **any real research question can act as a zero-extra-harness model evaluation** when desirable:
 
 1. **Swap or expand the Stage 2 matrix:** Fan out over `subquestion × model` (with `max-parallel: 1` / `flock` serialization per local GPU lane so VRAM is not thrashed).
 2. **Deterministic + blinded Phase-2 grading:** `foundry-reviewer` validates schema compliance, URL liveness, unit normalization, and optional blinded cross-family judging without mutating Phase-1 `ATIF-v1.8` steps.

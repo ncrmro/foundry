@@ -6,7 +6,7 @@ Foundry converges all durable state, CI evidence, container images, build caches
 2. **Object Store Layer** (purpose-isolated RustFS buckets + hot/cold ILM lifecycle rules)
 3. **Edge / Transport Layer** (Envoy Gateway `zstd`/`br`/`gzip` negotiation vs. presigned `SERVE_DIRECT` streaming)
 
-> Upstream Foundry manifests (`deploy/k8s/base/`) remain strictly OS- and platform-agnostic (`storageClassName`, ingress hostnames, and OIDC issuers are left unset and patched only in downstream Kustomize overlays). All empirical measurements below are drawn from local Foundry benchmarks (`pnpm bench:cache`, `scripts/bench-s3-artifacts.mjs`) and anonymized production cluster observations.
+> Upstream Foundry manifests (`docs/runbooks/k8s/base/`) remain strictly OS- and platform-agnostic (`storageClassName`, ingress hostnames, and OIDC issuers are left unset and patched only in downstream Kustomize overlays). All empirical measurements below are drawn from local Foundry benchmarks (`pnpm bench:cache`, `scripts/bench-s3-artifacts.mjs`) and anonymized production cluster observations.
 
 ---
 
@@ -208,5 +208,5 @@ Pair the `pnpm bench:baseline` delta table with a 7-day before/after `repo_actio
 3. **ZFS reclamation:** `-nosnap` cache datasets release space immediately after ILM expiry instead of pinning deleted blocks in snapshots.
 4. **Disk writes / NVMe TBW:** Track `sum by (instance, device) (increase(node_disk_written_bytes_total{device=~"nvme.*"}[24h]))` and `container_fs_writes_bytes_total` before/after switching multi-stage DAGs to Foundry's single-asset `{ url, sha256 }` pointer chain (eliminating `k×` per-stage LFS/artifact re-writes), `recordHar: { content: "omit" }` (`78×` fewer HAR bytes), and `8K` `postgres-data` ZFS `recordsize`.
 5. **Porting legacy zipped/gzipped run assets:** Use `pnpm assets:port -- --owner <o> --repo <r> --run-id <id> --src <dir> --zfs-dataset <ds>` ([scripts/port-run-assets.mjs](../scripts/port-run-assets.mjs)) to uncompress legacy `.zip`/`.gz`/`.tar.gz` artifacts first, upload them raw to `foundry/pages/<o>/<r>/runs/<id>/`, and record before/after ZFS block `compressratio` & `used` bytes.
-6. **Standardized Grafana Dashboard:** Import [deploy/k8s/dashboards/foundry-observability-dashboard.json](../deploy/k8s/dashboards/foundry-observability-dashboard.json) (`foundry-observability-v1`) to track runner RAM/CPU right-sizing, NVMe TBW, Envoy compression filter bytes, Spegel hit rate, and AI Gateway economics in one view.
+6. **Standardized Grafana Dashboard:** Import [docs/runbooks/grafana/foundry-observability-dashboard.json](../docs/runbooks/grafana/foundry-observability-dashboard.json) (`foundry-observability-v1`) to track runner RAM/CPU right-sizing, NVMe TBW, Envoy compression filter bytes, Spegel hit rate, and AI Gateway economics in one view.
 

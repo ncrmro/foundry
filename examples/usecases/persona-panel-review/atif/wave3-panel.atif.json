@@ -1,0 +1,61 @@
+{
+  "schema_version": "ATIF-v1.8",
+  "session_id": "persona-panel-EV-0044-w3",
+  "agent": {
+    "name": "foundry-persona-panel",
+    "version": "0.1.0",
+    "model_name": "model-a"
+  },
+  "steps": [
+    {
+      "step_id": 1,
+      "timestamp": "2026-12-23T20:00:00Z",
+      "source": "user",
+      "message": "Review WSA-0043 wave 3 studio render with cited SPL acoustic bench measurement and CAD BOM link."
+    },
+    {
+      "step_id": 2,
+      "timestamp": "2026-12-23T20:00:02Z",
+      "source": "agent",
+      "model_name": "model-a",
+      "message": "Panel verdict APPROVE (score=0.96, +5 pp vs wave 2): acoustic claim now links directly to measured bench log (28.4 dBA at 1m) and STEP BOM digest; ready for MKT-0031 launch.",
+      "metrics": {
+        "prompt_tokens": 555,
+        "completion_tokens": 112,
+        "cost_usd": 0
+      }
+    },
+    {
+      "step_id": 3,
+      "timestamp": "2026-12-23T20:00:03Z",
+      "source": "system",
+      "message": "Reduced 3/3 personas for EV-0044 wave=3 verdict=APPROVE score=0.96"
+    }
+  ],
+  "final_metrics": {
+    "total_prompt_tokens": 555,
+    "total_completion_tokens": 112,
+    "total_cost_usd": 0,
+    "total_steps": 3
+  },
+  "extra": {
+    "eval_id": "EV-0044",
+    "benchmark": "workshop-to-marketing-panel",
+    "repo": "org/marketing",
+    "artifact_id": "WSA-0043",
+    "campaign_id": "MKT-0031",
+    "model_wave": 3,
+    "model_tier": "local",
+    "verdict": "APPROVE",
+    "score": 0.96,
+    "oracle_passed": true,
+    "duration_ms": 1950,
+    "tools_called": ["persona_panel_review", "citation_check", "human_label_calibration"],
+    "canonical_assets": [
+      {
+        "path": "examples/usecases/persona-panel-review/staged-render-v2.svg",
+        "sha256": "3751194daae4eb7d7f136d098a5aeb2ffb1887f71b44b83b7c552d09a9c52cc3"
+      }
+    ]
+  }
+}

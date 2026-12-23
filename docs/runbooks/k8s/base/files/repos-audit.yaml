@@ -13,7 +13,7 @@ on:
       spec_path:
         description: Path to declarative repos.json spec
         type: string
-        default: "deploy/k8s/base/files/repos.json"
+        default: "docs/runbooks/k8s/base/files/repos.json"
 
 jobs:
   audit:
@@ -22,7 +22,7 @@ jobs:
     steps:
       - id: audit
         env:
-          SPEC_PATH: ${{ inputs.spec_path || 'deploy/k8s/base/files/repos.json' }}
+          SPEC_PATH: ${{ inputs.spec_path || 'docs/runbooks/k8s/base/files/repos.json' }}
           FORGEJO_URL: ${{ vars.FORGEJO_URL || 'http://forgejo:3000' }}
           FORGEJO_TOKEN: ${{ secrets.FOUNDRY_AUDIT_TOKEN }}
         run: |

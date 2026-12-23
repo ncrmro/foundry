@@ -1,6 +1,6 @@
 # USC-0007: Downstream OS & Services Integration Contract
 
-Foundry's upstream repository stays strictly OS- and platform-agnostic (`deploy/k8s/base/` omits `storageClassName`, ingress hostnames, and cluster-specific OIDC issuers). Downstream OS and Kubernetes service overlays implement the following three-layer contract.
+Foundry's upstream repository stays strictly OS- and platform-agnostic (`docs/runbooks/k8s/base/` omits `storageClassName`, ingress hostnames, and cluster-specific OIDC issuers). Downstream OS and Kubernetes service overlays implement the following three-layer contract.
 
 ### A. OS / Storage Layer Contract (ZFS & PVC Separation)
 
@@ -13,7 +13,7 @@ Separate persistent volumes by workload I/O profile so each dataset matches its 
 | `rustfs-data` | `1M` | NVMe | `zstd` | S3 objects (`foundry`, `foundry-pages`, `foundry-lake`): Parquet, HAR, ATIF JSON, HTML, and media |
 | `rustfs-cold` *(optional)* | `1M` | HDD | `zstd` | Cold archival tier fed via S3 ILM lifecycle policies for older Parquet snapshots and evidence bundles |
 
-- **Kustomize boundary:** `deploy/k8s/base/` **MUST** leave `storageClassName` unset. Downstream Kustomize overlays patch each PVC's `storageClassName` (mapping to the host OS's ZFS StorageClasses) without modifying base manifests.
+- **Kustomize boundary:** `docs/runbooks/k8s/base/` **MUST** leave `storageClassName` unset. Downstream Kustomize overlays patch each PVC's `storageClassName` (mapping to the host OS's ZFS StorageClasses) without modifying base manifests.
 - **No double-compression:** Because `rustfs-data` runs on ZFS `zstd`, Foundry defaults to `ASSET_COMPRESS_TEXT=none` (`raw_for_zfs`) so JSON/HAR/HTML objects remain directly queryable by DuckDB `httpfs` (`read_json_auto(...)`) while still achieving transparent at-rest compression on disk.
 
 ### B. Service / Ingress Layer Contract (Envoy Gateway + OIDC + Iframe Embedding)
