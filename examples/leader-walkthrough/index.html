@@ -4,637 +4,536 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <link rel="icon" href="data:," />
-  <title>Foundry Lineage Console — Leader Agent → 3-Step Map-Reduce Analysis</title>
+  <title>Foundry Lineage — Flat Dual-Layout Viewer</title>
   <style>
     :root {
-      --bg: #0d1016;
-      --fg: #e8ecf2;
-      --mut: #8b95a5;
-      --crd: #141922;
-      --sec: #1c222e;
-      --brd: #283140;
-      --pri: #5b8def;
+      color-scheme: dark light;
+      --bg: #0d1117;
+      --fg: #e6edf3;
+      --mut: #8b949e;
+      --brd: #262c36;
+      --pri: #58a6ff;
       --ok: #3fb950;
-      --wrn: #d29922;
       --err: #f85149;
-      --inf: #58a6ff;
+      --code-bg: rgba(140, 152, 168, 0.08);
+      --hover-bg: rgba(140, 152, 168, 0.06);
       --trk-leader: #a371f7;
       --trk-child: #39c5cf;
       --trk-map: #f0883e;
       --sans: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
       --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
     }
+    @media (prefers-color-scheme: light) {
+      :root {
+        --bg: #ffffff;
+        --fg: #1f2328;
+        --mut: #59636e;
+        --brd: #d8dee4;
+        --pri: #0969da;
+        --ok: #1a7f37;
+        --err: #cf222e;
+        --code-bg: rgba(175, 184, 193, 0.16);
+        --hover-bg: rgba(175, 184, 193, 0.12);
+        --trk-leader: #8250df;
+        --trk-child: #0e7490;
+        --trk-map: #bc4c00;
+      }
+    }
     * { box-sizing: border-box; }
     html, body {
       margin: 0;
       padding: 0;
-      height: 100%;
-      font-family: var(--sans);
+      background: var(--bg);
       color: var(--fg);
-      background: var(--bg);
+      font-family: var(--sans);
       font-size: 13px;
-      line-height: 1.45;
-      overflow: hidden;
+      line-height: 1.5;
     }
 
-    .shell {
-      container-type: inline-size;
-      display: grid;
-      width: 100%;
-      height: 100dvh;
-      grid-template:
-        "header" auto
-        "workspace" minmax(0, 1fr)
-        / minmax(0, 1fr);
-      background: var(--bg);
+    .page {
+      min-height: 100dvh;
+      display: flex;
+      flex-direction: column;
     }
-    .shell > * { min-width: 0; min-height: 0; }
 
+    /* Flat topbar — single bottom hairline */
     .topbar {
-      grid-area: header;
       display: flex;
       flex-wrap: wrap;
       align-items: center;
       justify-content: space-between;
-      gap: 6px 10px;
-      padding: 6px 12px;
-      min-height: 44px;
-      background: var(--crd);
+      gap: 8px 14px;
+      padding: 10px 18px;
       border-bottom: 1px solid var(--brd);
     }
-    .group { display: flex; align-items: center; gap: 8px; min-width: 0; }
-    .brand { font-weight: 600; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-    .brand code { color: var(--mut); font-family: var(--mono); font-size: 11px; margin-left: 6px; }
-
-    @container (max-width: 860px) {
-      .topbar { padding: 8px 10px; }
-      .topbar .group { width: 100%; justify-content: space-between; }
-      .topbar .seg { width: 100%; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); }
-      .topbar .seg button { padding: 5px 4px; text-align: center; font-size: 11px; }
+    .brand-group {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 0;
     }
-
-    button {
-      font-family: var(--sans);
-      font-size: 11.5px;
-      color: var(--fg);
-      background: var(--sec);
-      border: 1px solid var(--brd);
-      border-radius: 5px;
-      padding: 4px 9px;
-      cursor: pointer;
+    .brand {
+      font-weight: 600;
+      font-size: 13.5px;
       white-space: nowrap;
     }
-    button:hover { border-color: var(--pri); }
+    .run-meta {
+      font-family: var(--mono);
+      font-size: 11px;
+      color: var(--mut);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .controls {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
     .seg {
       display: inline-flex;
-      background: var(--bg);
       border: 1px solid var(--brd);
-      border-radius: 6px;
-      padding: 2px;
-      gap: 2px;
-    }
-    .seg button { border: none; background: transparent; padding: 3px 9px; border-radius: 4px; color: var(--mut); }
-    .seg button.active { background: var(--pri); color: #fff; font-weight: 600; }
-
-    .tag {
-      font-family: var(--mono);
-      font-size: 10px;
-      padding: 2px 6px;
-      border-radius: 4px;
-      border: 1px solid var(--brd);
-      color: var(--mut);
-      text-transform: uppercase;
-    }
-    .tag.ok { border-color: rgba(63, 185, 80, 0.5); color: var(--ok); }
-    .tag.leader { border-color: rgba(163, 113, 247, 0.55); color: var(--trk-leader); }
-    .tag.child { border-color: rgba(57, 197, 207, 0.55); color: var(--trk-child); }
-    .tag.map { border-color: rgba(240, 136, 62, 0.55); color: var(--trk-map); }
-    .tag.inf { border-color: rgba(88, 166, 255, 0.55); color: var(--inf); }
-
-    .workspace {
-      position: relative;
-      grid-area: workspace;
-      display: grid;
-      grid-template: minmax(0, 1fr) / 310px minmax(0, 1fr);
-      min-height: 0;
+      border-radius: 5px;
       overflow: hidden;
     }
-    svg.workspace-bridge {
-      position: absolute;
-      inset: 0;
-      width: 100%;
-      height: 100%;
-      pointer-events: none;
-      z-index: 5;
-      overflow: visible;
-    }
-    .mobile-back { display: none; }
-    @container (max-width: 860px) {
-      .workspace { grid-template-columns: minmax(0, 1fr); }
-      .workspace[data-pane="nav"] .canvas { display: none; }
-      .workspace[data-pane="canvas"] .sidebar { display: none; }
-      .mobile-back { display: inline-flex; }
-      svg.workspace-bridge { display: none; }
-    }
-
-    .sidebar {
-      display: flex;
-      flex-direction: column;
+    .seg button {
+      border: 0;
       border-right: 1px solid var(--brd);
-      background: var(--crd);
-      min-height: 0;
-      overflow: hidden;
-    }
-    .side-head {
-      padding: 8px 10px;
-      border-bottom: 1px solid var(--brd);
-      display: flex;
-      flex-direction: column;
-      gap: 6px;
-      flex-shrink: 0;
-    }
-    .track-legend {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 10px;
-      font-family: var(--mono);
-      font-size: 10px;
+      background: transparent;
       color: var(--mut);
+      font-family: var(--sans);
+      font-size: 11.5px;
+      padding: 4px 11px;
+      cursor: pointer;
     }
-    .track-legend span { display: inline-flex; align-items: center; gap: 5px; }
-    .swatch { width: 9px; height: 3px; border-radius: 2px; display: inline-block; }
+    .seg button:last-child { border-right: 0; }
+    .seg button:hover { color: var(--fg); }
+    .seg button.active {
+      background: var(--code-bg);
+      color: var(--fg);
+      font-weight: 600;
+    }
 
-    .metro-scroll {
-      flex: 1;
-      overflow-y: auto;
-      position: relative;
-      padding: 8px 8px 16px 0;
-    }
-    .metro-stage { position: relative; min-height: 100%; }
-    svg.metro-svg {
-      position: absolute;
-      top: 0;
-      left: 0;
-      width: 100%;
-      pointer-events: none;
-      overflow: visible;
-    }
-    .metro-rows {
-      position: relative;
-      display: flex;
-      flex-direction: column;
-      gap: 6px;
-    }
-    .metro-node-btn {
-      width: 100%;
-      text-align: left;
-      display: grid;
-      grid-template-columns: 54px minmax(0, 1fr);
-      align-items: center;
-      gap: 8px;
-      padding: 8px 10px 8px 0;
-      border: 1px solid transparent;
-      border-radius: 6px;
+    .mobile-toggle {
+      display: none;
+      border: 1px solid var(--brd);
+      border-radius: 5px;
       background: transparent;
       color: var(--fg);
-      min-height: 52px;
-    }
-    .metro-node-btn:hover { background: rgba(28, 34, 46, 0.8); border-color: var(--brd); }
-    .metro-node-btn.selected {
-      background: rgba(91, 141, 239, 0.14);
-      border-color: var(--pri);
-    }
-    .node-main { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
-    .node-title { font-size: 12px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-    .node-meta { font-family: var(--mono); font-size: 10px; color: var(--mut); }
-
-    .canvas {
-      display: flex;
-      flex-direction: column;
-      min-width: 0;
-      min-height: 0;
-      overflow-y: auto;
-      padding: 16px 24px 36px 40px;
-    }
-    .canvas-inner {
-      width: 100%;
-      max-width: 1200px;
-      margin: 0;
-      display: flex;
-      flex-direction: column;
-      gap: 14px;
-    }
-
-    .shared-header {
-      background: var(--crd);
-      border: 1px solid var(--brd);
-      border-radius: 8px;
-      padding: 12px 14px;
-      display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      justify-content: space-between;
-      gap: 10px;
-    }
-    .shared-header h1 { margin: 0 0 3px; font-size: 16px; }
-    .shared-header p { margin: 0; color: var(--mut); font-size: 12px; max-width: 72ch; }
-    .pills { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
-
-    .section-card {
-      background: var(--crd);
-      border: 1px solid var(--brd);
-      border-radius: 8px;
-      overflow: hidden;
-    }
-    .section-head {
-      padding: 9px 14px;
-      border-bottom: 1px solid var(--brd);
-      background: var(--sec);
-      display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      justify-content: space-between;
-      gap: 8px;
-    }
-    .section-head h2 {
-      margin: 0;
+      font-family: var(--sans);
       font-size: 11.5px;
-      text-transform: uppercase;
-      letter-spacing: 0.04em;
-      color: var(--fg);
+      padding: 4px 9px;
+      cursor: pointer;
     }
-    .section-body { padding: 14px; }
 
-    .consensus-grid {
-      display: grid;
-      grid-template-columns: repeat(3, minmax(0, 1fr));
-      gap: 12px;
-    }
-    @container (max-width: 860px) {
-      .consensus-grid { grid-template-columns: minmax(0, 1fr); }
-    }
-    .agent-col {
-      background: var(--bg);
-      border: 1px solid var(--brd);
-      border-top: 3px solid var(--trk-map);
-      border-radius: 7px;
-      padding: 11px;
-      display: flex;
-      flex-direction: column;
-      gap: 8px;
-      min-width: 0;
-    }
-    .agent-col-head { display: flex; justify-content: space-between; align-items: center; gap: 6px; }
-    .agent-col-title { font-weight: 600; font-size: 12.5px; }
-    .agent-col-body {
-      font-size: 12px;
-      color: var(--fg);
-      background: var(--crd);
-      border: 1px solid var(--brd);
-      border-radius: 6px;
-      padding: 8px 10px;
+    /* Console Layout: flat sidebar + 1px hairline + flat main */
+    .console-grid {
       flex: 1;
+      display: grid;
+      grid-template-columns: 248px minmax(0, 1fr);
+      min-height: 0;
     }
-    .agent-col-foot {
+    .sidebar {
+      border-right: 1px solid var(--brd);
+      padding: 12px 10px 24px 12px;
+    }
+    .side-head {
       display: flex;
       justify-content: space-between;
       align-items: center;
-      gap: 6px;
+      padding: 0 8px 10px;
       font-family: var(--mono);
-      font-size: 10px;
+      font-size: 10.5px;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
       color: var(--mut);
     }
+    .node-list {
+      display: flex;
+      flex-direction: column;
+      gap: 1px;
+    }
+    .node-btn {
+      width: 100%;
+      text-align: left;
+      border: 0;
+      border-left: 2px solid transparent;
+      background: transparent;
+      color: var(--fg);
+      padding: 7px 8px;
+      cursor: pointer;
+      display: flex;
+      align-items: flex-start;
+      gap: 9px;
+      font-family: var(--sans);
+    }
+    .node-btn:hover { background: var(--hover-bg); }
+    .node-btn.selected {
+      background: var(--code-bg);
+      border-left-color: var(--pri);
+    }
+    .node-btn.indent { padding-left: 22px; }
+    .dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      margin-top: 6px;
+      flex-shrink: 0;
+    }
+    .node-text { min-width: 0; display: flex; flex-direction: column; }
+    .node-title { font-size: 12.5px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .node-btn.selected .node-title { font-weight: 600; }
+    .node-sub { font-family: var(--mono); font-size: 10.5px; color: var(--mut); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
-    .reduce-grid {
+    .main-pane {
+      padding: 18px 28px 40px;
+      min-width: 0;
+      max-width: 1240px;
+      width: 100%;
+    }
+
+    /* Flat stage header + underline tabs */
+    .stage-head {
+      padding-bottom: 12px;
+      border-bottom: 1px solid var(--brd);
+    }
+    .stage-head-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 6px 16px;
+    }
+    .stage-head h1 { margin: 0; font-size: 17px; font-weight: 600; }
+    .stage-head p { margin: 5px 0 8px; color: var(--mut); font-size: 12.5px; max-width: 78ch; }
+    .meta-line {
+      font-family: var(--mono);
+      font-size: 11px;
+      color: var(--mut);
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 7px;
+    }
+    .ok-text { color: var(--ok); }
+    .err-text { color: var(--err); }
+    .sep { opacity: 0.45; }
+
+    .tabs {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 18px;
+      border-bottom: 1px solid var(--brd);
+      margin-top: 6px;
+    }
+    .tabs button {
+      border: 0;
+      border-bottom: 2px solid transparent;
+      background: transparent;
+      color: var(--mut);
+      font-family: var(--sans);
+      font-size: 12.5px;
+      padding: 9px 0;
+      cursor: pointer;
+    }
+    .tabs button:hover { color: var(--fg); }
+    .tabs button.active {
+      color: var(--fg);
+      font-weight: 600;
+      border-bottom-color: var(--pri);
+    }
+
+    /* Flat hairline bands — NO cards, NO nested boxes */
+    .band {
+      padding: 16px 0;
+      border-bottom: 1px solid var(--brd);
+    }
+    .band:last-child { border-bottom: 0; }
+    .band-k {
+      font-family: var(--mono);
+      font-size: 10.5px;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--mut);
+      margin-bottom: 10px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .prompt-quote {
+      border-left: 2px solid var(--pri);
+      padding: 2px 0 2px 12px;
+      margin: 0 0 16px;
+      color: var(--fg);
+      font-size: 13px;
+      max-width: 82ch;
+    }
+
+    /* 3-column left-to-right hairline-divided strip */
+    .cols-3 {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+    .cols-3 > .col {
+      padding: 0 16px;
+      border-left: 1px solid var(--brd);
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .cols-3 > .col:first-child { padding-left: 0; border-left: 0; }
+    .cols-3 > .col:last-child { padding-right: 0; }
+
+    /* 2-column hairline-divided strip */
+    .cols-2 {
       display: grid;
       grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+    .cols-2 > .col {
+      padding: 0 18px;
+      border-left: 1px solid var(--brd);
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+    .cols-2 > .col:first-child { padding-left: 0; border-left: 0; }
+    .cols-2 > .col:last-child { padding-right: 0; }
+
+    .col-title {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 13px;
+      font-weight: 600;
+    }
+    .col-meta {
+      font-family: var(--mono);
+      font-size: 10.5px;
+      color: var(--mut);
+    }
+    .col-body {
+      font-size: 12.5px;
+      color: var(--fg);
+      flex: 1;
+    }
+    .link-row {
+      display: flex;
       gap: 12px;
+      padding-top: 4px;
     }
-    @container (max-width: 720px) {
-      .reduce-grid { grid-template-columns: minmax(0, 1fr); }
+    .link-btn {
+      border: 0;
+      background: transparent;
+      color: var(--pri);
+      padding: 0;
+      cursor: pointer;
+      font-family: var(--mono);
+      font-size: 11px;
     }
-    .verdict-box {
-      background: var(--bg);
-      border: 1px solid var(--brd);
-      border-left: 3px solid var(--trk-child);
-      border-radius: 7px;
-      padding: 10px 12px;
+    .link-btn:hover { text-decoration: underline; }
+
+    /* Flat transcript / tool / table / artifact */
+    .msg-row {
+      padding: 8px 0 8px 12px;
+      border-left: 2px solid var(--brd);
+      margin-bottom: 10px;
     }
-    .verdict-box.leader { border-left-color: var(--trk-leader); }
-    .verdict-k { font-family: var(--mono); font-size: 10.5px; color: var(--mut); margin-bottom: 4px; text-transform: uppercase; }
-    .verdict-v { font-size: 12.5px; color: var(--fg); }
+    .msg-row:last-child { margin-bottom: 0; }
+    .msg-head {
+      font-family: var(--mono);
+      font-size: 10.5px;
+      color: var(--mut);
+      margin-bottom: 4px;
+    }
+    pre.flat-code {
+      margin: 6px 0 0;
+      padding: 9px 11px;
+      background: var(--code-bg);
+      border-radius: 4px;
+      font-family: var(--mono);
+      font-size: 11px;
+      overflow-x: auto;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+
+    table.flat-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-family: var(--mono);
+      font-size: 11.5px;
+    }
+    table.flat-table th, table.flat-table td {
+      text-align: left;
+      padding: 7px 10px;
+      border-bottom: 1px solid var(--brd);
+      vertical-align: top;
+    }
+    table.flat-table th:first-child, table.flat-table td:first-child { padding-left: 0; }
+    table.flat-table th:last-child, table.flat-table td:last-child { padding-right: 0; }
+    table.flat-table th {
+      color: var(--mut);
+      font-weight: 500;
+      font-size: 10.5px;
+      text-transform: uppercase;
+    }
+    table.flat-table tr.clickable { cursor: pointer; }
+    table.flat-table tr.clickable:hover { background: var(--hover-bg); }
+    table.flat-table tr.selected-row { background: var(--code-bg); }
+    .url-cell { word-break: break-all; }
 
     .preview-frame {
       width: 100%;
-      height: 440px;
-      border: 0;
+      height: 400px;
+      border: 1px solid var(--brd);
       display: block;
       background: #ffffff;
     }
     .hero-img {
       width: 100%;
       height: auto;
-      display: block;
-      max-height: 540px;
+      max-height: 520px;
       object-fit: contain;
+      display: block;
+      border: 1px solid var(--brd);
       background: #ffffff;
     }
 
-    .chat-list { display: flex; flex-direction: column; gap: 10px; }
-    .chat-msg {
-      background: var(--bg);
-      border: 1px solid var(--brd);
-      border-left: 3px solid var(--pri);
-      border-radius: 7px;
-      padding: 10px 12px;
+    /* Report Layout: flat single-scroll executive view */
+    .report-wrap {
+      max-width: 1040px;
+      width: 100%;
+      margin: 0 auto;
+      padding: 18px 24px 48px;
     }
-    .chat-msg.user { border-left-color: var(--mut); }
-    .chat-msg.leader { border-left-color: var(--trk-leader); }
-    .chat-msg.map-worker { border-left-color: var(--trk-map); }
-    .chat-msg.reduce-analyst { border-left-color: var(--trk-child); }
-    .chat-head { font-family: var(--mono); font-size: 10.5px; color: var(--mut); margin-bottom: 5px; }
-    .tool-box {
-      margin-top: 8px;
-      background: #0a0d12;
-      border: 1px solid var(--brd);
-      border-radius: 6px;
-      padding: 8px 10px;
-    }
-    .tool-title { font-family: var(--mono); font-size: 11px; color: var(--inf); margin-bottom: 5px; }
-    pre {
-      margin: 0;
-      font-family: var(--mono);
-      font-size: 11px;
-      color: #d6deeb;
-      overflow-x: auto;
-      white-space: pre-wrap;
-      word-break: break-word;
+    .report-title {
+      margin: 0 0 6px;
+      font-size: 18px;
+      font-weight: 600;
     }
 
-    .har-table { width: 100%; border-collapse: collapse; font-family: var(--mono); font-size: 11px; }
-    .har-table th, .har-table td { text-align: left; padding: 7px 8px; border-bottom: 1px solid var(--brd); vertical-align: top; }
-    .har-table th { color: var(--mut); font-weight: 600; }
-    .har-url { word-break: break-all; color: var(--fg); }
-    .status-ok { color: var(--ok); font-weight: 600; }
-    .status-err { color: var(--err); font-weight: 600; }
-
-    @media (max-width: 480px) {
-      .canvas { padding: 12px 12px 28px; }
-      .preview-frame { height: 320px; }
+    @media (max-width: 780px) {
+      .topbar { padding: 8px 12px; }
+      .mobile-toggle { display: inline-flex; }
+      .console-grid { grid-template-columns: minmax(0, 1fr); }
+      .console-grid[data-pane="canvas"] .sidebar { display: none; }
+      .console-grid[data-pane="nav"] .main-pane { display: none; }
+      .sidebar { border-right: 0; padding: 10px 12px; }
+      .main-pane { padding: 14px 14px 32px; }
+      .report-wrap { padding: 14px 14px 32px; }
+      .cols-3, .cols-2 { grid-template-columns: minmax(0, 1fr); }
+      .cols-3 > .col, .cols-2 > .col {
+        border-left: 0;
+        border-top: 1px solid var(--brd);
+        padding: 12px 0;
+      }
+      .cols-3 > .col:first-child, .cols-2 > .col:first-child {
+        border-top: 0;
+        padding-top: 0;
+      }
+      .preview-frame { height: 300px; }
     }
   </style>
 </head>
 <body>
-  <div class="shell">
+  <div class="page">
     <header class="topbar">
-      <div class="group">
-        <button class="mobile-back" id="btn-back" type="button">← DAG</button>
-        <div class="brand">Foundry Lineage Console <code id="run-tag">loading…</code></div>
+      <div class="brand-group">
+        <button class="mobile-toggle" id="btn-mobile-nav" type="button">← Lineage</button>
+        <span class="brand">Foundry Lineage</span>
+        <span class="run-meta" id="run-meta">loading…</span>
       </div>
-      <div class="group">
-        <div class="seg" id="tab-seg" role="tablist" aria-label="Inspector view">
-          <button class="active" data-tab="overview" role="tab" aria-selected="true">Overview</button>
-          <button data-tab="chat" role="tab" aria-selected="false">Chat &amp; Tools</button>
-          <button data-tab="har" role="tab" aria-selected="false">HAR</button>
-          <button data-tab="atif" role="tab" aria-selected="false">ATIF</button>
+      <div class="controls">
+        <div class="seg" id="layout-seg" role="tablist" aria-label="Layout mode">
+          <button type="button" data-layout="console" class="active" role="tab" aria-selected="true">Console</button>
+          <button type="button" data-layout="report" role="tab" aria-selected="false">Report</button>
         </div>
       </div>
     </header>
-
-    <div class="workspace" id="workspace" data-pane="canvas">
-      <svg class="workspace-bridge" id="workspace-bridge" aria-hidden="true"></svg>
-      <aside class="sidebar" aria-label="Metro DAG timeline">
-        <div class="side-head">
-          <div style="display:flex;justify-content:space-between;align-items:center;">
-            <strong style="font-size:12px;">Execution Metro DAG</strong>
-            <span class="tag ok" id="overall-badge">all success</span>
-          </div>
-          <div class="track-legend">
-            <span><i class="swatch" style="background:var(--trk-leader)"></i>Leader</span>
-            <span><i class="swatch" style="background:var(--trk-child)"></i>Plan/Reduce</span>
-            <span><i class="swatch" style="background:var(--trk-map)"></i>Parallel Map (3×)</span>
-          </div>
-        </div>
-        <div class="metro-scroll">
-          <div class="metro-stage" id="metro-stage">
-            <svg class="metro-svg" id="metro-svg"></svg>
-            <div class="metro-rows" id="metro-rows"></div>
-          </div>
-        </div>
-      </aside>
-
-      <main class="canvas" id="canvas">
-        <div class="canvas-inner" id="canvas-inner"></div>
-      </main>
-    </div>
+    <div id="app"></div>
   </div>
 
   <script>
     (async () => {
-      const esc = (v) =>
-        String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-
+      const qs = new URLSearchParams(window.location.search);
+      const bundleFile = qs.get("bundle") || "./walkthrough.json";
       const [meta, atif, har] = await Promise.all([
-        fetch("./walkthrough.json", { cache: "no-store" }).then((r) => r.json()),
+        fetch(bundleFile, { cache: "no-store" }).then((r) => r.json()),
         fetch("./atif.json", { cache: "no-store" }).then((r) => r.json()),
         fetch("./network.har", { cache: "no-store" }).then((r) => r.json()).catch(() => ({ log: { entries: [] } })),
       ]);
 
-      document.getElementById("run-tag").textContent = `${meta.run_tag} · ${meta.commit_sha || "local"}`;
-      const harEntries = har?.log?.entries || [];
-      const TRACK_COLOR = { leader: "#a371f7", child: "#39c5cf", map: "#f0883e" };
-      const TRACK_X = { leader: 16, child: 38 };
-
-      // Data-driven nodes & edges loaded from walkthrough.json (no hardcoded topology)
       const nodes = meta.nodes || [];
-      const edges = meta.edges || [];
-      const spineNodes = nodes.filter((n) => n.sidebar !== false);
+      const harEntries = har?.log?.entries || [];
+      const stepsAll = atif?.steps || [];
       const mapNodes = nodes.filter((n) => n.track === "map");
-
+      const TRACK_COLOR = { leader: "var(--trk-leader)", child: "var(--trk-child)", map: "var(--trk-map)" };
+      const VALID_LAYOUTS = new Set(["console", "report"]);
       const VALID_TABS = new Set(["overview", "chat", "har", "atif"]);
-      let selectedId = spineNodes[0]?.id || nodes[0]?.id || "";
+
+      document.getElementById("run-meta").textContent =
+        `${meta.schema || "foundry-bundle-v1"} · ${meta.run_tag || "local"}${meta.commit_sha ? " · " + meta.commit_sha : ""}`;
+
+      // Default to 2. Child Plan when present so the shared plan + 3 left-to-right columns are immediately visible
+      let layout = "console";
+      let selectedId = nodes.find((n) => n.id === "child-plan")?.id || nodes[0]?.id || "";
       let activeTab = "overview";
       let mediaMode = "iframe";
+      let mobilePane = "canvas";
+
+      function el(tag, attrs = {}, children = []) {
+        const node = document.createElement(tag);
+        for (const [k, v] of Object.entries(attrs)) {
+          if (v === undefined || v === null || v === false) continue;
+          if (k === "class") node.className = v;
+          else if (k === "style") node.style.cssText = v;
+          else if (k === "text") node.textContent = String(v);
+          else if (k.startsWith("on") && typeof v === "function") node.addEventListener(k.slice(2), v);
+          else node.setAttribute(k, String(v));
+        }
+        for (const c of children) {
+          if (c === undefined || c === null || c === false) continue;
+          if (typeof c === "string") node.appendChild(document.createTextNode(c));
+          else node.appendChild(c);
+        }
+        return node;
+      }
 
       function parseHash() {
         const raw = window.location.hash.replace(/^#\/?/, "");
         if (!raw) return;
-        const [nid, tab] = raw.split("/");
-        if (nid && nodes.some((n) => n.id === nid)) selectedId = nid;
-        if (tab && VALID_TABS.has(tab)) activeTab = tab;
+        const parts = raw.split("/").map((p) => decodeURIComponent(p));
+        if (VALID_LAYOUTS.has(parts[0])) {
+          layout = parts[0];
+          if (parts[1] && nodes.some((n) => n.id === parts[1])) selectedId = parts[1];
+          if (parts[2] && VALID_TABS.has(parts[2])) activeTab = parts[2];
+        } else {
+          // Legacy #/<nodeId>/<tab> compatibility
+          if (parts[0] && nodes.some((n) => n.id === parts[0])) selectedId = parts[0];
+          if (parts[1] && VALID_TABS.has(parts[1])) activeTab = parts[1];
+        }
       }
 
       function syncHash() {
-        const target = `#/${encodeURIComponent(selectedId)}/${encodeURIComponent(activeTab)}`;
+        const target = `#/${encodeURIComponent(layout)}/${encodeURIComponent(selectedId)}/${encodeURIComponent(activeTab)}`;
         if (window.location.hash !== target) {
           window.history.replaceState(null, "", target);
         }
       }
 
-      const workspace = document.getElementById("workspace");
-      const bridgeSvg = document.getElementById("workspace-bridge");
-      const canvasEl = document.getElementById("canvas");
-      const metroScrollEl = document.querySelector(".metro-scroll");
-      const rowsEl = document.getElementById("metro-rows");
-      const svgEl = document.getElementById("metro-svg");
-      const canvasInner = document.getElementById("canvas-inner");
-
-      function updateTabButtons() {
-        for (const b of document.querySelectorAll("#tab-seg button")) {
-          const on = b.dataset.tab === activeTab;
-          b.classList.toggle("active", on);
-          b.setAttribute("aria-selected", String(on));
-        }
+      function stepsFor(node) {
+        const ids = node?.step_ids || [];
+        return stepsAll.filter((s) => ids.includes(s.step_id));
       }
 
-      function drawMetroRail() {
-        const btns = [...rowsEl.querySelectorAll(".metro-node-btn")];
-        if (!btns.length) return;
-        const posById = new Map();
-        btns.forEach((btn) => {
-          const id = btn.dataset.nodeId;
-          const n = nodes.find((x) => x.id === id);
-          if (!n) return;
-          posById.set(id, {
-            x: TRACK_X[n.track] ?? 38,
-            y: btn.offsetTop + btn.offsetHeight / 2,
-            track: n.track,
-            selected: id === selectedId,
-          });
-        });
-        const totalW = rowsEl.offsetWidth || 340;
-        const totalH = rowsEl.offsetHeight + 14;
-        svgEl.setAttribute("width", String(totalW));
-        svgEl.setAttribute("height", String(totalH));
-        svgEl.setAttribute("viewBox", `0 0 ${totalW} ${totalH}`);
-
-        let paths = "";
-        for (const e of edges) {
-          const a = posById.get(e.from);
-          const b = posById.get(e.to);
-          if (!a || !b) continue;
-          const color = TRACK_COLOR[e.color_track] || TRACK_COLOR.child;
-          const dash = e.dashed ? ' stroke-dasharray="3 3" stroke-opacity="0.45"' : ' stroke-opacity="0.88"';
-          if (a.x === b.x) {
-            paths += `<line x1="${a.x}" y1="${a.y}" x2="${b.x}" y2="${b.y}" stroke="${color}" stroke-width="2"${dash} />`;
-          } else if (b.x > a.x) {
-            paths += `<path data-edge="${esc(e.from)}->${esc(e.to)}" d="M ${a.x} ${a.y} C ${b.x} ${a.y}, ${b.x} ${a.y}, ${b.x} ${b.y}" fill="none" stroke="${color}" stroke-width="2"${dash} />`;
-          } else {
-            paths += `<path data-edge="${esc(e.from)}->${esc(e.to)}" d="M ${a.x} ${a.y} C ${a.x} ${b.y}, ${a.x} ${b.y}, ${b.x} ${b.y}" fill="none" stroke="${color}" stroke-width="2"${dash} />`;
-          }
-        }
-
-        for (const n of spineNodes) {
-          const p = posById.get(n.id);
-          if (!p) continue;
-          const color = TRACK_COLOR[p.track] || TRACK_COLOR.child;
-          const r = p.selected ? 6 : 4.5;
-          paths += `<circle cx="${p.x}" cy="${p.y}" r="${r}" fill="${p.selected ? color : "#141922"}" stroke="${color}" stroke-width="2" />`;
-        }
-        svgEl.innerHTML = paths;
-        drawWorkspaceBridge();
-      }
-
-      function drawWorkspaceBridge() {
-        bridgeSvg.innerHTML = "";
-        if (workspace.clientWidth <= 860 || mapNodes.length === 0) return;
-        const planBtn = rowsEl.querySelector('[data-node-id="child-plan"]');
-        const reduceBtn = rowsEl.querySelector('[data-node-id="child-analyze"]');
-        const gapEl = document.getElementById("map-bridge-gap");
-        const mapSec = document.getElementById("map-section");
-        if (!planBtn || !reduceBtn || !gapEl || !mapSec) return;
-
-        const wsRect = workspace.getBoundingClientRect();
-        const planRect = planBtn.getBoundingClientRect();
-        const reduceRect = reduceBtn.getBoundingClientRect();
-        const gapRect = gapEl.getBoundingClientRect();
-        const mapRect = mapSec.getBoundingClientRect();
-        const reduceSec = document.getElementById("reduce-section");
-        const redRect = reduceSec ? reduceSec.getBoundingClientRect() : null;
-
-        const w = workspace.clientWidth;
-        const h = workspace.clientHeight;
-        bridgeSvg.setAttribute("width", String(w));
-        bridgeSvg.setAttribute("height", String(h));
-        bridgeSvg.setAttribute("viewBox", `0 0 ${w} ${h}`);
-
-        const railX = planRect.left - wsRect.left + TRACK_X.child;
-        const planY = planRect.top - wsRect.top + planRect.height / 2;
-        const reduceY = reduceRect.top - wsRect.top + reduceRect.height / 2;
-        const outY = gapRect.top - wsRect.top + 14;
-        const inY = gapRect.bottom - wsRect.top - 14;
-        const mapLeft = mapRect.left - wsRect.left;
-        const gutterMidX = mapLeft - 20;
-        const mapHeadY = mapRect.top - wsRect.top + 22;
-        const mapFootY = redRect ? (redRect.top - wsRect.top + 22) : (mapRect.bottom - wsRect.top - 22);
-        const r = 12;
-
-        let out = "";
-        // Outbound trunk: drop straight down the cyan rail into the empty spacer, turn right cleanly, then fan into 3 strands on #map-section's left border
-        out += `<path data-bridge="fan-out-trunk" d="M ${railX} ${planY + 5} L ${railX} ${outY - r} Q ${railX} ${outY} ${railX + r} ${outY} L ${gutterMidX - 10} ${outY}" fill="none" stroke="${TRACK_COLOR.map}" stroke-width="2.2" stroke-opacity="0.92" />`;
-        const mid = (mapNodes.length - 1) / 2;
-        mapNodes.forEach((m, idx) => {
-          const dy = (idx - mid) * 7;
-          const targetY = mapHeadY + dy;
-          out += `<path data-edge="child-plan->${esc(m.id)}" d="M ${gutterMidX - 10} ${outY} C ${gutterMidX + 4} ${outY}, ${gutterMidX + 4} ${targetY}, ${mapLeft} ${targetY}" fill="none" stroke="${TRACK_COLOR.map}" stroke-width="1.8" stroke-opacity="0.88" />`;
-          out += `<circle cx="${mapLeft}" cy="${targetY}" r="3" fill="${TRACK_COLOR.map}" />`;
-        });
-
-        // Inbound fan-in: 3 strands from #reduce-section (or #map-section bottom) converge in the gutter, run horizontally through the empty spacer, and turn down into 4. Reduce & Analyze
-        mapNodes.forEach((m, idx) => {
-          const dy = (idx - mid) * 7;
-          const srcY = mapFootY + dy;
-          out += `<path data-edge="${esc(m.id)}->child-analyze" d="M ${mapLeft} ${srcY} C ${gutterMidX + 4} ${srcY}, ${gutterMidX + 4} ${inY}, ${gutterMidX - 10} ${inY}" fill="none" stroke="${TRACK_COLOR.map}" stroke-width="1.8" stroke-opacity="0.88" />`;
-          out += `<circle cx="${mapLeft}" cy="${srcY}" r="3" fill="${TRACK_COLOR.map}" />`;
-        });
-        out += `<path data-bridge="fan-in-trunk" d="M ${gutterMidX - 10} ${inY} L ${railX + r} ${inY} Q ${railX} ${inY} ${railX} ${inY + r} L ${railX} ${reduceY - 5}" fill="none" stroke="${TRACK_COLOR.map}" stroke-width="2.2" stroke-opacity="0.92" />`;
-
-        bridgeSvg.innerHTML = out;
-      }
-
-      function renderSidebar() {
-        rowsEl.innerHTML = "";
-        for (const n of spineNodes) {
-          const btn = document.createElement("button");
-          btn.type = "button";
-          btn.className = `metro-node-btn${n.id === selectedId ? " selected" : ""}`;
-          btn.dataset.nodeId = n.id;
-
-          const gutter = document.createElement("span");
-          const main = document.createElement("span");
-          main.className = "node-main";
-          const t = document.createElement("span");
-          t.className = "node-title";
-          t.textContent = n.title;
-          const sub = document.createElement("span");
-          sub.className = "node-meta";
-          sub.textContent = n.subtitle || "";
-          main.appendChild(t);
-          main.appendChild(sub);
-
-          btn.appendChild(gutter);
-          btn.appendChild(main);
-          btn.addEventListener("click", () => {
-            selectedId = n.id;
-            workspace.dataset.pane = "canvas";
-            syncHash();
-            renderAll();
-          });
-          rowsEl.appendChild(btn);
-
-          if (n.id === "child-plan" && mapNodes.length > 0) {
-            const gap = document.createElement("div");
-            gap.id = "map-bridge-gap";
-            gap.style.cssText = "height:72px;display:flex;align-items:center;padding-left:62px;font-family:var(--mono);font-size:10px;color:var(--trk-map);";
-            gap.textContent = `${mapNodes.length}× parallel map →`;
-            rowsEl.appendChild(gap);
-          }
-        }
-        requestAnimationFrame(drawMetroRail);
-      }
-
-      function matchHarForNode(node) {
-        const patterns = node.har_patterns || [];
+      function harFor(node) {
+        const patterns = node?.har_patterns || [];
         if (patterns.length === 0) return [];
         if (patterns.includes("*")) return harEntries;
         return harEntries.filter((e) => {
@@ -643,278 +542,412 @@
         });
       }
 
-      function renderCanvas() {
+      function renderArtifactBand(node) {
+        const hasIframe = Boolean(node.iframe_url);
+        const hasShot = Boolean(node.screenshot?.file);
+        if (!hasIframe && !hasShot) return null;
+        const effectiveMode = hasIframe ? mediaMode : "screenshot";
+
+        const rightControls = hasIframe && hasShot
+          ? el("div", { class: "seg", id: "media-seg" }, [
+              el("button", {
+                type: "button",
+                "data-mode": "iframe",
+                class: effectiveMode === "iframe" ? "active" : "",
+                text: "Live Iframe",
+                onclick: () => { mediaMode = "iframe"; render(); }
+              }),
+              el("button", {
+                type: "button",
+                "data-mode": "screenshot",
+                class: effectiveMode === "screenshot" ? "active" : "",
+                text: "Forgejo Screenshot",
+                onclick: () => { mediaMode = "screenshot"; render(); }
+              })
+            ])
+          : el("span", { text: node.media_source || "artifact" });
+
+        let mediaEl = null;
+        if (effectiveMode === "iframe" && hasIframe) {
+          mediaEl = el("iframe", {
+            class: "preview-frame",
+            sandbox: "allow-same-origin",
+            src: node.iframe_url,
+            title: `Live preview for ${node.title}`
+          });
+        } else if (hasShot) {
+          mediaEl = el("img", {
+            class: "hero-img",
+            src: `./${node.screenshot.file}`,
+            alt: node.screenshot.title || node.title
+          });
+        }
+
+        return el("div", { class: "band", id: "artifact-section" }, [
+          el("div", { class: "band-k" }, [
+            el("span", { text: `Reviewed Artifact · ${node.media_source || "pages-s3"}` }),
+            rightControls
+          ]),
+          mediaEl
+        ]);
+      }
+
+      function renderConsole() {
         const node = nodes.find((n) => n.id === selectedId) || nodes[0];
-        if (!node) return;
-        const steps = (atif.steps || []).filter((s) => (node.step_ids || []).includes(s.step_id));
-        const shownHar = matchHarForNode(node);
-        const reduceStep = (atif.steps || []).find((s) => s.extra?.agent_role === "reduce-analyst");
-        const leaderFinalStep = [...(atif.steps || [])].reverse().find((s) => s.extra?.agent_role === "leader");
-        const tiers = meta.inference_tiers || {};
+        if (!node) return el("div", { class: "main-pane", text: "No nodes in bundle." });
+        const steps = stepsFor(node);
+        const shownHar = harFor(node);
+        const reduceStep = stepsAll.find((s) => s.extra?.agent_role === "reduce-analyst");
+        const leaderFinalStep = [...stepsAll].reverse().find((s) => s.extra?.agent_role === "leader");
+        const modelName = atif?.agent?.model_name || "model-a";
 
-        canvasInner.innerHTML = "";
+        const sidebar = el("aside", { class: "sidebar", "aria-label": "Execution lineage" }, [
+          el("div", { class: "side-head" }, [
+            el("span", { text: "Execution Lineage" }),
+            el("span", { class: "ok-text", text: `${nodes.length}/${nodes.length} ok` })
+          ]),
+          el("div", { class: "node-list", id: "node-list" }, nodes.map((n) =>
+            el("button", {
+              type: "button",
+              class: `node-btn${n.id === selectedId ? " selected" : ""}${n.indent || n.track === "map" ? " indent" : ""}`,
+              "data-node-id": n.id,
+              onclick: () => {
+                selectedId = n.id;
+                mobilePane = "canvas";
+                syncHash();
+                render();
+              }
+            }, [
+              el("span", { class: "dot", style: `background:${TRACK_COLOR[n.track] || "var(--pri)"}` }),
+              el("span", { class: "node-text" }, [
+                el("span", { class: "node-title", text: n.title }),
+                el("span", { class: "node-sub", text: n.subtitle || "" })
+              ])
+            ])
+          ))
+        ]);
 
-        // Shared Stage Header (safe textContent / esc)
-        const header = document.createElement("section");
-        header.className = "shared-header";
-        header.innerHTML = `
-          <div>
-            <h1>${esc(node.title)}</h1>
-            <p>${esc(node.summary)}</p>
-          </div>
-          <div class="pills">
-            <span class="tag ${esc(node.track)}">${esc(node.view || node.track)}</span>
-            <span class="tag ok">observed · success</span>
-            ${tiers.quick_chat ? `<span class="tag inf">chat: ${esc(tiers.quick_chat)}</span>` : ""}
-            ${tiers.tool_calls ? `<span class="tag leader">tools: ${esc(tiers.tool_calls)}</span>` : ""}
-            <span class="tag">${steps.length} ATIF · ${shownHar.length} HAR</span>
-          </div>
-        `;
-        canvasInner.appendChild(header);
+        const mainChildren = [
+          el("div", { class: "stage-head" }, [
+            el("div", { class: "stage-head-row" }, [
+              el("h1", { text: node.title }),
+              el("div", { class: "meta-line" }, [
+                el("span", { class: "ok-text", text: "● success" }),
+                el("span", { class: "sep", text: "·" }),
+                el("span", { text: modelName }),
+                node.tokens ? el("span", { class: "sep", text: "·" }) : null,
+                node.tokens ? el("span", { text: `${node.tokens} tok` }) : null,
+                node.duration_ms ? el("span", { class: "sep", text: "·" }) : null,
+                node.duration_ms ? el("span", { text: `${node.duration_ms}ms` }) : null,
+                el("span", { class: "sep", text: "·" }),
+                el("span", { text: `${steps.length} ATIF / ${shownHar.length} HAR` })
+              ])
+            ]),
+            el("p", { text: node.summary || steps[steps.length - 1]?.message || "" }),
+            el("div", { class: "tabs", id: "tab-seg", role: "tablist" }, [
+              ["overview", "Overview"],
+              ["chat", `Chat & Tools (${steps.length})`],
+              ["har", `HAR (${shownHar.length})`],
+              ["atif", "ATIF"]
+            ].map(([k, label]) =>
+              el("button", {
+                type: "button",
+                "data-tab": k,
+                role: "tab",
+                "aria-selected": String(activeTab === k),
+                class: activeTab === k ? "active" : "",
+                text: label,
+                onclick: () => {
+                  activeTab = k;
+                  syncHash();
+                  render();
+                }
+              })
+            ))
+          ])
+        ];
 
         if (activeTab === "overview") {
-          if ((node.track === "leader" || node.track === "child") && mapNodes.length > 0) {
-            const sec = document.createElement("section");
-            sec.className = "section-card";
-            sec.id = "map-section";
-            sec.innerHTML = `
-              <div class="section-head">
-                <h2>Parallel Map Agents (Fan-Out from 2. Child Plan → ${mapNodes.length}× Workers)</h2>
-                <span class="tag map">${mapNodes.length} parallel cells</span>
-              </div>
-            `;
-            const body = document.createElement("div");
-            body.className = "section-body";
-            const grid = document.createElement("div");
-            grid.className = "consensus-grid";
-            for (const w of mapNodes) {
-              const step = (atif.steps || []).find((s) => (w.step_ids || []).includes(s.step_id));
-              const col = document.createElement("article");
-              col.className = "agent-col";
-              col.dataset.cell = w.cell || w.id;
-              col.innerHTML = `
-                <div class="agent-col-head">
-                  <span class="agent-col-title">${esc(w.title)}</span>
-                  <span class="tag ok">ok</span>
-                </div>
-                <div class="pills">
-                  <span class="tag map">${esc(w.subtitle || w.cell)}</span>
-                  <span class="tag">${esc(tiers.tool_calls || atif.agent?.model_name || "model-a")}</span>
-                </div>
-                <div class="agent-col-body">${esc(step ? step.message : w.summary)}</div>
-                <div class="agent-col-foot">
-                  <span>${esc(step?.tool_calls?.[0]?.function_name || `step #${w.step_ids?.[0] ?? "?"}`)}</span>
-                  <div class="pills">
-                    <button type="button" data-jump="${esc(w.id)}" data-jump-tab="chat">Chat</button>
-                    <button type="button" data-jump="${esc(w.id)}" data-jump-tab="har">HAR</button>
-                    <button type="button" data-jump="${esc(w.id)}" data-jump-tab="atif">ATIF</button>
-                  </div>
-                </div>
-              `;
-              for (const jb of col.querySelectorAll("button[data-jump]")) {
-                jb.addEventListener("click", () => {
-                  selectedId = jb.dataset.jump;
-                  activeTab = jb.dataset.jumpTab || "overview";
-                  syncHash();
-                  updateTabButtons();
-                  renderAll();
-                });
-              }
-              grid.appendChild(col);
-            }
-            body.appendChild(grid);
-            sec.appendChild(body);
-            canvasInner.appendChild(sec);
-          }
-
-          if (node.track === "leader" || node.track === "child") {
-            const redSec = document.createElement("section");
-            redSec.className = "section-card";
-            redSec.id = "reduce-section";
-            redSec.innerHTML = `
-              <div class="section-head">
-                <h2>Reduce &amp; Leader Synthesis (Fan-In ← ${mapNodes.length}× Map Workers)</h2>
-                <span class="tag ok">verdict: APPROVE</span>
-              </div>
-              <div class="section-body">
-                <div class="reduce-grid">
-                  <div class="verdict-box">
-                    <div class="verdict-k">4. Reduce Analyst (map-reduce-analysis / analyze)</div>
-                    <div class="verdict-v">${esc(reduceStep?.message || "Aggregated all map cells with verdict=APPROVE.")}</div>
-                  </div>
-                  <div class="verdict-box leader">
-                    <div class="verdict-k">5. Leader Synthesis (leader-dispatch.yaml)</div>
-                    <div class="verdict-v">${esc(leaderFinalStep?.message || "Verified child workflow completed (success).")}</div>
-                  </div>
-                </div>
-              </div>
-            `;
-            canvasInner.appendChild(redSec);
-          }
-
-          // Reviewed Artifact Section: Direct Pages S3 / RustFS iframe + Forgejo Screenshot / LFS link
-          const mediaSec = document.createElement("section");
-          mediaSec.className = "section-card";
-          const hasIframe = Boolean(node.iframe_url);
-          const effectiveMode = hasIframe ? mediaMode : "screenshot";
-          const sourceLabel = node.media_source || "pages-s3 / rustfs";
-          mediaSec.innerHTML = `
-            <div class="section-head">
-              <h2>Shared Reviewed Artifact · ${esc(effectiveMode === "iframe" ? "Direct Pages S3 / RustFS Iframe" : (node.screenshot?.title || "Recorded Screenshot"))}</h2>
-              <div class="pills">
-                <span class="tag inf">${esc(sourceLabel)}</span>
-                ${hasIframe ? `
-                  <div class="seg" id="media-seg">
-                    <button type="button" data-mode="iframe" class="${effectiveMode === "iframe" ? "active" : ""}">Live Iframe</button>
-                    <button type="button" data-mode="screenshot" class="${effectiveMode === "screenshot" ? "active" : ""}">Forgejo Screenshot</button>
-                  </div>` : `<span class="tag">Recorded PNG</span>`}
-              </div>
-            </div>
-          `;
-          if (effectiveMode === "iframe" && hasIframe) {
-            const iframe = document.createElement("iframe");
-            iframe.className = "preview-frame";
-            iframe.setAttribute("sandbox", "allow-same-origin");
-            iframe.src = node.iframe_url;
-            iframe.title = `Live preview for ${node.title}`;
-            mediaSec.appendChild(iframe);
-          } else if (node.screenshot) {
-            const img = document.createElement("img");
-            img.className = "hero-img";
-            img.src = `./${node.screenshot.file}`;
-            img.alt = node.screenshot.title;
-            mediaSec.appendChild(img);
-          }
-          const mediaSeg = mediaSec.querySelector("#media-seg");
-          if (mediaSeg) {
-            mediaSeg.addEventListener("click", (e) => {
-              const b = e.target.closest("button[data-mode]");
-              if (!b) return;
-              mediaMode = b.dataset.mode;
-              renderCanvas();
-            });
-          }
-          canvasInner.appendChild(mediaSec);
-        } else if (activeTab === "chat") {
-          const sec = document.createElement("section");
-          sec.className = "section-card";
-          sec.innerHTML = `<div class="section-head"><h2>Session Chat &amp; Tool Calls (${esc(node.title)})</h2><span class="tag">${steps.length} steps</span></div>`;
-          const body = document.createElement("div");
-          body.className = "section-body";
-          const list = document.createElement("div");
-          list.className = "chat-list";
-          for (const s of steps) {
-            const role = s.extra?.agent_role || s.source || "agent";
-            const item = document.createElement("div");
-            item.className = `chat-msg ${role}`;
-            const head = document.createElement("div");
-            head.className = "chat-head";
-            head.textContent = `STEP #${s.step_id} · ${role.toUpperCase()}${s.extra?.stage ? " · " + s.extra.stage : ""}`;
-            const p = document.createElement("div");
-            p.textContent = s.message;
-            item.appendChild(head);
-            item.appendChild(p);
-            if (s.tool_calls && s.tool_calls.length > 0) {
-              for (const tc of s.tool_calls) {
-                const tb = document.createElement("div");
-                tb.className = "tool-box";
-                const tt = document.createElement("div");
-                tt.className = "tool-title";
-                tt.textContent = `tool_call: ${tc.function_name} (${tc.tool_call_id})`;
-                const pre = document.createElement("pre");
-                pre.textContent = JSON.stringify(tc.arguments, null, 2);
-                tb.appendChild(tt);
-                tb.appendChild(pre);
-                item.appendChild(tb);
-              }
-            }
-            list.appendChild(item);
-          }
-          body.appendChild(list);
-          sec.appendChild(body);
-          canvasInner.appendChild(sec);
-        } else if (activeTab === "har") {
-          const sec = document.createElement("section");
-          sec.className = "section-card";
-          sec.innerHTML = `<div class="section-head"><h2>HAR Network Evidence (minimal · content=omit)</h2><span class="tag">${shownHar.length} node-scoped req${shownHar.length === 1 ? "" : "s"}</span></div>`;
-          const body = document.createElement("div");
-          body.className = "section-body";
-          if (shownHar.length === 0) {
-            const empty = document.createElement("p");
-            empty.style.cssText = "margin:0;color:var(--mut);";
-            empty.textContent = "No direct HTTP requests were issued by this isolated worker step (orchestration HTTP calls live on Leader Dispatch and Plan/Reduce).";
-            body.appendChild(empty);
+          if (node.id === "child-plan" && mapNodes.length > 0) {
+            // Shared description directly above 3 left-to-right hairline-divided columns
+            mainChildren.push(el("div", { class: "band", id: "child-plan-section" }, [
+              el("div", { class: "band-k" }, [
+                el("span", { text: "Shared Plan & Parallel Fan-Out" }),
+                el("span", { style: "color:var(--trk-map)", text: `${mapNodes.length} parallel cells · left → right` })
+              ]),
+              el("blockquote", { class: "prompt-quote", text: meta.prompt || node.summary || "" }),
+              el("div", { class: "cols-3" }, mapNodes.map((w) => {
+                const st = stepsFor(w)[0];
+                const tc = st?.tool_calls?.[0];
+                return el("div", { class: "col", "data-cell": w.cell || w.id }, [
+                  el("div", { class: "col-title" }, [
+                    el("span", { text: w.title }),
+                    el("span", { class: "ok-text", style: "font-family:var(--mono);font-size:11px;", text: "ok" })
+                  ]),
+                  el("div", { class: "col-meta", text: `${w.subtitle || w.cell || ""}${w.duration_ms ? ` · ${w.duration_ms}ms` : ""}` }),
+                  el("div", { class: "col-body", text: st?.message || w.summary || "" }),
+                  tc ? el("pre", { class: "flat-code", text: `${tc.function_name}(${JSON.stringify(tc.arguments)})` }) : null,
+                  el("div", { class: "link-row" }, [
+                    el("button", { type: "button", class: "link-btn", text: "Chat", onclick: () => { selectedId = w.id; activeTab = "chat"; syncHash(); render(); } }),
+                    el("button", { type: "button", class: "link-btn", text: "HAR", onclick: () => { selectedId = w.id; activeTab = "har"; syncHash(); render(); } }),
+                    el("button", { type: "button", class: "link-btn", text: "ATIF", onclick: () => { selectedId = w.id; activeTab = "atif"; syncHash(); render(); } })
+                  ])
+                ]);
+              }))
+            ]));
+          } else if (node.id === "leader-dispatch") {
+            const tc = steps.find((s) => s.tool_calls?.length)?.tool_calls[0];
+            mainChildren.push(el("div", { class: "band" }, [
+              el("div", { class: "band-k" }, [
+                el("span", { text: "Leader Dispatch" }),
+                mapNodes.length > 0
+                  ? el("button", { type: "button", class: "link-btn", text: "Inspect 2. Child Plan (3 columns) →", onclick: () => { selectedId = "child-plan"; syncHash(); render(); } })
+                  : null
+              ]),
+              meta.prompt ? el("blockquote", { class: "prompt-quote", text: meta.prompt }) : null,
+              tc ? el("pre", { class: "flat-code", text: `${tc.function_name}(${JSON.stringify(tc.arguments, null, 2)})` }) : null
+            ]));
+          } else if (node.id === "child-analyze" || node.id === "leader-final") {
+            mainChildren.push(el("div", { class: "band", id: "reduce-section" }, [
+              el("div", { class: "band-k" }, [
+                el("span", { text: `Reduce & Leader Synthesis (${mapNodes.length} cells)` }),
+                el("span", { class: "ok-text", text: "verdict: APPROVE" })
+              ]),
+              el("div", { class: "cols-2" }, [
+                el("div", { class: "col" }, [
+                  el("div", { class: "col-meta", text: "4. REDUCE ANALYST · map-reduce-analysis / analyze" }),
+                  el("div", { class: "col-body", text: reduceStep?.message || "Aggregated all map cells with verdict=APPROVE." })
+                ]),
+                el("div", { class: "col" }, [
+                  el("div", { class: "col-meta", text: "5. LEADER SYNTHESIS · leader-dispatch.yaml" }),
+                  el("div", { class: "col-body", text: leaderFinalStep?.message || "Verified child workflow completed (success)." })
+                ])
+              ])
+            ]));
           } else {
-            const table = document.createElement("table");
-            table.className = "har-table";
-            table.innerHTML = `<thead><tr><th>Method</th><th>Status</th><th>URL</th><th>Time</th></tr></thead><tbody></tbody>`;
-            const tbody = table.querySelector("tbody");
-            for (const entry of shownHar.slice(0, 40)) {
-              const tr = document.createElement("tr");
-              const st = entry.response?.status ?? 0;
-              const tdM = document.createElement("td");
-              tdM.textContent = entry.request?.method || "GET";
-              const tdS = document.createElement("td");
-              tdS.className = st >= 200 && st < 400 ? "status-ok" : "status-err";
-              tdS.textContent = String(st);
-              const tdU = document.createElement("td");
-              tdU.className = "har-url";
-              tdU.textContent = entry.request?.url || "";
-              const tdT = document.createElement("td");
-              tdT.textContent = `${Math.round(entry.time || 0)}ms`;
-              tr.append(tdM, tdS, tdU, tdT);
-              tbody.appendChild(tr);
-            }
-            body.appendChild(table);
+            // Focused single-worker view
+            mainChildren.push(el("div", { class: "band" }, steps.map((s) =>
+              el("div", { class: "msg-row", style: `border-left-color:${TRACK_COLOR[node.track] || "var(--pri)"}` }, [
+                el("div", { class: "msg-head", text: `STEP #${s.step_id} · ${(s.extra?.agent_role || s.source || "agent").toUpperCase()}` }),
+                el("div", { text: s.message }),
+                ...(s.tool_calls || []).map((tc) =>
+                  el("pre", { class: "flat-code", text: `${tc.function_name}(${JSON.stringify(tc.arguments, null, 2)})` })
+                )
+              ])
+            )));
           }
-          sec.appendChild(body);
-          canvasInner.appendChild(sec);
-        } else if (activeTab === "atif") {
-          const sec = document.createElement("section");
-          sec.className = "section-card";
-          sec.innerHTML = `<div class="section-head"><h2>ATIF-v1.8 Node Steps &amp; Metrics</h2><span class="tag">ATIF-v1.8</span></div>`;
-          const body = document.createElement("div");
-          body.className = "section-body";
-          const pre = document.createElement("pre");
-          pre.textContent = JSON.stringify({ node: node.id, steps, final_metrics: atif.final_metrics }, null, 2);
-          body.appendChild(pre);
-          sec.appendChild(body);
-          canvasInner.appendChild(sec);
+
+          const artifactBand = renderArtifactBand(node);
+          if (artifactBand) mainChildren.push(artifactBand);
+        } else if (activeTab === "chat") {
+          mainChildren.push(el("div", { class: "band" }, [
+            el("div", { class: "band-k" }, [
+              el("span", { text: `Session Chat & Tool Calls (${node.title})` }),
+              el("span", { text: `${steps.length} steps` })
+            ]),
+            ...steps.map((s) =>
+              el("div", { class: "msg-row", style: `border-left-color:${TRACK_COLOR[node.track] || "var(--pri)"}` }, [
+                el("div", { class: "msg-head", text: `STEP #${s.step_id} · ${(s.extra?.agent_role || s.source || "agent").toUpperCase()}${s.extra?.stage ? " · " + s.extra.stage : ""}` }),
+                el("div", { text: s.message }),
+                ...(s.tool_calls || []).map((tc) =>
+                  el("pre", { class: "flat-code tool-box", text: `${tc.function_name}(${JSON.stringify(tc.arguments, null, 2)})` })
+                )
+              ])
+            )
+          ]));
+        } else if (activeTab === "har") {
+          mainChildren.push(el("div", { class: "band" }, [
+            el("div", { class: "band-k" }, [
+              el("span", { text: "HAR Network Evidence (minimal · content=omit)" }),
+              el("span", { text: `${shownHar.length} node-scoped req${shownHar.length === 1 ? "" : "s"}` })
+            ]),
+            shownHar.length === 0
+              ? el("div", { style: "color:var(--mut);", text: "No direct HTTP requests were issued by this isolated worker step." })
+              : el("table", { class: "flat-table har-table" }, [
+                  el("thead", {}, [el("tr", {}, ["Method", "Status", "URL", "Time"].map((h) => el("th", { text: h })))]),
+                  el("tbody", {}, shownHar.slice(0, 40).map((entry) => {
+                    const st = entry.response?.status ?? 0;
+                    return el("tr", {}, [
+                      el("td", { text: entry.request?.method || "GET" }),
+                      el("td", { class: st >= 200 && st < 400 ? "ok-text" : "err-text", text: String(st) }),
+                      el("td", { class: "url-cell", text: entry.request?.url || "" }),
+                      el("td", { text: `${Math.round(entry.time || 0)}ms` })
+                    ]);
+                  }))
+                ])
+          ]));
+        } else {
+          mainChildren.push(el("div", { class: "band" }, [
+            el("div", { class: "band-k" }, [
+              el("span", { text: "ATIF-v1.8 Node Steps & Metrics" }),
+              el("span", { text: atif?.schema_version || "ATIF-v1.8" })
+            ]),
+            el("pre", { class: "flat-code", text: JSON.stringify({ node: node.id, steps, final_metrics: atif?.final_metrics }, null, 2) })
+          ]));
         }
-        requestAnimationFrame(drawWorkspaceBridge);
+
+        return el("div", { class: "console-grid", id: "console-grid", "data-pane": mobilePane }, [
+          sidebar,
+          el("main", { class: "main-pane" }, mainChildren)
+        ]);
       }
 
-      function renderAll() {
-        updateTabButtons();
-        renderSidebar();
-        renderCanvas();
+      function renderReport() {
+        const selectedNode = nodes.find((n) => n.id === selectedId) || nodes[0];
+        const reduceStep = stepsAll.find((s) => s.extra?.agent_role === "reduce-analyst");
+        const selStep = stepsFor(selectedNode).slice(-1)[0];
+        const maxDur = Math.max(1, ...nodes.map((n) => n.duration_ms || 100));
+
+        // Inline SVG bar chart (zero external CDN dependency)
+        const svgNS = "http://www.w3.org/2000/svg";
+        const svg = document.createElementNS(svgNS, "svg");
+        const chartH = nodes.length * 26 + 10;
+        svg.setAttribute("id", "report-chart");
+        svg.setAttribute("viewBox", `0 0 760 ${chartH}`);
+        svg.setAttribute("width", "100%");
+        svg.setAttribute("height", String(chartH));
+        nodes.forEach((n, i) => {
+          const y = i * 26 + 4;
+          const dur = n.duration_ms || 100;
+          const barW = Math.max(14, Math.round((dur / maxDur) * 410));
+          const lbl = document.createElementNS(svgNS, "text");
+          lbl.setAttribute("x", "0");
+          lbl.setAttribute("y", String(y + 14));
+          lbl.setAttribute("fill", "currentColor");
+          lbl.setAttribute("font-size", "11.5");
+          lbl.setAttribute("font-family", "var(--mono)");
+          lbl.textContent = n.title;
+
+          const rect = document.createElementNS(svgNS, "rect");
+          rect.setAttribute("x", "210");
+          rect.setAttribute("y", String(y + 4));
+          rect.setAttribute("width", String(barW));
+          rect.setAttribute("height", "12");
+          rect.setAttribute("rx", "2");
+          rect.setAttribute("fill", TRACK_COLOR[n.track] || "var(--pri)");
+          rect.setAttribute("fill-opacity", n.id === selectedId ? "1" : "0.72");
+
+          const val = document.createElementNS(svgNS, "text");
+          val.setAttribute("x", String(218 + barW));
+          val.setAttribute("y", String(y + 14));
+          val.setAttribute("fill", "var(--mut)");
+          val.setAttribute("font-size", "11");
+          val.setAttribute("font-family", "var(--mono)");
+          val.textContent = `${dur}ms${n.tokens ? ` · ${n.tokens} tok` : ""}`;
+          svg.append(lbl, rect, val);
+        });
+
+        const reportChildren = [
+          el("div", { class: "band", style: "padding-top:0" }, [
+            el("h1", { class: "report-title", text: meta.title || "Foundry Run Report" }),
+            el("div", { class: "band-k" }, [
+              el("span", { text: "Task Prompt" }),
+              el("span", { class: "ok-text", text: `${nodes.length}/${nodes.length} ok · verdict: APPROVE` })
+            ]),
+            el("blockquote", { class: "prompt-quote", style: "margin-bottom:0", text: meta.prompt || selectedNode?.summary || "" })
+          ]),
+          el("div", { class: "band" }, [
+            el("div", { class: "band-k" }, [
+              el("span", { text: "Stage Latency & Token Distribution (inline SVG · offline-safe)" }),
+              el("span", { text: atif?.schema_version || "ATIF-v1.8" })
+            ]),
+            svg
+          ]),
+          el("div", { class: "band" }, [
+            el("div", { class: "band-k" }, [
+              el("span", { text: "Node Matrix (click any row to inspect below)" }),
+              el("span", { text: "shared foundry-bundle-v1" })
+            ]),
+            el("table", { class: "flat-table", id: "report-matrix" }, [
+              el("thead", {}, [el("tr", {}, ["Node", "Track", "Status", "Steps", "Duration"].map((h) => el("th", { text: h })))]),
+              el("tbody", {}, nodes.map((n) =>
+                el("tr", {
+                  class: `clickable${n.id === selectedId ? " selected-row" : ""}`,
+                  "data-node-id": n.id,
+                  onclick: () => {
+                    selectedId = n.id;
+                    syncHash();
+                    render();
+                  }
+                }, [
+                  el("td", { text: n.title }),
+                  el("td", { style: `color:${TRACK_COLOR[n.track] || "var(--pri)"}`, text: n.track }),
+                  el("td", { class: "ok-text", text: "success" }),
+                  el("td", { text: String((n.step_ids || []).length) }),
+                  el("td", { text: n.duration_ms ? `${n.duration_ms}ms` : "—" })
+                ])
+              ))
+            ])
+          ]),
+          el("div", { class: "band" }, [
+            el("div", { class: "band-k" }, [
+              el("span", { text: `Selected Node (${selectedNode?.title || ""}) vs Reduce Verdict` }),
+              el("button", {
+                type: "button",
+                class: "link-btn",
+                text: "Open in Console →",
+                onclick: () => {
+                  layout = "console";
+                  syncHash();
+                  render();
+                }
+              })
+            ]),
+            el("div", { class: "cols-2" }, [
+              el("div", { class: "col" }, [
+                el("div", { class: "col-meta", text: `${selectedNode?.title || ""} · step #${selStep?.step_id ?? "?"}` }),
+                el("div", { class: "col-body", text: selStep?.message || selectedNode?.summary || "" })
+              ]),
+              el("div", { class: "col" }, [
+                el("div", { class: "col-meta", text: "Reduce Analyst · verdict=APPROVE" }),
+                el("div", { class: "col-body", text: reduceStep?.message || "Aggregated all map cells with verdict=APPROVE." })
+              ])
+            ])
+          ])
+        ];
+
+        const artifactBand = renderArtifactBand(selectedNode || nodes[0]);
+        if (artifactBand) reportChildren.push(artifactBand);
+
+        return el("main", { class: "report-wrap", id: "report-view" }, reportChildren);
       }
 
-      document.getElementById("tab-seg").addEventListener("click", (e) => {
-        const btn = e.target.closest("button[data-tab]");
-        if (!btn) return;
-        activeTab = btn.dataset.tab;
+      const app = document.getElementById("app");
+      const layoutSeg = document.getElementById("layout-seg");
+      const mobileBtn = document.getElementById("btn-mobile-nav");
+
+      function render() {
+        for (const b of layoutSeg.querySelectorAll("button[data-layout]")) {
+          const on = b.dataset.layout === layout;
+          b.classList.toggle("active", on);
+          b.setAttribute("aria-selected", String(on));
+        }
+        mobileBtn.style.visibility = layout === "console" ? "visible" : "hidden";
+        app.innerHTML = "";
+        app.appendChild(layout === "console" ? renderConsole() : renderReport());
+      }
+
+      layoutSeg.addEventListener("click", (e) => {
+        const b = e.target.closest("button[data-layout]");
+        if (!b) return;
+        layout = b.dataset.layout;
         syncHash();
-        updateTabButtons();
-        renderCanvas();
+        render();
       });
 
-      document.getElementById("btn-back").addEventListener("click", () => {
-        workspace.dataset.pane = workspace.dataset.pane === "nav" ? "canvas" : "nav";
-        requestAnimationFrame(drawMetroRail);
+      mobileBtn.addEventListener("click", () => {
+        mobilePane = mobilePane === "nav" ? "canvas" : "nav";
+        render();
       });
 
       window.addEventListener("hashchange", () => {
         parseHash();
-        renderAll();
+        render();
       });
-      window.addEventListener("resize", drawMetroRail);
-      canvasEl.addEventListener("scroll", () => requestAnimationFrame(drawWorkspaceBridge), { passive: true });
-      metroScrollEl.addEventListener("scroll", () => requestAnimationFrame(drawWorkspaceBridge), { passive: true });
 
       parseHash();
       syncHash();
-      renderAll();
+      render();
     })();
   </script>
 </body>

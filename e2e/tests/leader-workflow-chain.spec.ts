@@ -229,13 +229,18 @@ test.describe("Leader Agent -> Child 3-Step Map-Reduce Analysis Workflow Chain",
         },
       ];
       const walkthroughMeta = {
+        schema: "foundry-bundle-v1",
+        id: `leader-chain-${runTag}`,
+        title: "Leader Dispatch → 3-Step Map-Reduce Tool-Surface Matrix",
+        prompt:
+          "Dispatch map-reduce-analysis.yaml across mcp, tea, and fj tool surfaces, aggregate verdicts, and record ATIF-v1.8 + HAR evidence.",
         run_tag: runTag,
         commit_sha: commitSha,
         leader_status: "success",
         child_summary: `plan + ${mapCount}x map + analyze (success)`,
         inference_tiers: {
-          quick_chat: "workstation-4b",
-          tool_calls: "workstation-14b / spark",
+          quick_chat: "model-a",
+          tool_calls: "model-b",
         },
         iframe_preview: "artifact-preview.html",
         screenshots: shots,
@@ -253,7 +258,9 @@ test.describe("Leader Agent -> Child 3-Step Map-Reduce Analysis Workflow Chain",
             title: "1. Leader Dispatch",
             subtitle: "leader-dispatch.yaml · HTTP 204",
             summary:
-              "Quick 4B chat triages user intent and escalates to 14B/Spark tool-call dispatch for map-reduce-analysis.yaml.",
+              "Leader agent triages intent and invokes Forgejo's workflow_dispatch API for map-reduce-analysis.yaml.",
+            duration_ms: 640,
+            tokens: 390,
             iframe_url: "./artifact-preview.html",
             media_source: "pages-s3 / direct-rustfs",
             screenshot: shots[1],
@@ -268,7 +275,9 @@ test.describe("Leader Agent -> Child 3-Step Map-Reduce Analysis Workflow Chain",
             title: "2. Child Plan",
             subtitle: "map-reduce-analysis / plan",
             summary:
-              "Validates the non-empty 3-cell JSON matrix [mcp, tea, fj] and fans out 3 parallel orange map workers rightward.",
+              "Validates the 3-cell JSON matrix [mcp, tea, fj] and fans out 3 parallel map workers left-to-right.",
+            duration_ms: 410,
+            tokens: 220,
             iframe_url: "./artifact-preview.html",
             media_source: "pages-s3 / direct-rustfs",
             screenshot: shots[0],
@@ -279,11 +288,14 @@ test.describe("Leader Agent -> Child 3-Step Map-Reduce Analysis Workflow Chain",
             id: "map-mcp",
             track: "map",
             view: "map-worker",
-            sidebar: false,
+            sidebar: true,
+            indent: true,
             cell: "mcp",
-            title: "Forgejo MCP Agent",
+            title: "3a. Forgejo MCP",
             subtitle: "tool_surface=mcp",
             summary: "Parallel map worker evaluating the Forgejo MCP tool surface.",
+            duration_ms: 1420,
+            tokens: 612,
             iframe_url: null,
             media_source: "forgejo-lfs / actions-png",
             screenshot: shots[2],
@@ -294,11 +306,14 @@ test.describe("Leader Agent -> Child 3-Step Map-Reduce Analysis Workflow Chain",
             id: "map-tea",
             track: "map",
             view: "map-worker",
-            sidebar: false,
+            sidebar: true,
+            indent: true,
             cell: "tea",
-            title: "tea CLI Agent",
+            title: "3b. tea CLI",
             subtitle: "tool_surface=tea",
             summary: "Parallel map worker evaluating the tea CLI tool surface.",
+            duration_ms: 1180,
+            tokens: 540,
             iframe_url: null,
             media_source: "forgejo-lfs / actions-png",
             screenshot: shots[2],
@@ -309,11 +324,14 @@ test.describe("Leader Agent -> Child 3-Step Map-Reduce Analysis Workflow Chain",
             id: "map-fj",
             track: "map",
             view: "map-worker",
-            sidebar: false,
+            sidebar: true,
+            indent: true,
             cell: "fj",
-            title: "fj CLI Agent",
+            title: "3c. fj CLI",
             subtitle: "tool_surface=fj",
             summary: "Parallel map worker evaluating the fj CLI tool surface.",
+            duration_ms: 990,
+            tokens: 488,
             iframe_url: null,
             media_source: "forgejo-lfs / actions-png",
             screenshot: shots[2],
@@ -328,6 +346,8 @@ test.describe("Leader Agent -> Child 3-Step Map-Reduce Analysis Workflow Chain",
             title: "4. Reduce & Analyze",
             subtitle: "map-reduce-analysis / analyze",
             summary: "Fans in all 3 parallel map worker outputs (mcp, tea, fj) into a unified verdict (APPROVE).",
+            duration_ms: 820,
+            tokens: 410,
             iframe_url: "./artifact-preview.html",
             media_source: "pages-s3 / direct-rustfs",
             screenshot: shots[2],
@@ -342,6 +362,8 @@ test.describe("Leader Agent -> Child 3-Step Map-Reduce Analysis Workflow Chain",
             title: "5. Leader Synthesize",
             subtitle: "leader-dispatch.yaml · final",
             summary: "Leader confirms child analyze=success and publishes the unified ATIF-v1.8 + HAR evidence bundle.",
+            duration_ms: 510,
+            tokens: 320,
             iframe_url: "./artifact-preview.html",
             media_source: "pages-s3 / direct-rustfs",
             screenshot: shots[0],
@@ -424,28 +446,24 @@ test.describe("Leader Agent -> Child 3-Step Map-Reduce Analysis Workflow Chain",
         if (msg.type() === "error") consoleErrors.push(msg.text());
       });
 
-      // Desktop 1440x900: verify 4-node spine sidebar (3 orange streams flow out right from 2. Child Plan into the 3-column canvas), live iframe, Reduce section, and tabs
+      // Desktop 1440x900: verify flat 7-node sidebar (no cross-pane SVG bridge), 2. Child Plan shared description + 3 left-to-right columns, live iframe, and Console | Report switcher
       await page.setViewportSize({ width: 1440, height: 900 });
       await page.goto(walkthroughUrl, { waitUntil: "networkidle" });
-      await expect(page.locator("#metro-rows .metro-node-btn")).toHaveCount(4);
-      await expect(page.locator(".consensus-grid .agent-col")).toHaveCount(3);
-      await expect(page.locator('.consensus-grid .agent-col[data-cell="mcp"]')).toContainText("cell=mcp");
-      await expect(page.locator('.consensus-grid .agent-col[data-cell="tea"]')).toContainText("cell=tea");
-      await expect(page.locator('.consensus-grid .agent-col[data-cell="fj"]')).toContainText("cell=fj");
+      await expect(page.locator("#node-list .node-btn")).toHaveCount(7);
+      await expect(page.locator("#child-plan-section .cols-3 .col")).toHaveCount(3);
+      await expect(page.locator('#child-plan-section .col[data-cell="mcp"]')).toContainText("cell=mcp");
+      await expect(page.locator('#child-plan-section .col[data-cell="tea"]')).toContainText("cell=tea");
+      await expect(page.locator('#child-plan-section .col[data-cell="fj"]')).toContainText("cell=fj");
       const desktopCheck = await page.evaluate(() => {
         const iframe = document.querySelector("iframe.preview-frame") as HTMLIFrameElement | null;
         return {
           iframePresent: Boolean(iframe && iframe.src.includes("artifact-preview.html")),
-          fanOutEdges: document.querySelectorAll('#workspace-bridge path[data-edge^="child-plan->map-"]').length,
-          fanInEdges: document.querySelectorAll('#workspace-bridge path[data-edge$="->child-analyze"]').length,
-          reduceVisible: Boolean(document.querySelector("#reduce-section")),
+          bridgeCount: document.querySelectorAll("#workspace-bridge").length,
           overflow: document.documentElement.scrollWidth - window.innerWidth,
         };
       });
       expect(desktopCheck.iframePresent).toBe(true);
-      expect(desktopCheck.fanOutEdges).toBe(3);
-      expect(desktopCheck.fanInEdges).toBe(3);
-      expect(desktopCheck.reduceVisible).toBe(true);
+      expect(desktopCheck.bridgeCount).toBe(0);
       expect(desktopCheck.overflow).toBeLessThanOrEqual(2);
       await page.screenshot({ path: path.join(outDir, "console-desktop.png") });
 
@@ -460,22 +478,29 @@ test.describe("Leader Agent -> Child 3-Step Map-Reduce Analysis Workflow Chain",
         )
         .toBe(true);
 
-      // Verify Session Chat & Tools, HAR Network, ATIF JSON tabs, and deep-link hash routing (#/<node>/<tab>)
+      // Verify Session Chat & Tools, HAR Network, ATIF JSON tabs, and deep-link hash routing (#/<layout>/<node>/<tab>)
       await page.locator('#tab-seg button[data-tab="chat"]').click();
       await expect(page.locator(".tool-box")).toContainText("forgejo_dispatch_workflow");
-      expect(await page.evaluate(() => window.location.hash)).toBe("#/leader-dispatch/chat");
+      expect(await page.evaluate(() => window.location.hash)).toBe("#/console/child-plan/chat");
       await page.locator('#tab-seg button[data-tab="har"]').click();
       await expect(page.locator(".har-table tbody tr").first()).toBeVisible();
       await page.locator('#tab-seg button[data-tab="atif"]').click();
-      await expect(page.locator(".section-card pre")).toContainText("leader-dispatch");
-      expect(await page.evaluate(() => window.location.hash)).toBe("#/leader-dispatch/atif");
+      await expect(page.locator(".flat-code")).toContainText("child-plan");
+      expect(await page.evaluate(() => window.location.hash)).toBe("#/console/child-plan/atif");
 
-      // Reload deep-linked hash URL directly to prove URL state persistence
+      // Switch to Report layout on the same shared bundle and verify reload persistence
+      await page.locator('#layout-seg button[data-layout="report"]').click();
+      await expect(page.locator("#report-chart")).toBeVisible();
+      await expect(page.locator("#report-matrix tbody tr")).toHaveCount(7);
+      expect(await page.evaluate(() => window.location.hash)).toBe("#/report/child-plan/atif");
+      await page.screenshot({ path: path.join(outDir, "report-desktop.png") });
+
       await page.reload({ waitUntil: "networkidle" });
-      await expect(page.locator(".section-card pre")).toContainText("leader-dispatch");
+      await expect(page.locator("#report-matrix tbody tr")).toHaveCount(7);
 
-      // Mobile 390x844: verify zero horizontal overflow and pane toggle
+      // Mobile 390x844: switch back to Console and verify zero horizontal overflow
       await page.setViewportSize({ width: 390, height: 844 });
+      await page.locator('#layout-seg button[data-layout="console"]').click();
       await page.locator('#tab-seg button[data-tab="overview"]').click();
       const mobileOverflow = await page.evaluate(
         () => document.documentElement.scrollWidth - window.innerWidth
