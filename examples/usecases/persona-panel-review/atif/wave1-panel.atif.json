@@ -1,0 +1,59 @@
+{
+  "schema_version": "ATIF-v1.8",
+  "session_id": "persona-panel-EV-0044-w1",
+  "agent": {
+    "name": "foundry-persona-panel",
+    "version": "0.1.0",
+    "model_name": "model-a"
+  },
+  "steps": [
+    {
+      "step_id": 1,
+      "timestamp": "2026-12-23T18:00:00Z",
+      "source": "user",
+      "message": "Review staged render WSA-0043 wave 1 (sha256=ae18c5fa...) for MKT-0031 hero readiness."
+    },
+    {
+      "step_id": 2,
+      "timestamp": "2026-12-23T18:00:02Z",
+      "source": "agent",
+      "model_name": "model-a",
+      "message": "Panel verdict REQUEST_CHANGES (score=0.62): intake grille lacks louver depth, lighting is flat, and acoustic/filtration specs are absent.",
+      "metrics": {
+        "prompt_tokens": 520,
+        "completion_tokens": 96,
+        "cost_usd": 0
+      }
+    },
+    {
+      "step_id": 3,
+      "timestamp": "2026-12-23T18:00:03Z",
+      "source": "system",
+      "message": "Reduced 3/3 personas for EV-0044 wave=1 verdict=REQUEST_CHANGES score=0.62"
+    }
+  ],
+  "final_metrics": {
+    "total_prompt_tokens": 520,
+    "total_completion_tokens": 96,
+    "total_cost_usd": 0,
+    "total_steps": 3
+  },
+  "extra": {
+    "eval_id": "EV-0044",
+    "benchmark": "workshop-to-marketing-panel",
+    "repo": "org/marketing",
+    "artifact_id": "WSA-0043",
+    "campaign_id": "MKT-0031",
+    "model_wave": 1,
+    "verdict": "REQUEST_CHANGES",
+    "score": 0.62,
+    "oracle_passed": false,
+    "duration_ms": 2400,
+    "canonical_assets": [
+      {
+        "path": "examples/usecases/persona-panel-review/staged-render-v1.svg",
+        "sha256": "ae18c5fa7fa43bff754164fb5c714a80ca4f5c216fc246d7095ed390a457b172"
+      }
+    ]
+  }
+}

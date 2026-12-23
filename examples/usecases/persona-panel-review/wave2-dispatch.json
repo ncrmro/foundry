@@ -1,0 +1,29 @@
+{
+  "schema_version": "persona-panel-review-v1",
+  "source_artifact": {
+    "repo": "org/workshop",
+    "artifact_id": "WSA-0043",
+    "asset_path": "examples/usecases/persona-panel-review/staged-render-v2.svg",
+    "asset_sha256": "3751194daae4eb7d7f136d098a5aeb2ffb1887f71b44b83b7c552d09a9c52cc3"
+  },
+  "campaign_id": "MKT-0031",
+  "eval_id": "EV-0044",
+  "wave": 2,
+  "brief": {
+    "goal": "Re-evaluate the revised WSA-0043 studio render after adding chamfered intake louvers and the 28 dBA HEPA+Carbon spec badge.",
+    "audience": "Hardware engineers and home-lab builders",
+    "decision": "Approve for MKT-0031 landing page hero or request further revisions."
+  },
+  "personas": ["skeptical-buyer", "design-critic", "principal-engineer"],
+  "rubric": [
+    { "id": "visual_clarity", "label": "Silhouette, lighting, and intake grille clarity", "weight": 0.4 },
+    { "id": "trust_specs", "label": "Visible acoustic/filtration claims grounded in CAD", "weight": 0.3 },
+    { "id": "launch_readiness", "label": "Ready for public hero placement without retouching", "weight": 0.3 }
+  ],
+  "map_reduce_inputs": {
+    "use_case": "persona-review",
+    "target": "examples/usecases/persona-panel-review/staged-render-v2.svg",
+    "items": ["skeptical-buyer", "design-critic", "principal-engineer"],
+    "issue": "44"
+  }
+}

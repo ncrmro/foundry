@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 360" width="640" height="360">
+  <rect width="640" height="360" fill="#f4f4f5"/>
+  <rect x="190" y="70" width="260" height="210" rx="8" fill="#d4d4d8" stroke="#52525b" stroke-width="2"/>
+  <circle cx="320" cy="175" r="72" fill="#a1a1aa" stroke="#3f3f46" stroke-width="2"/>
+  <circle cx="320" cy="175" r="24" fill="#52525b"/>
+  <text x="320" y="318" text-anchor="middle" font-family="system-ui, sans-serif" font-size="14" fill="#3f3f46">WSA-0043 · Wave 1 Initial CAD Preview (Unfinished Grille)</text>
+</svg>

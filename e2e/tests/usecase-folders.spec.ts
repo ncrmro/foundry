@@ -2,8 +2,9 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { validateDagV1 } from "../../scripts/validate-atif.mjs";
+import { validateAtifLeaf, validateDagV1 } from "../../scripts/validate-atif.mjs";
 import { validateMapReducePayload } from "../../scripts/validate-map-reduce.mjs";
+import { validatePersonaPanelPayload } from "../../scripts/validate-persona-panel.mjs";
 import { loadAuthEnv, loadRepoSpec } from "../src/env.js";
 import { expect, test } from "../src/fixtures.js";
 
@@ -32,7 +33,8 @@ async function upsertFile(opts: {
   message: string;
 }): Promise<void> {
   const url = `${opts.baseUrl}/api/v1/repos/${opts.owner}/${opts.repo}/contents/${opts.filePath}`;
-  const existing = await fetch(`${url}?ref=${encodeURIComponent(opts.branch)}`, {
+  const lookupRef = opts.createBranchFromMain ? "main" : opts.branch;
+  const existing = await fetch(`${url}?ref=${encodeURIComponent(lookupRef)}`, {
     headers: { Authorization: `token ${opts.token}` },
   });
   let sha: string | undefined;
@@ -83,6 +85,17 @@ test.describe("Self-Contained Use-Case Folders Injection", () => {
       if (fs.existsSync(payloadPath)) {
         const payload = JSON.parse(fs.readFileSync(payloadPath, "utf-8"));
         expect(validateMapReducePayload(payload), `${slug}/payload.json`).toEqual([]);
+      }
+      for (const wfFile of fs.readdirSync(dir).filter((f) => /^wave\d+-dispatch\.json$/.test(f))) {
+        const panelDoc = JSON.parse(fs.readFileSync(path.join(dir, wfFile), "utf-8"));
+        expect(validatePersonaPanelPayload(panelDoc), `${slug}/${wfFile}`).toEqual([]);
+      }
+      const atifDir = path.join(dir, "atif");
+      if (fs.existsSync(atifDir)) {
+        for (const af of fs.readdirSync(atifDir).filter((f) => f.endsWith(".atif.json"))) {
+          const atifDoc = JSON.parse(fs.readFileSync(path.join(atifDir, af), "utf-8"));
+          expect(validateAtifLeaf(atifDoc), `${slug}/atif/${af}`).toEqual([]);
+        }
       }
     }
 

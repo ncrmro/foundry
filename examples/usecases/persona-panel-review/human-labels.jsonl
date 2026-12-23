@@ -1,0 +1,2 @@
+{"judged_at":"2026-12-23T18:10:00Z","judge_id":"human-reviewer","benchmark":"workshop-to-marketing-panel","subject_sha":"wsa-0043-v1","asset_sha256":"ae18c5fa7fa43bff754164fb5c714a80ca4f5c216fc246d7095ed390a457b172","verdict":"REQUEST_CHANGES","score":0.60}
+{"judged_at":"2026-12-23T19:10:00Z","judge_id":"human-reviewer","benchmark":"workshop-to-marketing-panel","subject_sha":"wsa-0043-v2","asset_sha256":"3751194daae4eb7d7f136d098a5aeb2ffb1887f71b44b83b7c552d09a9c52cc3","verdict":"APPROVE","score":0.92}
