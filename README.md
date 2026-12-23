@@ -4,11 +4,30 @@ Declarative Forgejo + Actions stack, portable LCD workflows (`ATIF-v1.8` / `eval
 
 ## Documentation
 
+- [CONTRIBUTING.md](CONTRIBUTING.md) — Human contributor guide, local verification gates, and conventions (mirrors the auto-read agent contract in [AGENTS.md](AGENTS.md))
 - [docs/rfc-2119-requirements.md](docs/rfc-2119-requirements.md) — Core RFC 2119 requirements contract
 - [docs/action-platforms.md](docs/action-platforms.md) — Portable Lowest-Common-Denominator (LCD) Actions architecture & platform matrix
-- [docs/usecases.md](docs/usecases.md) — Verified workflows, ChatOps patterns, dual-node presence topology, multi-harness mapping, standardized benchmarks (B1/B2/B3), and downstream OS/services integration contract
+- [docs/usecases/](docs/usecases/README.md) — Standalone monotonic `USC-NNNN` use-case specifications
 - [docs/runbook.md](docs/runbook.md) — Grafana/Mimir OTEL queries, Keystone-agnostic Envoy AI Gateway / Codex / Kueue manifests, A/B measurement protocol, and DuckDB `httpfs` RustFS queries
-- [docs/changelog/](docs/changelog/) — Verified engineering changelogs and benchmark notes (latest: [RustFS, HAR/ATIF benchmarking, DuckDB sync & ZFS contract](docs/changelog/2026-12-23T003500Z-rustfs-har-duckdb-zfs-contract.md))
+- [docs/storage.md](docs/storage.md) — Single-bucket RustFS, ZFS compression ratios, Envoy edge compression, and OpenZFS 2.4 Fast Dedup guidance
+- [docs/ci-limits.md](docs/ci-limits.md) — Runner right-sizing matrix and CI resource budgets
+- [docs/changelog/](docs/changelog/) — Verified engineering changelogs and benchmark notes
+
+## Use Cases (`USC-NNNN`)
+
+| ID | Use Case | Document |
+| --- | --- | --- |
+| `USC-0001` | Verified Core Use Cases | [`USC-0001-core-use-cases.md`](docs/usecases/USC-0001-core-use-cases.md) |
+| `USC-0002` | ChatOps Pattern: `/slash` Commands & `@mentions` | [`USC-0002-chatops-slash-mentions.md`](docs/usecases/USC-0002-chatops-slash-mentions.md) |
+| `USC-0003` | Research DAG Map-Reduce as a "Free Eval" | [`USC-0003-research-dag-map-reduce.md`](docs/usecases/USC-0003-research-dag-map-reduce.md) |
+| `USC-0004` | Presence-Aware Dual-Node Topology & Multi-Harness Routing | [`USC-0004-presence-aware-dual-node-routing.md`](docs/usecases/USC-0004-presence-aware-dual-node-routing.md) |
+| `USC-0005` | Standardized Foundry Measurement Benchmarks | [`USC-0005-measurement-benchmarks.md`](docs/usecases/USC-0005-measurement-benchmarks.md) |
+| `USC-0006` | Daily Database → DuckDB Parquet Sync on RustFS | [`USC-0006-daily-duckdb-parquet-sync.md`](docs/usecases/USC-0006-daily-duckdb-parquet-sync.md) |
+| `USC-0007` | Downstream OS & Services Integration Contract | [`USC-0007-downstream-os-services-contract.md`](docs/usecases/USC-0007-downstream-os-services-contract.md) |
+| `USC-0008` | Constrained Hill Climbing & Automated RSI Guardrails | [`USC-0008-constrained-hill-climbing-rsi.md`](docs/usecases/USC-0008-constrained-hill-climbing-rsi.md) |
+| `USC-0009` | OCI Container Registry, Buildx Caching & Nix Binary Cache on RustFS | [`USC-0009-oci-registry-buildx-nix-cache.md`](docs/usecases/USC-0009-oci-registry-buildx-nix-cache.md) |
+| `USC-0010` | Code Reaper — Scheduled & Manual Dead-Code Hygiene | [`USC-0010-code-reaper.md`](docs/usecases/USC-0010-code-reaper.md) |
+| `USC-0011` | Retag-Only Container Image BOM, Provenance & Attestation | [`USC-0011-retag-image-bom-attestation.md`](docs/usecases/USC-0011-retag-image-bom-attestation.md) |
 
 ## Architecture
 
