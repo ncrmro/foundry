@@ -68,6 +68,7 @@ function validateIssuePayload(args: Record<string, unknown> | undefined): string
 test.describe("B3: JSON-Schema-Verified Issue Template via MCP", () => {
   test("creates schema-valid Forgejo issue on first try and verifies UI render", async ({
     fj,
+    e2eUser,
     page,
     evalModel,
   }, testInfo) => {
@@ -142,7 +143,7 @@ test.describe("B3: JSON-Schema-Verified Issue Template via MCP", () => {
       const res = await fetch(`${auth.url}/api/v1/repos/${repo.owner}/${repo.name}/issues`, {
         method: "POST",
         headers: {
-          Authorization: `token ${auth.token}`,
+          Authorization: `token ${e2eUser.token}`,
           "Content-Type": "application/json",
         },
         body: JSON.stringify({

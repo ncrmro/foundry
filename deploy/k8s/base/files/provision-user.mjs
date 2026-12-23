@@ -89,7 +89,32 @@ export async function ensureUser({
     }
   }
 
-  return { username, email, password: pw, created, repos };
+  // Mint a scoped personal API token for the provisioned user so Playwright tests
+  // never need `foundry-admin`'s token outside fixture setup/teardown.
+  let token = "";
+  const basicAuth = Buffer.from(`${username}:${pw}`).toString("base64");
+  const tokResp = await fetch(
+    `${baseUrl.replace(/\/+$/, "")}/api/v1/users/${encodeURIComponent(username)}/tokens`,
+    {
+      method: "POST",
+      headers: {
+        Accept: "application/json",
+        "Content-Type": "application/json",
+        Authorization: `Basic ${basicAuth}`,
+      },
+      body: JSON.stringify({
+        name: `e2e-${Date.now()}-${crypto.randomBytes(2).toString("hex")}`,
+        scopes: ["write:repository", "write:issue", "write:package", "read:user"],
+      }),
+      signal: AbortSignal.timeout(15_000),
+    }
+  );
+  if (tokResp.ok) {
+    const tokJson = await tokResp.json();
+    token = tokJson?.sha1 ?? "";
+  }
+
+  return { username, email, password: pw, token, created, repos };
 }
 
 async function main() {

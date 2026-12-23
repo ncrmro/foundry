@@ -13,6 +13,7 @@ export interface EnsureUserResult {
   username: string;
   email: string;
   password: string;
+  token: string;
   created: boolean;
   repos: string[];
 }
