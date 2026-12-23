@@ -1,0 +1,158 @@
+# Foundry Storage, Caching & Compression Architecture
+
+Foundry converges all durable state, CI evidence, container images, build caches, and analytical tables onto **two stateful primitives** — **One PostgreSQL + One RustFS** — tuned across three layers:
+
+1. **OS / ZFS Storage Layer** (block `recordsize`, at-rest compression, and `-nosnap` separation)
+2. **Object Store Layer** (purpose-isolated RustFS buckets + hot/cold ILM lifecycle rules)
+3. **Edge / Transport Layer** (Envoy Gateway `zstd`/`br`/`gzip` negotiation vs. presigned `SERVE_DIRECT` streaming)
+
+> Upstream Foundry manifests (`deploy/k8s/base/`) remain strictly OS- and platform-agnostic (`storageClassName`, ingress hostnames, and OIDC issuers are left unset and patched only in downstream Kustomize overlays). All empirical measurements below are drawn from local Foundry benchmarks (`pnpm bench:cache`, `scripts/bench-s3-artifacts.mjs`) and anonymized production cluster observations.
+
+---
+
+## 1. Consolidated 2-Primitive Storage Topology
+
+### A. One PostgreSQL Instance (Structured & Transactional State)
+
+| Database / Schema | Role |
+| --- | --- |
+| `forgejo` | Primary Forgejo application state (repos, issues, PRs, Actions runs, package metadata). |
+| `ducklake` | DuckLake ACID catalog (`ATTACH 'ducklake:postgres:...' (DATA_PATH 's3://foundry-lake/')`) for multi-writer Parquet tables. |
+| `foundry_ops` | Sub-10ms operational point lookups (queues, presence flags, release indexes). |
+| `attic` *(optional Tier 1)* | Metadata index if deploying Attic for chunk-deduplicated multi-tenant Nix caching. |
+
+### B. One RustFS Instance (Six Purpose-Isolated Buckets)
+
+| Bucket | Workload | Hot Tier (`nvme`) | ILM → Cold (`hdd`) | Expiry / GC | Delivery Path |
+| --- | --- | --- | --- | --- | --- |
+| `foundry` | Forgejo global object storage (LFS, attachments, archives) | Snapshot-backed `nvme` | `14d` (`hdd`) | Durable | Proxied via Forgejo / Envoy |
+| `foundry-pages` | Playwright evidence, HTML reports, HAR (`content: "omit"`), ATIF-v1.8 JSON, screenshots | Snapshot-backed `nvme` | `14d` (`hdd`) | Retain per policy | **Raw in RustFS + Envoy edge compression** (`SERVE_DIRECT=false`) |
+| `foundry-lake` | Date-partitioned Parquet (`dt=YYYY-MM-DD`), 30s Silver metrics, DuckLake data | Snapshot-backed `nvme` | `30d` (`hdd`) | Retain per policy | Direct DuckDB `httpfs` (`read_parquet`) |
+| `foundry-registry` | First-party Forgejo OCI Container Registry (`FORGEJO__storage.packages__MINIO_BUCKET`) | `nvme-nosnap` | `14d` (`hdd-nosnap`) | Forgejo package cleanup | **`zstd` layers + `SERVE_DIRECT=true`** on direct cluster networks (`false` behind single Envoy ingress) |
+| `foundry-mirror` | Multi-upstream OCI pull-through mirror (`registry:3.0.0`: `docker.io`, `ghcr.io`, `quay.io`, `gcr.io`, `registry.k8s.io`) | `nvme-nosnap` | **`5d`** (`hdd-nosnap`) | **`120d`** | `REGISTRY_STORAGE_REDIRECT_DISABLE=true` (`proxy.ttl: 0`) |
+| `foundry-cache` | Ephemeral CI caches: `buildx/` (`type=s3` default) and `nix/` (signed Nix S3 binary cache) | `nvme-nosnap` | **`7d`** (`buildx/`) / **`14d`** (`nix/`) | **`30d`** (`buildx/`) / **`90d`** (`nix/`) | Direct S3 (`use_path_style=true`, `compression=zstd`) |
+| `pg-backups` | PostgreSQL WAL archives and base backups (e.g., CloudNativePG / `pgBackRest`) | Snapshot-backed `nvme` / `hdd` | Immediate cold | Per RPO/RTO policy | Direct S3 |
+
+> **RustFS `1.0.7` ILM Warmup Rule (Production Finding):** Always warm up each cold bucket with a single retried `PUT`/`DELETE` object and execute `rc ilm tier add` *before* `rc quota set` so RustFS does not return a one-time `503 SlowDown` to `rustfs-hot`'s non-retrying tier probe.
+
+---
+
+## 2. ZFS Dataset Separation & Measured Compression Ratios
+
+Match each PVC's ZFS `recordsize`, compression algorithm, and snapshot policy to its I/O profile. **Never put ephemeral caches on snapshot-backed datasets** — periodic ZFS snapshots pin deleted/expired blocks and defeat ILM reclamation.
+
+### A. Recommended ZFS StorageClass Matrix
+
+| Logical PVC | ZFS `recordsize` | Media Tier | Snapshot Policy | ZFS Compression | Rationale |
+| --- | ---: | --- | --- | --- | --- |
+| `postgres-data` | `8K` | NVMe | Snapshotted | `lz4` | Matches PostgreSQL 8 KiB random-I/O pages; minimal write amplification. |
+| `forgejo-data` | `128K` | NVMe | Snapshotted | `zstd` | Git packfiles, SQLite/local state, small attachments. |
+| `rustfs-data` (durable) | `1M` | NVMe | Snapshotted | `zstd` | `foundry`, `foundry-pages`, `foundry-lake`; transparent at-rest compression for raw JSON/HAR/HTML. |
+| `rustfs-hot-cache` | `1M` | NVMe | **`-nosnap`** | `off` (or `lz4` early-abort) | `foundry-registry`, `foundry-mirror`, `foundry-cache`; pre-compressed `zstd` OCI/NAR blobs. |
+| `rustfs-cold-cache` | `1M` | HDD | **`-nosnap`** | `off` (or `lz4` early-abort) | Cold archival target for ILM-transitioned OCI/Buildx/Nix blobs. |
+
+### B. Live Anonymized ZFS Observations (Production NVMe Pool)
+
+Real `zfs list -o compression,recordsize,compressratio,used,logicalused` measurements from an active Linux workstation/cluster NVMe pool:
+
+| Workload Dataset | ZFS Codec | `recordsize` | Observed Ratio | Logical → Physical | Storage Saved |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Nix store (`/nix`) | `zstd` | `128K` | **`2.22×`** | `165 GiB → 86.4 GiB` | `78.6 GiB` (`47.6%`) |
+| Rootless container storage | `zstd` | `128K` | **`2.17×–2.36×`** | `372 GiB → 213 GiB` | `159 GiB` (`42.7%`) |
+| Containerd ZFS snapshots | `lz4` | `128K` | **`1.96×`** | `62.6 GiB → 35.5 GiB` | `27.1 GiB` (`43.3%`) |
+| Developer build/eval cache | `zstd` | `128K` | **`2.37×`** | `83.6 GiB → 40.6 GiB` | `43.0 GiB` (`51.4%`) |
+| Pre-compressed binary / model `-nosnap` PVC | `lz4` | `128K` | **`1.00×`** | `79.0 GiB → 78.9 GiB` | `0.1 GiB` (`0.1%`) |
+
+**Takeaway:** Uncompressed text, code, Nix stores, and unpacked container rootfses achieve **`2.0×–2.4×`** transparent savings on ZFS `zstd`, whereas pre-compressed binary/OCI/model PVCs achieve **`1.00×`** — confirming that `foundry-registry`, `foundry-mirror`, and `foundry-cache` should use **`1M` records + `compression=off` (or `lz4` early-abort) on `-nosnap` datasets**.
+
+---
+
+## 3. Compression & Delivery Path Evaluation (Measured Data)
+
+### A. Live Local RustFS Benchmark (`pnpm bench:cache`)
+
+Measured via [scripts/bench-cache-compression.mjs](../scripts/bench-cache-compression.mjs) against local RustFS (`127.0.0.1:9000`, `foundry-cache` bucket), including SigV4 presigned URL GET verification (`SERVE_DIRECT=true` simulation):
+
+| Workload | Codec | Wire Ratio | Compress | Decompress | RustFS PUT | Total Write (Compress + PUT) | Presigned GET (`HTTP 200`) |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| **Forgejo Text / HAR / ATIF** (`2.07 MiB`) | **`raw`** *(ZFS at rest)* | `1.00×` | `0.0 ms` | `0.0 ms` | `38.6 ms` | **`38.6 ms`** (**`1.81×` faster** than `gzip-6`) | `15.2 ms` (`Content-Encoding: none`) |
+| **Forgejo Text / HAR / ATIF** (`2.07 MiB`) | `gzip-6` | `3.34×` | `55.2 ms` (`37.5 MB/s`) | `10.6 ms` (`196.1 MB/s`) | `14.6 ms` | `69.8 ms` | `4.6 ms` |
+| **Forgejo Text / HAR / ATIF** (`2.07 MiB`) | `zstd-1` | `41.89×` | `10.0 ms` (`206.2 MB/s`) | `3.8 ms` (`544.0 MB/s`) | `7.6 ms` | `17.6 ms` | `1.5 ms` |
+| **Forgejo Text / HAR / ATIF** (`2.07 MiB`) | `zstd-3` | `63.07×` | `6.3 ms` (`328.6 MB/s`) | `5.0 ms` (`416.0 MB/s`) | `8.2 ms` | `14.5 ms` | `1.2 ms` |
+| **OCI Layer / Nix NAR** (`7.63 MiB`, 70/30 mix) | `raw` | `1.00×` | `0.0 ms` | `0.0 ms` | `63.2 ms` | `63.2 ms` | `29.9 ms` |
+| **OCI Layer / Nix NAR** (`7.63 MiB`, 70/30 mix) | `gzip-6` | `1.96×` | `189.4 ms` (`40.3 MB/s`) | `32.6 ms` (`233.8 MB/s`) | `47.0 ms` | `236.4 ms` | `11.0 ms` |
+| **OCI Layer / Nix NAR** (`7.63 MiB`, 70/30 mix) | **`zstd-1`** | **`3.25×`** | **`9.4 ms` (`815.7 MB/s`)** | **`7.0 ms` (`1,093.4 MB/s`)** | **`25.7 ms`** | **`35.1 ms`** (**`6.7×` faster** than `gzip-6`) | **`6.9 ms`** (**`4.3×` faster** than `raw`) |
+| **OCI Layer / Nix NAR** (`7.63 MiB`, 70/30 mix) | **`zstd-3`** | **`3.28×`** | **`14.9 ms` (`513.1 MB/s`)** | **`6.7 ms` (`1,142.4 MB/s`)** | **`25.9 ms`** | **`40.8 ms`** (**`5.8×` faster** than `gzip-6`) | **`7.2 ms`** (**`4.2×` faster** than `raw`) |
+
+### B. Playwright HAR Size Reduction & DuckDB `httpfs` Queryability (`scripts/bench-s3-artifacts.mjs`)
+
+- Switching Playwright `recordHar` from embedded bodies to `{ mode: "minimal", content: "omit" }` shrunk a single Forgejo `network.har` **78×** (`4.7 MB → 60 KB`) and a full multi-test text corpus **76×** (`24.0 MB → 314 KB`).
+- Storing text artifacts raw (`ASSET_COMPRESS_TEXT=none`) lets DuckDB `v1.5.4` `httpfs` query `s3://foundry-pages/.../*.har` and `*.atif.json` with **zero compression flags** in **`102 ms`**, while pre-gzipping breaks plain `read_json_auto(...)` unless `compression='gzip'` is passed on every query.
+
+### C. Envoy Gateway Edge Compression Probe (Live Production Finding)
+
+A live `curl` probe against an Envoy-fronted Forgejo HTML page (`76,854 B`) across `Accept-Encoding: identity`, `gzip`, `br`, and `zstd` revealed:
+
+| `Accept-Encoding` | HTTP Status | `Content-Encoding` | Wire Bytes | TTFB | Total |
+| --- | ---: | --- | ---: | ---: | ---: |
+| `identity` | `200` | *(none)* | `76,854 B` | `32.5 ms` | `37.7 ms` |
+| `gzip` | `200` | *(none)* | `76,852 B` | `17.8 ms` | `20.9 ms` |
+| `br` | `200` | *(none)* | `76,852 B` | `18.4 ms` | `21.7 ms` |
+| `zstd` | `200` | *(none)* | `76,852 B` | `16.8 ms` | `19.8 ms` |
+
+**Critical Operational Finding:** Envoy Gateway does **not** compress HTTP responses by default — without an explicit `BackendTrafficPolicy` `compression` filter on the Forgejo and `foundry-pages` `HTTPRoute`s, HTML/JSON/HAR traffic crosses WireGuard/Headscale L3 VPNs completely uncompressed. Downstream overlays **MUST** attach a `BackendTrafficPolicy` enabling `zstd`, `brotli`, and `gzip` for text MIME types (`text/*`, `application/json`, `application/javascript`, `image/svg+xml`) while skipping already-compressed binary MIME types (`application/octet-stream`, `application/zstd`, `image/png`, `video/webm`).
+
+### D. Path Negotiation Decision Matrix
+
+| Object Class | In-Bucket Format | ZFS Dataset | Envoy / Presigned Path |
+| --- | --- | --- | --- |
+| **Forgejo Artifacts, HAR, ATIF, HTML** (`foundry-pages`) | **Raw** (`ASSET_COMPRESS_TEXT=none`) | `1M`, `zstd`, snapshotted | **`SERVE_DIRECT=false`** → Envoy Gateway `BackendTrafficPolicy` negotiates `zstd`/`br`/`gzip` on the way out; DuckDB reads raw directly. |
+| **OCI Images & Buildx `type=s3` Cache** (`foundry-registry`, `foundry-cache/buildx`) | **Pre-compressed `zstd`** (`compression=zstd,oci-mediatypes=true,force-compression=true`) | `1M`, `off`, **`-nosnap`** | **`SERVE_DIRECT=true`** on direct cluster networks (`6.9–7.2 ms` presigned RustFS stream, zero Forgejo/Envoy CPU); `false` when RustFS is private behind Envoy. |
+| **Nix Binary Cache** (`foundry-cache/nix`) | **Pre-compressed `.nar.zst`** (`compression=zstd&write-nar-listing=1&ls-compression=zstd`) | `1M`, `off`, **`-nosnap`** | Direct HTTPS/S3 GET (`nix-cache-info` verified live at `15.6 ms` TTFB, `HTTP/2 200`); Envoy skips re-compressing `application/octet-stream`. |
+
+---
+
+## 4. Consolidated OCI Distribution & Buildx `type=s3` Default
+
+### A. 3-Layer OCI Stack (Zero Storage Sprawl)
+1. **Node-to-Node P2P (Spegel DaemonSet):** Shares warm container layers between sibling Kubernetes nodes over cluster LAN/VPN with zero RustFS traffic.
+   - *Containerd `2.4.1` regression rule:* Configure `snapshotter = "zfs"`, retained compressed content, and registry mirror paths under the v4 `io.containerd.cri.v1.images` table (legacy v2 CRI tables can silently fall back to `overlayfs`).
+2. **Pull-Through Mirror (`registry:3.0.0` → `foundry-mirror`):** Proxies `docker.io`, `ghcr.io`, `quay.io`, `gcr.io`, and `registry.k8s.io` into RustFS (`5d` hot → `120d` cold expiry). Locally enabled via `docker compose -f deploy/compose/compose.yaml --profile mirror up -d`.
+3. **First-Party Registry (Forgejo OCI → `foundry-registry`):** Isolates org packages and release images from Git/LFS (`foundry`).
+
+### B. Why `type=gha` Breaks on Forgejo Actions & Why `type=s3` Is the Default
+- **v1 sunset vs. Twirp v2 mismatch:** BuildKit `>= v0.20` / Buildx `>= v0.21` (`docker/build-push-action@v6+`) require GitHub's Cache Service v2 (`ACTIONS_RESULTS_URL` + Twirp SAS). Forgejo's runner cache server implements legacy v1 (`ACTIONS_CACHE_URL`) and stores blobs on runner-local disk (`0%` hit rate across ephemeral K8s runner pods).
+- **Foundry default:** `deploy/compose/bootstrap.mjs` exports `BUILDX_CACHE_DRIVER=s3`, `BUILDX_CACHE_FROM`, and `BUILDX_CACHE_TO` targeting `foundry-cache/buildx` (`use_path_style=true,mode=max,compression=zstd`). Use `type=registry` (`foundry-registry`) only when a job cannot hold S3 credentials and must authenticate solely via `FORGEJO_TOKEN`. Both require `driver: docker-container` or `kubernetes`.
+
+---
+
+## 5. Nix Binary Cache & Attic Evolution (Anonymized Fleet Eval)
+
+Multi-week operational evaluation comparing host peer caches (`:5000`), shared-daemon PVCs, Attic, and direct RustFS S3 binary caching:
+
+1. **Direct RustFS S3 (`Tier 0`) is the simplest reliable baseline:** Replacing peer caches and shared-daemon Nix PVCs (retired due to cross-job store contention) with a signed RustFS bucket (`100 GiB` `nvme-nosnap` hot → `14d` ILM cold, anonymous object-read only, no bucket listing) eliminated daemon maintenance while serving all fleet hosts.
+2. **Strict CI credential boundary:** Disposable Kata/microVM PR jobs run with private scratch stores and never receive signing keys or S3 write tokens; only protected `main` publish jobs sign and push closures.
+3. **Real closure verification gate:** Reaching `/nix-cache-info` (`HTTP 200`) does not prove cache readiness — verify by running `nix copy --from` on a real published closure into a fresh local store trusting *only* the committed cache public key.
+4. **Attic (`Tier 1`, Same 2 Primitives):** Layer Attic on Foundry's existing PostgreSQL (`attic` DB) + RustFS (`foundry-cache` bucket) only when you need content-defined NAR chunk deduplication across high-churn flake rebuilds, automatic LRU GC, or scoped JWT push tokens for untrusted CI jobs.
+
+---
+
+## 6. Reproducing These Benchmarks
+
+```bash
+# 1. Start local RustFS + Forgejo and export BUILDX_CACHE_* + bucket vars
+pnpm bootstrap
+
+# 2. Benchmark raw vs gzip-6 vs zstd-1 vs zstd-3 + SigV4 presigned GET on RustFS
+pnpm bench:cache
+
+# 3. Benchmark Playwright HAR/ATIF upload modes + DuckDB httpfs query latency
+node scripts/bench-s3-artifacts.mjs
+
+# 4. Probe Envoy edge compression on any deployed HTTPRoute
+for enc in identity gzip br zstd; do
+  curl -sS -o /dev/null -H "Accept-Encoding: $enc" \
+    -w "enc=$enc http=%{http_code} ce=%header{content-encoding} bytes=%{size_download} total=%{time_total}s\n" \
+    "https://forgejo.foundry.example.internal/explore/repos"
+done
+```
