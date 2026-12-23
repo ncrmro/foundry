@@ -29,7 +29,9 @@
         "src/legacy-unused.js": "// @foundry-reaper: dead-code\n// Deprecated helper seeded for scheduled/manual Code Reaper cleanup verification.\nexport function deprecatedNoop() {\n  return null;\n}\n"
       },
       "file_refs": {
-        ".forgejo/workflows/code-reaper.yaml": "code-reaper.yaml"
+        ".forgejo/workflows/code-reaper.yaml": "code-reaper.yaml",
+        ".forgejo/workflows/pages-publish.yaml": "pages-publish.yaml",
+        ".forgejo/workflows/repos-audit.yaml": "repos-audit.yaml"
       }
     },
     {
@@ -59,7 +61,10 @@
       },
       "file_refs": {
         ".forgejo/workflows/research-dag.yaml": "research-dag.yaml",
-        ".forgejo/workflows/adversarial-prompt-review.yaml": "adversarial-prompt-review.yaml"
+        ".forgejo/workflows/adversarial-prompt-review.yaml": "adversarial-prompt-review.yaml",
+        ".forgejo/workflows/pages-publish.yaml": "pages-publish.yaml",
+        ".forgejo/workflows/buildx-oci.yaml": "buildx-oci.yaml",
+        ".forgejo/workflows/nix-build-and-cache.yaml": "nix-build-and-cache.yaml"
       }
     }
   ]
