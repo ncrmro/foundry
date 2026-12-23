@@ -58,7 +58,8 @@
         ".forgejo/ISSUE_TEMPLATE/contemporary-research.yaml": "name: Contemporary Research (2-Stage Brief)\ndescription: Launch the fast 2-stage Contemporary Research DAG (scan -> brief) with ATIF-v1.8 evidence\ntitle: \"RQ [Contemporary]: \"\nlabels: [\"research-question\", \"dag:contemporary-research\"]\nbody:\n  - type: textarea\n    id: question\n    attributes:\n      label: Contemporary Question\n      placeholder: What current ecosystem or tooling question needs a rapid landscape brief?\n    validations:\n      required: true\n  - type: dropdown\n    id: data_boundary\n    attributes:\n      label: Data Boundary\n      options:\n        - sanitized-external-ok\n        - self-hosted-only\n    validations:\n      required: true\n  - type: textarea\n    id: acceptance\n    attributes:\n      label: Done When (Acceptance Criteria)\n      placeholder: Concise brief, ATIF-v1.8 trajectory, and human review criteria\n    validations:\n      required: true\n"
       },
       "file_refs": {
-        ".forgejo/workflows/research-dag.yaml": "research-dag.yaml"
+        ".forgejo/workflows/research-dag.yaml": "research-dag.yaml",
+        ".forgejo/workflows/adversarial-prompt-review.yaml": "adversarial-prompt-review.yaml"
       }
     }
   ]

@@ -20,6 +20,7 @@
     "test:e2e:lighthouse": "pnpm --filter @foundry/e2e test:lighthouse",
     "test:e2e:release": "pnpm --filter @foundry/e2e test:release",
     "test:e2e:evals": "pnpm --filter @foundry/e2e test:evals",
+    "adversarial:dispatch": "pnpm --filter @foundry/e2e exec playwright test --project=chromium tests/adversarial-prompt-dispatch.spec.ts",
     "smoke": "./scripts/smoke.sh",
     "typecheck": "pnpm --filter @foundry/e2e typecheck"
   }

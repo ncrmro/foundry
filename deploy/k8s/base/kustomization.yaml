@@ -27,3 +27,4 @@ configMapGenerator:
       - code-reaper.yaml=files/code-reaper.yaml
       - workshop-release.yaml=files/workshop-release.yaml
       - marketing-release.yaml=files/marketing-release.yaml
+      - adversarial-prompt-review.yaml=files/adversarial-prompt-review.yaml
