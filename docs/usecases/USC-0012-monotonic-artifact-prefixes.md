@@ -1,61 +1,114 @@
 # USC-0012: Issue-Anchored Monotonic Artifact IDs
 
-Every engineering team already relies on three proven conventions:
+Give every durable artifact (a document, a CAD assembly, an eval, a campaign) a short, permanent ID by opening an issue and putting a typed prefix in front of its number: issue `#43` becomes `WSA-0043`. There is no ID registry or custom allocator.
 
-1. **Forge issue & PR numbers (`#42`):** GitHub and Forgejo assign every issue and pull request from a single, strictly monotonic per-repository integer sequence.
-2. **Jira-style typed IDs (`PROJ-1234`, `ENG-0042`):** Short uppercase prefixes make an identifier's domain and artifact type obvious at a glance.
-3. **Conventional commits (`feat(WSA-0043): ...`, `Refs #43`, `Closes #42`):** Scoped commit subjects and issue trailers tie code changes, reviews, releases, and artifacts together in plain Git history.
+## Three patterns you already know
 
-Foundry combines these three patterns into one zero-coordination convention: **`<PREFIX>-NNNN`**, where `NNNN` is the zero-padded Forgejo issue (or PR) number from the owning repository.
+| Habit | Example | What it contributes |
+| --- | --- | --- |
+| GitHub / Forgejo issue numbers | `#42` | Issues and pull requests share one increasing integer sequence per repo |
+| Jira-style typed ticket IDs | `PROJ-1234`, `ENG-0042` | Short, scannable, memorable name that carries an artifact type |
+| Conventional Commits & trailers | `feat(WSA-0043): ...`, `Refs #43`, `Closes #42` | Permanent link from plain Git history back to the work |
 
-## Trigger & Flow
+Combined, they give one rule:
 
-1. **Mint via Forgejo issue or PR:** Opening an issue in a repository atomically reserves the next integer (`#42`, `#43`, …). No central counter file, spreadsheet, or lock service is needed, and parallel branches never collide on the next ID.
-2. **Attach a typed prefix:** Pair the zero-padded integer with the repository's artifact prefix (`0042`, expanding naturally past `9999`) so file trees, S3 keys, and SQL results sort lexically.
-3. **Share one sequence across multiple prefixes in a repo:** Because all issues and PRs in a repository draw from the same monotonic counter, one repository can publish multiple distinct artifact types without ever colliding. For example, in `workshop`:
-   - Issue `#42` (a COTS component request) mints **`WCT-0042`**.
-   - Issue `#43` (a custom mechanical assembly) mints **`WSA-0043`**.
-   - Non-contiguous numbers within a single prefix are expected—uniqueness is guaranteed by the forge counter, not by manual renumbering.
+```text
+<PREFIX>-NNNN  =  artifact type  +  zero-padded issue number
+WSA-0043       =  workshop assembly, tracked in issue #43
+```
 
-## Per-Repository Prefix Map
+The forge allocates the number when the issue opens, so parallel branches, people, and agents never race for "the next ID".
 
-Each repository owns its own counter and one or more typed prefixes:
+## Many prefixes, one sequence
 
-| Repository  | Prefix(es)     | Artifact Type                                      | Example IDs            |
-| ----------- | -------------- | -------------------------------------------------- | ---------------------- |
-| `foundry`   | `USC-`         | Reference use-case specifications                  | `USC-0012`             |
-| `research`  | `RQ-`          | Research questions & evidence bundles              | `RQ-0018`              |
-| `wiki`      | `WK-`          | Canonical knowledge-base & ontology entries        | `WK-0104`              |
-| `product`   | `PRD-`         | Product requirements & feature specifications      | `PRD-0027`             |
-| `workshop`  | `WSA-`, `WCT-` | Hardware assemblies (`WSA-`) & COTS parts (`WCT-`) | `WCT-0042`, `WSA-0043` |
-| `evals`     | `EV-`          | Benchmark suites, rubrics & evaluation runs        | `EV-0055`              |
-| `marketing` | `MKT-`         | Campaign briefs, launches & creative deliverables  | `MKT-0019`             |
-| `website`   | `WEB-`         | Site releases, landing pages & content drops       | `WEB-0031`             |
+A repository can use several prefixes because they all share its issue/PR counter. In `workshop`, `WCT-` marks commercial off-the-shelf (COTS) parts and `WSA-` marks assemblies:
 
-## End-to-End Artifact Mapping
+| Forge number | What it is | Artifact ID |
+| --- | --- | --- |
+| `#42` | Issue: add a linear bearing to the parts library | `WCT-0042` |
+| `#43` | Issue: design a camera slider using that bearing | `WSA-0043` |
+| `#44` | PR: add the bearing model (`Closes #42`) | none |
+| `#45` | Issue: design a wall bracket | `WSA-0045` |
 
-Using the same `<PREFIX>-NNNN` token from issue creation through analytics eliminates translation tables between tools:
+`WCT-0043` and `WSA-0042` are never issued: each number belongs to one issue, and each issue names at most one artifact. Implementing PRs mint no ID. Gaps such as `0044` are normal—IDs increase monotonically, but they are not consecutive.
 
-- **Git paths & conventional commits:** Directories and commit scopes embed the ID directly (`library/WCT-0042-m3-insert/`, `projects/WSA-0043-enclosure/`):
-  ```text
-  feat(WCT-0042): model M3 heat-set brass insert (Closes #42)
-  feat(WSA-0043): mount enclosure lid with WCT-0042 bosses (Refs #42, Closes #43)
-  ```
-- **Immutable Git LFS & Forgejo Release Assets:** Heavy binaries (STEP/STL meshes, rendered media, datasets) are published once under tagged releases—such as `releases/download/WSA-0043-v1.0.0/assembly.step`—or tracked in Git LFS, then referenced by immutable URL and digest from downstream repositories instead of duplicating binaries across Git histories.
-- **Static preview pages & OIDC write scoping:** Forgejo Actions publishes rendered HTML/PNG previews to the single RustFS `foundry` bucket at two predictable paths:
-  - `pages/<owner>/<repo>/<PREFIX>-NNNN/` — latest preview for a specific artifact.
-  - `pages/<owner>/<repo>/runs/<run_id>/` — immutable per-run snapshot.
-  Per-repository OIDC claims scope credentials to `pages/<owner>/<repo>/*`, preventing any workflow from overwriting another repository's artifacts.
-- **Direct DuckDB `httpfs` analytics:** Because `ATIF-v1.8` traces (`atif*.json`) are stored uncompressed in RustFS under those same prefixes, DuckDB queries them directly over S3 with zero ETL or decompression flags:
-  ```sql
-  SELECT artifact_id, status, duration_ms
-  FROM read_json_auto('s3://foundry/pages/*/*/EV-*/atif*.json')
-  ORDER BY artifact_id;
-  ```
+## Prefixes by repository
+
+| Repository | Prefix | Artifact | Example |
+| --- | --- | --- | --- |
+| `wiki` | `WIK-` | Concept or reference entry | `WIK-0018` |
+| `product` | `PRD-` | Product requirements document | `PRD-0027` |
+| `marketing` | `MKT-` | Campaign or launch brief | `MKT-0031` |
+| `workshop` | `WCT-` | COTS part | `WCT-0042` |
+| `workshop` | `WSA-` | Assembly | `WSA-0043` |
+| `website` | `WEB-` | Page or post | `WEB-0056` |
+| `research` | `RQ-` | Research question | `RQ-0012` |
+| `evals` | `EV-` | Evaluation | `EV-0064` |
+| `foundry` | `USC-` | Use case | `USC-0012` |
+
+Prefixes other than `USC-`, `WSA-`, and `WCT-` are suggestions; list the ones you choose once in each repo's `README.md`. Distinct prefixes keep short IDs unambiguous across repos; if two repos share a prefix, qualify with `<owner>/<repo>` (e.g., `org/workshop` `WSA-0043`).
+
+Foundry's `USC-` series uses the same format but takes the next number in its documentation index, so `USC-0012` does not imply issue `#12`. A repo with an existing hand-numbered series can keep it, or perform a one-time cutover to issue-anchored numbering only after confirming its next issue number is strictly above the highest ID in use.
+
+## Flow
+
+1. **Open an issue** and note its number, for example `#43`.
+2. **Derive the ID** with `printf 'WSA-%04d\n' 43` (minimum width 4; `#12345` becomes `WSA-12345`).
+3. **Create the path and commit** using the ID:
+
+   ```text
+   library/WCT-0042-linear-bearing/
+   projects/WSA-0043-camera-slider/
+
+   feat(WSA-0043): add camera slider assembly
+
+   Uses WCT-0042 for the carriage bearing.
+   Refs #43
+   ```
+
+4. **Merge with `Closes #43`** when the artifact is complete. Later revisions keep the same ID.
+
+Keep `#43` alongside the typed ID: forges auto-link `#43`, while `WSA-0043` is what people read and search (`git log --grep='WSA-0043'` works in any clone of the repo).
+
+## Where the ID goes
+
+| Surface | Location | Lifetime |
+| --- | --- | --- |
+| Git source | `projects/WSA-0043-<slug>/` or `library/WCT-0042-<slug>/` | Versioned |
+| Large source files | Git LFS objects, addressed by SHA-256 | Immutable per object |
+| Release assets | `releases/download/WSA-0043-v1.0.0/<file>` | Immutable by convention |
+| Artifact preview | `pages/<owner>/<repo>/WSA-0043/` | Updated in place |
+
+- **Reference binaries instead of copying them.** Downstream documents or web pages link to the `WSA-0043-v1.0.0` release asset and record its `sha256`. Publish fixes as `WSA-0043-v1.0.1`; never replace a published asset.
+- **Scope writes by repository.** A workflow exchanges its OIDC identity for short-lived credentials limited to `pages/<owner>/<repo>/*` (covering both artifact previews and per-run evidence under `pages/<owner>/<repo>/runs/<run_id>/`). A `workshop` job cannot write to another repo's pages—the ID is a name, not a permission.
+
+## Query by ID
+
+`ATIF-v1.8` traces are stored uncompressed in the single RustFS bucket, `foundry`. With `httpfs` and S3 credentials configured, DuckDB recovers both repository and artifact ID directly from the object path:
+
+```sql
+SELECT
+  regexp_extract(filename, 'pages/([^/]+/[^/]+)/', 1) AS repo,
+  regexp_extract(filename, '/([A-Z]+-[0-9]{4,})/', 1) AS artifact_id,
+  count(*) AS traces
+FROM read_json_auto(
+  's3://foundry/pages/**/atif*.json',
+  filename = true, union_by_name = true
+)
+WHERE regexp_matches(filename, '/[A-Z]+-[0-9]{4,}/')
+GROUP BY repo, artifact_id
+ORDER BY repo, artifact_id;
+```
+
+Traces under `pages/<owner>/<repo>/runs/<run_id>/` have no artifact ID in their path; attribute them by recording `extra.artifact_id` inside the trace or linking from the artifact preview page.
+
+## Rules that keep IDs stable
+
+- **One issue, one artifact.** If the work splits, open another issue.
+- **Never renumber or reuse.** Mark retired artifacts as superseded and link to the replacement.
+- **Keep the ID when titles change.** Slugs can change; `WSA-0043` cannot.
+- **Preserve IDs across moves.** Transferring an issue may assign a new number; keep the original artifact ID and link both issues.
 
 ## Operational Value
 
-- **Zero coordination overhead:** Forgejo's native issue/PR sequence eliminates manual numbering conflicts across parallel contributors and agents.
-- **Single join key everywhere:** One readable token (`WSA-0043`) links Forgejo issues, `git log` history, immutable release assets, RustFS preview URLs, and DuckDB SQL queries.
-- **Clear security boundaries:** Prefixing object keys with `<owner>/<repo>/<PREFIX>-NNNN/` aligns human navigation directly with per-repo OIDC write policies.
-- **No external tracker required:** Teams get Jira-style typed traceability using only Forgejo, Git, RustFS, and DuckDB.
+Given any single issue, commit, release asset, preview page, or trace carrying the ID, every other artifact is one plain search away. A new repository joins simply by listing its prefix in `README.md`—with nothing to install or register centrally.
