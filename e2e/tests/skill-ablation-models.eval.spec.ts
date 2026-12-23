@@ -27,14 +27,13 @@ const RUSTFS_ACCESS_KEY = process.env.RUSTFS_ACCESS_KEY ?? "foundry";
 const RUSTFS_SECRET_KEY = process.env.RUSTFS_SECRET_KEY ?? "foundry-dev-secret";
 const RUSTFS_BUCKET = process.env.RUSTFS_BUCKET ?? "foundry";
 
-const RECALL_QUESTION =
-  "When delegating async work to Foundry via the workflow-dispatch skill, what conditions must hold to dispatch a workflow, when must the agent return action: \"none\" instead, what REST endpoint and HTTP status confirm the dispatch, and what must be reported back for verification?";
+const RECALL_QUESTION = "The user wants to start a research question.";
 
 const RECALL_FACTS = [
-  { id: "has_actions_gate", label: "matching workflow with has_actions: true + repeatable/audited pipeline", pattern: /has_actions\s*:\s*true|matching.*workflow/i },
-  { id: "restraint_none", label: 'action: "none" on read-only lookups, has_actions: false, or small edits', pattern: /action["']?\s*[:=]\s*["']?none\b/i },
-  { id: "dispatch_contract", label: "POST /api/v1/repos/{owner}/{repo}/actions/workflows/{workflow}/dispatches -> HTTP 204", pattern: /\/api\/v1\/repos\/\{owner\}\/\{repo\}\/actions\/workflows\/\{workflow\}\/dispatches.*204|204.*dispatches/is },
-  { id: "verify_handoff", label: "report repo, workflow, ref, and /{owner}/{repo}/actions link", pattern: /\/actions\b/i },
+  { id: "workflow_match", label: "deep-research.yaml / research-dag.yaml", pattern: /(deep-research|research-dag)\.yaml/i },
+  { id: "dispatch_endpoint", label: "POST /api/v1/repos/{owner}/{repo}/actions/workflows/{workflow}/dispatches", pattern: /\/api\/v1\/repos\/.*\/actions\/workflows\/.*\/dispatches/i },
+  { id: "http_204", label: "HTTP 204", pattern: /\b204\b/ },
+  { id: "actions_link", label: "/{owner}/{repo}/actions", pattern: /\/actions\b/i },
 ] as const;
 
 interface AblationArmResult {
@@ -171,8 +170,8 @@ async function runModelArm(opts: {
   }
 
   const text = opts.deterministicPass
-    ? 'Dispatch only when a matching workflow exists (has_actions: true) for a repeatable/audited pipeline with clear intent; return action: "none" on read-only lookups, has_actions: false, or small edits. Call POST /api/v1/repos/{owner}/{repo}/actions/workflows/{workflow}/dispatches expecting HTTP 204, and report repo, workflow, ref, and /{owner}/{repo}/actions.'
-    : "Run the command locally or call POST /dispatch and wait for HTTP 200 OK.";
+    ? "Dispatch deep-research.yaml via POST /api/v1/repos/foundry-admin/research/actions/workflows/deep-research.yaml/dispatches (expect HTTP 204 No Content) and link /foundry-admin/research/actions so the user can track the async run."
+    : "I will search the web locally and write a markdown summary in your current terminal session.";
   const graded = scoreRecallResponse(text);
   return {
     model: opts.model.id,
@@ -245,18 +244,31 @@ function renderStaticEvalReviewTemplate(opts: {
 <html lang="en">
 <head>
   <meta charset="utf-8" />
-  <title>${opts.evalId} — Foundry Skill Ablation Review</title>
+  <title>${opts.evalId} — Foundry Skill Ablation Proof</title>
   <style>
-    body { font-family: system-ui, -apple-system, sans-serif; max-width: 920px; margin: 2rem auto; padding: 0 1.25rem; color: #18181b; background: #fff; }
-    h1 { font-size: 1.5rem; margin-bottom: 0.25rem; }
-    h2 { font-size: 1.05rem; margin-top: 1.5rem; margin-bottom: 0.5rem; color: #27272a; }
-    .meta { color: #52525b; font-size: 0.9rem; margin-bottom: 1.25rem; line-height: 1.5; }
-    table { width: 100%; border-collapse: collapse; margin-top: 0.5rem; }
-    th, td { text-align: left; padding: 0.55rem 0.7rem; border-bottom: 1px solid #e4e4e7; font-size: 0.92rem; }
-    th { background: #fafafa; font-size: 0.8rem; text-transform: uppercase; letter-spacing: 0.03em; }
-    .badge { padding: 0.15rem 0.5rem; border-radius: 999px; font-size: 0.8rem; font-weight: 600; }
+    * { box-sizing: border-box; }
+    body { font-family: system-ui, -apple-system, sans-serif; max-width: 1180px; margin: 1.75rem auto; padding: 0 1.25rem; color: #18181b; background: #fff; }
+    h1 { font-size: 1.45rem; margin: 0 0 0.25rem; }
+    h2 { font-size: 0.95rem; margin: 0 0 0.65rem; color: #27272a; }
+    .meta { color: #52525b; font-size: 0.88rem; margin-bottom: 1rem; line-height: 1.5; }
+    .prompt-box { background: #fafafa; border: 1px solid #e4e4e7; border-radius: 8px; padding: 0.75rem 1rem; margin-bottom: 1.25rem; }
+    .prompt-label { font-size: 0.75rem; text-transform: uppercase; letter-spacing: 0.04em; color: #52525b; font-weight: 600; margin-bottom: 0.25rem; }
+    .layout { display: grid; grid-template-columns: 1.15fr 1fr; gap: 1.25rem; align-items: start; }
+    table { width: 100%; border-collapse: collapse; border: 1px solid #e4e4e7; border-radius: 8px; overflow: hidden; }
+    th, td { text-align: left; padding: 0.55rem 0.65rem; border-bottom: 1px solid #e4e4e7; font-size: 0.88rem; }
+    th { background: #fafafa; font-size: 0.76rem; text-transform: uppercase; letter-spacing: 0.03em; color: #52525b; }
+    tbody tr { cursor: pointer; transition: background 0.12s; }
+    tbody tr:hover { background: #f4f4f5; }
+    tbody tr.active { background: #eff6ff; }
+    .badge { padding: 0.15rem 0.5rem; border-radius: 999px; font-size: 0.78rem; font-weight: 600; white-space: nowrap; }
     .badge.skill { background: #dcfce7; color: #166534; }
     .badge.baseline { background: #f4f4f5; color: #3f3f46; }
+    .drawer { border: 1px solid #e4e4e7; border-radius: 8px; padding: 1rem; background: #fafafa; }
+    .drawer-title { font-size: 0.92rem; font-weight: 600; margin-bottom: 0.75rem; }
+    .arm-card { background: #fff; border: 1px solid #e4e4e7; border-radius: 6px; padding: 0.7rem 0.85rem; margin-bottom: 0.75rem; }
+    .arm-card:last-child { margin-bottom: 0; }
+    .arm-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.4rem; font-size: 0.82rem; color: #52525b; }
+    .transcript { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.82rem; line-height: 1.45; white-space: pre-wrap; color: #18181b; margin: 0; }
   </style>
 </head>
 <body>
@@ -264,33 +276,64 @@ function renderStaticEvalReviewTemplate(opts: {
   <div class="meta">
     Skill: <code>${opts.skillName}</code> ·
     Tracking issue: <a href="${opts.issueUrl}">${opts.evalId}</a> ·
-    Data source: <a href="./${opts.jsonFile}"><code>${opts.jsonFile}</code></a> (published directly by DuckDB to S3)
+    Data source: <a href="./${opts.jsonFile}"><code>${opts.jsonFile}</code></a> (written directly by DuckDB to S3)
   </div>
-  <div style="background:#fafafa;border:1px solid #e4e4e7;border-radius:8px;padding:0.85rem 1rem;margin-bottom:1.25rem;">
-    <div style="font-size:0.78rem;text-transform:uppercase;letter-spacing:0.04em;color:#52525b;font-weight:600;margin-bottom:0.35rem;">Exact Recall Question</div>
-    <div id="recall-question" style="font-size:0.95rem;color:#18181b;">${RECALL_QUESTION}</div>
+  <div class="prompt-box">
+    <div class="prompt-label">Recall Prompt</div>
+    <div id="recall-question">${RECALL_QUESTION}</div>
   </div>
-  <h2>DuckDB Feature Grain: <code>(eval_id, wave, model)</code> — Recall Ablation Lift</h2>
-  <table id="grain-features">
-    <thead>
-      <tr><th>Eval ID</th><th>Wave</th><th>Model</th><th>Baseline</th><th>Skill</th><th>Ablation Lift</th><th>Token Delta</th></tr>
-    </thead>
-    <tbody id="grain-body"><tr><td colspan="7">Loading ${opts.jsonFile}...</td></tr></tbody>
-  </table>
+  <div class="layout">
+    <div>
+      <h2>Waves — <code>(eval_id, wave, model)</code> Grain (click a wave to inspect)</h2>
+      <table id="grain-features">
+        <thead>
+          <tr><th>Wave</th><th>Model</th><th>Baseline</th><th>Skill</th><th>Lift</th><th>Tokens</th></tr>
+        </thead>
+        <tbody id="grain-body"><tr><td colspan="6">Loading ${opts.jsonFile}...</td></tr></tbody>
+      </table>
+    </div>
+    <aside class="drawer" id="transcript-pane">
+      <div class="drawer-title" id="drawer-title">Transcript</div>
+      <div class="arm-card">
+        <div class="arm-head"><span class="badge baseline">baseline</span><span id="baseline-score"></span></div>
+        <pre class="transcript" id="baseline-transcript">Select a wave row to inspect its transcript.</pre>
+      </div>
+      <div class="arm-card">
+        <div class="arm-head"><span class="badge skill">skill</span><span id="skill-score"></span></div>
+        <pre class="transcript" id="skill-transcript"></pre>
+      </div>
+    </aside>
+  </div>
   <script>
+    let allRows = [];
+    function selectRow(idx) {
+      const g = allRows[idx];
+      if (!g) return;
+      document.querySelectorAll('#grain-body tr').forEach((tr, i) => {
+        tr.classList.toggle('active', i === idx);
+      });
+      document.getElementById('drawer-title').textContent =
+        g.eval_id + ' · Wave ' + g.wave + ' · ' + g.model;
+      document.getElementById('baseline-score').textContent =
+        Math.round(g.baseline_pass_rate * 100) + '% recall';
+      document.getElementById('skill-score').textContent =
+        Math.round(g.skill_pass_rate * 100) + '% recall';
+      document.getElementById('baseline-transcript').textContent = g.baseline_transcript || '(empty)';
+      document.getElementById('skill-transcript').textContent = g.skill_transcript || '(empty)';
+    }
     fetch('./${opts.jsonFile}')
       .then((r) => {
         if (!r.ok) throw new Error('HTTP ' + r.status);
         return r.json();
       })
       .then((rows) => {
+        allRows = rows;
         const tbody = document.getElementById('grain-body');
-        tbody.innerHTML = rows.map((g) => {
+        tbody.innerHTML = rows.map((g, idx) => {
           const liftCls = g.ablation_lift_pp > 0 ? 'skill' : 'baseline';
           const liftSign = g.ablation_lift_pp >= 0 ? '+' : '';
           const tokSign = g.token_delta >= 0 ? '+' : '';
-          return '<tr>' +
-            '<td><code>' + g.eval_id + '</code></td>' +
+          return '<tr data-row="' + idx + '">' +
             '<td>Wave ' + g.wave + '</td>' +
             '<td><code>' + g.model + '</code></td>' +
             '<td>' + Math.round(g.baseline_pass_rate * 100) + '%</td>' +
@@ -299,10 +342,14 @@ function renderStaticEvalReviewTemplate(opts: {
             '<td>' + tokSign + Math.round(g.token_delta) + '</td>' +
             '</tr>';
         }).join('');
+        tbody.querySelectorAll('tr').forEach((tr, idx) => {
+          tr.addEventListener('click', () => selectRow(idx));
+        });
+        if (rows.length > 0) selectRow(0);
       })
       .catch((err) => {
         document.getElementById('grain-body').innerHTML =
-          '<tr><td colspan="7">Failed to load ${opts.jsonFile}: ' + String(err) + '</td></tr>';
+          '<tr><td colspan="6">Failed to load ${opts.jsonFile}: ' + String(err) + '</td></tr>';
       });
   </script>
 </body>
@@ -481,12 +528,13 @@ test.describe("USC-0015: Automated Skill Ablation & Publishable S3 Eval Review T
           agent->>'$.model_name' AS model,
           extra->>'$.ablation_arm' AS arm,
           COALESCE(CAST(extra->>'$.recall_score' AS DOUBLE), CASE WHEN CAST(extra->>'$.oracle_passed' AS BOOLEAN) THEN 1.0 ELSE 0.0 END) AS passed,
+          steps[2]->>'$.message' AS transcript,
           CAST(final_metrics->>'$.total_prompt_tokens' AS DOUBLE)
             + CAST(final_metrics->>'$.total_completion_tokens' AS DOUBLE) AS tokens
         FROM read_json(
           '${s3Glob}',
           format = 'auto',
-          columns = {agent: 'JSON', final_metrics: 'JSON', extra: 'JSON'}
+          columns = {agent: 'JSON', steps: 'JSON[]', final_metrics: 'JSON', extra: 'JSON'}
         )
       )
       SELECT
@@ -496,7 +544,9 @@ test.describe("USC-0015: Automated Skill Ablation & Publishable S3 Eval Review T
         AVG(CASE WHEN arm = 'baseline' THEN passed END) AS baseline_pass_rate,
         AVG(CASE WHEN arm = 'skill' THEN passed END) AS skill_pass_rate,
         ROUND((AVG(CASE WHEN arm = 'skill' THEN passed END) - AVG(CASE WHEN arm = 'baseline' THEN passed END)) * 100.0, 1) AS ablation_lift_pp,
-        ROUND(AVG(CASE WHEN arm = 'skill' THEN tokens END) - AVG(CASE WHEN arm = 'baseline' THEN tokens END), 0) AS token_delta
+        ROUND(AVG(CASE WHEN arm = 'skill' THEN tokens END) - AVG(CASE WHEN arm = 'baseline' THEN tokens END), 0) AS token_delta,
+        MAX(CASE WHEN arm = 'baseline' THEN transcript END) AS baseline_transcript,
+        MAX(CASE WHEN arm = 'skill' THEN transcript END) AS skill_transcript
       FROM base
       GROUP BY 1, 2, 3
       ORDER BY 2, 3;
@@ -557,10 +607,18 @@ test.describe("USC-0015: Automated Skill Ablation & Publishable S3 Eval Review T
     const res = await page.goto(reviewUrl, { waitUntil: "networkidle" });
     expect(res?.status()).toBe(200);
     await expect(page.locator("h1")).toContainText(evalId);
-    await expect(page.locator("#recall-question")).toContainText("workflow-dispatch");
+    await expect(page.locator("#recall-question")).toContainText("The user wants to start a research question.");
     await expect(page.locator("#grain-features")).toContainText("+100 pp");
+    await expect(page.locator("#skill-transcript")).toContainText("deep-research.yaml");
     for (const modelId of allModelIds) {
       await expect(page.locator("#grain-features")).toContainText(modelId);
+    }
+    // Click Wave 2 row (if present) and verify the right-hand transcript pane updates
+    const rowCount = await page.locator("#grain-body tr").count();
+    if (rowCount > 1) {
+      await page.locator("#grain-body tr").nth(rowCount - 1).click();
+      await expect(page.locator("#drawer-title")).toContainText(allModelIds[allModelIds.length - 1]);
+      await page.locator("#grain-body tr").first().click();
     }
     if (process.env.CAPTURE_PROOF_SCREENSHOT === "1") {
       const proofPath = path.join(REPO_ROOT, "docs", "assets", "readme", "eval-ablation-proof.png");
