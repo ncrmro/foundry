@@ -1,0 +1,53 @@
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: foundry-daily-duckdb-sync
+  labels:
+    app.kubernetes.io/name: foundry-daily-duckdb-sync
+spec:
+  schedule: "0 4 * * *"
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 2
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      activeDeadlineSeconds: 600
+      template:
+        spec:
+          restartPolicy: Never
+          automountServiceAccountToken: false
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65534
+            runAsGroup: 65534
+            seccompProfile: { type: RuntimeDefault }
+          containers:
+            - name: sync
+              # Image providing node + duckdb CLI; mounts sync.mjs & s3-assets.mjs from ConfigMap
+              image: docker.io/library/node:22-alpine
+              command: ["node", "/scripts/sync.mjs"]
+              env:
+                - { name: RUSTFS_ENDPOINT, value: "http://rustfs:9000" }
+                - { name: RUSTFS_LAKE_BUCKET, value: "foundry-lake" }
+                - name: DATABASE_URL
+                  valueFrom: { secretKeyRef: { name: foundry-db-credentials, key: url } }
+                - name: RUSTFS_ACCESS_KEY
+                  valueFrom: { secretKeyRef: { name: foundry-rustfs-credentials, key: access_key } }
+                - name: RUSTFS_SECRET_KEY
+                  valueFrom: { secretKeyRef: { name: foundry-rustfs-credentials, key: secret_key } }
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities: { drop: [ALL] }
+              resources:
+                requests: { cpu: 100m, memory: 256Mi }
+                limits: { cpu: "1", memory: 1Gi }
+              volumeMounts:
+                - { name: scripts, mountPath: /scripts, readOnly: true }
+                - { name: tmp, mountPath: /tmp }
+          volumes:
+            - name: scripts
+              configMap: { name: foundry-daily-duckdb-sync, defaultMode: 0444 }
+            - name: tmp
+              emptyDir: { sizeLimit: 256Mi }

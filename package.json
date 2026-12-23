@@ -6,6 +6,7 @@
   "scripts": {
     "bootstrap": "node deploy/compose/bootstrap.mjs",
     "assets:publish": "node scripts/s3-assets.mjs",
+    "sync:duckdb": "node examples/daily-duckdb-sync/sync.mjs",
     "validate:atif": "node scripts/validate-atif.mjs examples/atif/*.json",
     "act:deep": "./scripts/run-act.sh deep-research",
     "act:contemporary": "./scripts/run-act.sh contemporary-research",
