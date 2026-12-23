@@ -119,9 +119,9 @@ Body: Let's test if 9B models are accurate enough on issue templates.
 
 Foundry runs the same prompt without vs. with a skill, stores uncompressed `ATIF-v1.8` traces in RustFS, queries them with the [`ablation_lift()`](docs/runbooks/duckdb/evals/20_evals.sql) DuckDB macro straight to `EV-NNNN.json`, and displays them with the static [`examples/eval-report/index.html`](examples/eval-report/index.html) template.
 
-*Sample report with scripted fixture responses below; pass `AI_GATEWAY_URL` + `EVAL_MODELS` to run live models:*
+*Live inference run below across `GLM-5.3-Flash-EXL3`, `nemotron-nano-9b-v2`, and `qwen3-4b` (real `ATIF-v1.8` traces committed in [`examples/eval-report/atif/`](examples/eval-report/atif/)):*
 
-![Sample Foundry skill eval report rendered from RustFS S3](docs/assets/readme/eval-ablation-proof.png)
+![Live Foundry skill eval report rendered from RustFS S3](docs/assets/readme/eval-ablation-proof.png)
 
 ## Planned README Visuals & Header Concept
 

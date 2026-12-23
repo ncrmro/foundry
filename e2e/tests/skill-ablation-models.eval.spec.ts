@@ -193,14 +193,24 @@ async function runModelArm(opts: {
   };
 }
 
+function publicModelName(modelId: string): string {
+  const parts = modelId.split("/").filter(Boolean);
+  return parts[parts.length - 1] ?? modelId;
+}
+
 function buildAblationAtif(opts: {
   evalId: string;
   runId: string;
   skillName: string;
   armResult: AblationArmResult;
 }): Record<string, unknown> {
+  const cleanName = publicModelName(opts.armResult.model.id);
+  const displaySpec: EvalModelSpec = {
+    ...opts.armResult.model,
+    id: cleanName,
+  };
   const callResult: EvalCallResult = {
-    model: opts.armResult.model.id,
+    model: cleanName,
     text: opts.armResult.responseText,
     durationMs: opts.armResult.durationMs,
     backoffCount: opts.armResult.backoffCount,
@@ -212,7 +222,7 @@ function buildAblationAtif(opts: {
   const atif = buildValidatedAtif({
     sessionId: `${opts.evalId}-${opts.runId}-${opts.armResult.model.slug}-${opts.armResult.arm}`,
     benchmark: "foundry-skill-ablation",
-    model: opts.armResult.model,
+    model: displaySpec,
     prompt: DISPATCH_PROMPT,
     result: callResult,
     passed: opts.armResult.passed,
@@ -296,9 +306,10 @@ test.describe("USC-0015: Skill Ablation via DuckDB ablation_lift() & Static S3 R
         ];
 
     const allModelIds: string[] = [];
+    const exportedAtifs: Array<{ filename: string; doc: Record<string, unknown> }> = [];
     for (let i = 0; i < waves.length; i++) {
       const w = waves[i];
-      allModelIds.push(...w.models.map((m) => m.id));
+      allModelIds.push(...w.models.map((m) => publicModelName(m.id)));
       await upsertRepoFile({
         baseUrl: auth.url,
         token: e2eUser.token,
@@ -320,6 +331,10 @@ test.describe("USC-0015: Skill Ablation via DuckDB ablation_lift() & Static S3 R
             deterministicPass: arm === "skill" ? true : w.baselineDeterministicPass,
           });
           const atif = buildAblationAtif({ evalId, runId: `${runId}-w${w.wave}`, skillName, armResult });
+          exportedAtifs.push({
+            filename: `${publicModelName(spec.id).toLowerCase().replace(/[^a-z0-9.-]+/g, "-")}-${arm}.atif.json`,
+            doc: atif,
+          });
           const key = `${evalS3Base}/runs/${runId}-w${w.wave}/${spec.slug}/${arm}/atif.json`;
           const put = await s3Request({
             endpoint: RUSTFS_ENDPOINT,
@@ -422,6 +437,17 @@ test.describe("USC-0015: Skill Ablation via DuckDB ablation_lift() & Static S3 R
     if (rowCount > 1) {
       await page.locator("#grain-body tr").nth(rowCount - 1).click();
       await page.locator("#grain-body tr").first().click();
+    }
+
+    if (process.env.EXPORT_EXAMPLE_DIR) {
+      const exportDir = path.resolve(REPO_ROOT, process.env.EXPORT_EXAMPLE_DIR);
+      const atifDir = path.join(exportDir, "atif");
+      fs.mkdirSync(atifDir, { recursive: true });
+      for (const item of exportedAtifs) {
+        fs.writeFileSync(path.join(atifDir, item.filename), `${JSON.stringify(item.doc, null, 2)}\n`);
+      }
+      fs.writeFileSync(path.join(exportDir, "summary.json"), `${JSON.stringify(grainRows, null, 2)}\n`);
+      fs.writeFileSync(path.join(exportDir, "meta.json"), `${JSON.stringify(metaPayload, null, 2)}\n`);
     }
 
     if (process.env.CAPTURE_PROOF_SCREENSHOT === "1") {

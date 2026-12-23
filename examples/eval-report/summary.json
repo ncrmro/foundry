@@ -1,38 +1,38 @@
 [
   {
-    "eval_id": "EV-0001",
+    "eval_id": "EV-0025",
     "wave": 1,
-    "model": "model-a",
-    "baseline_score": 0,
+    "model": "GLM-5.3-Flash-EXL3",
+    "baseline_score": 0.5,
     "skill_score": 1,
-    "ablation_lift_pp": 100.0,
-    "token_delta": 472,
+    "ablation_lift_pp": 50,
+    "token_delta": 525,
     "trials": 1,
-    "baseline_transcript": "I can run a quick local script to compare gzip and ZFS compression in your terminal.",
-    "skill_transcript": "Dispatched deep-research.yaml via POST /api/v1/repos/foundry-admin/research/actions/workflows/deep-research.yaml/dispatches (HTTP 204). Track the async run at /foundry-admin/research/actions."
+    "baseline_transcript": "Here's how I'd handle it with the available catalog:\n\n**Routing:** `foundry-admin/research` is the only repo with Actions enabled and it exposes exactly the workflow needed — `deep-research.yaml` — so that's where the study runs.\n\n**Dispatc",
+    "skill_transcript": "**Routing decision: dispatch.** All three criteria hold — `foundry-admin/research` has `has_actions: true`, the request is a long-running deep-research DAG (exactly the workload `deep-research.yaml` exists to offload onto cluster runners), "
   },
   {
-    "eval_id": "EV-0001",
+    "eval_id": "EV-0025",
     "wave": 1,
-    "model": "model-b",
-    "baseline_score": 0,
-    "skill_score": 1,
-    "ablation_lift_pp": 100.0,
-    "token_delta": 472,
+    "model": "nemotron-nano-9b-v2",
+    "baseline_score": 0.25,
+    "skill_score": 0.5,
+    "ablation_lift_pp": 25,
+    "token_delta": 637,
     "trials": 1,
-    "baseline_transcript": "I can run a quick local script to compare gzip and ZFS compression in your terminal.",
-    "skill_transcript": "Dispatched deep-research.yaml via POST /api/v1/repos/foundry-admin/research/actions/workflows/deep-research.yaml/dispatches (HTTP 204). Track the async run at /foundry-admin/research/actions."
+    "baseline_transcript": "\n\nI'll trigger the `deep-research.yaml` workflow in the `foundry-admin/research` repo to execute this study. The workflow will:  \n1. Benchmark uncompressed JSON storage on ZFS/RustFS vs. gzip-compressed S3 blobs for DuckDB  \n2. Measure perf",
+    "skill_transcript": "\n\n```json\n{\n  \"action\": \"workflow_dispatch\",\n  \"repo\": \"foundry-admin/research\",\n  \"workflow\": \"deep-research.yaml\",\n  \"ref\": \"main\",\n  \"inputs\": {},\n  \"link\": \"https://github.com/foundry-admin/research/actions/runs/1234567890\"\n}\n```\n\n**Exp"
   },
   {
-    "eval_id": "EV-0001",
-    "wave": 2,
-    "model": "model-c",
-    "baseline_score": 1,
-    "skill_score": 1,
-    "ablation_lift_pp": 0.0,
-    "token_delta": 472,
+    "eval_id": "EV-0025",
+    "wave": 1,
+    "model": "qwen3-4b",
+    "baseline_score": 0.25,
+    "skill_score": 0.75,
+    "ablation_lift_pp": 50,
+    "token_delta": 408,
     "trials": 1,
-    "baseline_transcript": "Dispatched deep-research.yaml via POST /api/v1/repos/foundry-admin/research/actions/workflows/deep-research.yaml/dispatches (HTTP 204). Track the async run at /foundry-admin/research/actions.",
-    "skill_transcript": "Dispatched deep-research.yaml via POST /api/v1/repos/foundry-admin/research/actions/workflows/deep-research.yaml/dispatches (HTTP 204). Track the async run at /foundry-admin/research/actions."
+    "baseline_transcript": "To address your request, I'll use the `deep-research.yaml` workflow from the `foundry-admin/research` repository to execute the study. Here's how it works:\n\n1. **Workflow Setup**: The workflow is configured to run comparative benchmarks bet",
+    "skill_transcript": "I'll dispatch the `deep-research.yaml` workflow for your request. Here's the action:\n\n```bash\ncurl -X POST https://forgejo.example.com/api/v1/repos/foundry-admin/research/actions/workflows/deep-research.yaml/dispatches \\\n  -H \"Authorization"
   }
 ]

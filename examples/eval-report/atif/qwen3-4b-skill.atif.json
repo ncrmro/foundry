@@ -1,0 +1,55 @@
+{
+  "schema_version": "ATIF-v1.8",
+  "session_id": "EV-0025-wave-95b0f6-w1-personal-workstation-qwen3-4b-skill",
+  "agent": {
+    "name": "foundry-playwright-eval",
+    "version": "0.1.0",
+    "model_name": "qwen3-4b"
+  },
+  "steps": [
+    {
+      "step_id": 1,
+      "timestamp": "2026-12-23T18:00:34.295Z",
+      "source": "user",
+      "message": "Run a deep-research study comparing uncompressed JSON on ZFS + RustFS vs. gzip-compressed blobs in S3 for DuckDB, and link me to the run."
+    },
+    {
+      "step_id": 2,
+      "timestamp": "2026-12-23T18:00:34.295Z",
+      "source": "agent",
+      "message": "I'll dispatch the `deep-research.yaml` workflow for your request. Here's the action:\n\n```bash\ncurl -X POST https://forgejo.example.com/api/v1/repos/foundry-admin/research/actions/workflows/deep-research.yaml/dispatches \\\n  -H \"Authorization",
+      "model_name": "qwen3-4b",
+      "metrics": {
+        "prompt_tokens": 703,
+        "completion_tokens": 607
+      }
+    },
+    {
+      "step_id": 3,
+      "timestamp": "2026-12-23T18:00:34.295Z",
+      "source": "system",
+      "message": "Oracle FAIL (foundry-skill-ablation): eval=EV-0025 wave=1 arm=skill score=0.75"
+    }
+  ],
+  "final_metrics": {
+    "total_prompt_tokens": 703,
+    "total_completion_tokens": 607,
+    "total_cost_usd": 0,
+    "total_steps": 3
+  },
+  "extra": {
+    "benchmark": "foundry-skill-ablation",
+    "model_kind": "gateway",
+    "protocol": "openai-completions",
+    "duration_ms": 4062,
+    "backoff_count": 0,
+    "backoff_ms": 0,
+    "oracle_passed": false,
+    "eval_id": "EV-0025",
+    "ablation_arm": "skill",
+    "skill": "skills/workflow-dispatch/SKILL.md",
+    "model_wave": 1,
+    "recall_score": 0.75,
+    "http_status": 200
+  }
+}
