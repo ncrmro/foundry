@@ -1,1 +1,1 @@
-../deploy/k8s/base/files/provision-user.mjs
+../docs/runbooks/k8s/base/files/provision-user.mjs

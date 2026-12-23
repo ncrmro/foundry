@@ -1,14 +1,16 @@
 # Contributing to Foundry
 
-Welcome to Foundry — a narrow, host-agnostic reference distribution for self-hosted Git + Actions + single-bucket RustFS object storage + DuckDB `httpfs` analytics.
+Welcome to Foundry — a narrow, host-agnostic reference distribution for **Forgejo + Docker Compose (`compose/`)** with single-bucket RustFS object storage and DuckDB `httpfs` analytics.
 
 > **Agent & Automation Contract:** Coding agents automatically read [`AGENTS.md`](AGENTS.md). Human contributors and agents follow the same rules below so docs, workflows, and image pins never drift.
 
-## 1. Development Principles
+## 1. Scope & Development Principles
 
-- **Keep Foundry narrow & portable:** Never commit personal domains, cluster names, Tailscale IPs, or downstream overlay specifics. Downstream clusters consume Foundry via thin Kustomize overlays.
-- **Retag, never rebuild:** Foundry ships zero custom Dockerfiles. Every container image in `deploy/` and `examples/` must be pinned by exact multi-arch `@sha256:` digest in [`deploy/images.json`](deploy/images.json).
-- **Single source of truth for workflows:** Author Forgejo/Foundry workflows in `deploy/k8s/base/files/<name>.yaml`. For workflows exercised locally by `nektos/act`, add a relative symlink under `actions/workflows/<name>.yaml`, an event fixture in `examples/act-events/<name>.json`, and wire it in `scripts/run-act.sh`.
+- **Forgejo + Docker Compose first:** The directly supported local runtime is [`compose/`](compose/) + Forgejo Actions (`nektos/act`). Kubernetes manifests ([`docs/runbooks/k8s/`](docs/runbooks/k8s/)) and Grafana dashboards ([`docs/runbooks/grafana/`](docs/runbooks/grafana/)) live under `docs/runbooks/` as reference blueprints for downstream cluster overlays.
+- **No direct GitHub support at this time:** Keep workflows portable and Lowest-Common-Denominator (LCD) — standard `workflow_dispatch`, POSIX shell steps, `type=s3` Buildx caching, and OCI standards — to reduce bespokeness with GitHub without taking on GitHub-specific runtime dependencies.
+- **Keep Foundry narrow & portable:** Never commit personal domains, cluster names, Tailscale IPs, or downstream overlay specifics.
+- **Retag, never rebuild:** Foundry ships zero custom Dockerfiles. Every container image in `compose/`, `docs/runbooks/k8s/`, and `examples/` must be pinned by exact multi-arch `@sha256:` digest in [`config/images.json`](config/images.json).
+- **Single source of truth for workflows:** Author Forgejo/Foundry workflows in `docs/runbooks/k8s/base/files/<name>.yaml`. For workflows exercised locally by `nektos/act`, add a relative symlink under `actions/workflows/<name>.yaml`, an event fixture in `examples/act-events/<name>.json`, and wire it in `scripts/run-act.sh`.
 
 ## 2. Documenting New Use Cases (`USC-NNNN`)
 
@@ -23,7 +25,7 @@ Every new capability must be documented before merging:
 Run the checks relevant to your change before pushing:
 
 ```bash
-pnpm images:check      # Verify all deploy/ and examples/ images are @sha256:-pinned in deploy/images.json
+pnpm images:check      # Verify all compose/, docs/runbooks/k8s/, and examples/ images are @sha256:-pinned in config/images.json
 pnpm sql:check         # Verify DuckDB httpfs analytics SQL macros under docs/runbooks/duckdb/evals/
 pnpm validate:atif     # Validate ATIF-v1.8 / eval-dag-v1 schemas
 pnpm act:release-bom   # Exercise release-images-bom workflow offline via nektos/act
@@ -31,8 +33,3 @@ pnpm act:all           # Exercise all LCD Actions workflows offline via nektos/a
 pnpm typecheck         # Type-check Playwright E2E workspace
 pnpm test:e2e          # Run native Playwright E2E suite against local Compose stack
 ```
-
-## 4. Releases & Attestations
-
-- **Public GitHub releases:** [`.github/workflows/release-images-bom.yml`](.github/workflows/release-images-bom.yml) copies pinned multi-arch images bit-for-bit (`crane copy`) to `ghcr.io/<owner>/foundry/<upstream-registry>/<upstream-path>:<tag>@<digest>` and signs both `foundry-images-bom.json` and every mirrored digest using GitHub-native `actions/attest@v4` (`push-to-registry: true`).
-- **Private Forgejo Actions:** [`deploy/k8s/base/files/buildx-oci.yaml`](deploy/k8s/base/files/buildx-oci.yaml) emits BuildKit `--provenance=mode=max --sbom=true` automatically, with an opt-in KMS `cosign attest --key "$COSIGN_KEY" --tlog-upload=false` hook that keeps private metadata off public transparency logs.

@@ -14,8 +14,8 @@ import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const MANIFEST_PATH = join(ROOT, 'deploy/images.json');
-const SCAN_DIRS = ['deploy', 'compose', 'examples'];
+const MANIFEST_PATH = join(ROOT, 'config/images.json');
+const SCAN_DIRS = ['compose', 'docs/runbooks/k8s', 'examples'];
 
 function parseArgs(argv) {
   const opts = { check: false, bom: false, mirror: false, attest: false, dryRun: false, release: null, owner: null, out: null };
@@ -61,7 +61,7 @@ function runCheck(manifest) {
         if (!ref.includes('@sha256:')) {
           errors.push(`${relative(ROOT, file)}:${idx + 1}: unpinned image '${ref}' (must pin @sha256:)`);
         } else if (!allowed.has(ref)) {
-          errors.push(`${relative(ROOT, file)}:${idx + 1}: image '${ref}' is not registered in deploy/images.json`);
+          errors.push(`${relative(ROOT, file)}:${idx + 1}: image '${ref}' is not registered in config/images.json`);
         }
       });
     }
@@ -70,7 +70,7 @@ function runCheck(manifest) {
     console.error('Image pinning check FAILED:\n' + errors.map((e) => `  - ${e}`).join('\n'));
     process.exit(1);
   }
-  console.log(`images:check passed (${checked} image refs verified against deploy/images.json; 0 floating tags)`);
+  console.log(`images:check passed (${checked} image refs verified against config/images.json; 0 floating tags)`);
 }
 
 function gitSha() {

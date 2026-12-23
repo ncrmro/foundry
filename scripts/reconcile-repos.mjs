@@ -1,1 +1,1 @@
-../deploy/k8s/base/files/reconcile-repos.mjs
+../docs/runbooks/k8s/base/files/reconcile-repos.mjs

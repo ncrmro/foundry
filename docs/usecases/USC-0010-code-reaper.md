@@ -1,6 +1,6 @@
 # USC-0010: Code Reaper — Scheduled & Manual Dead-Code Hygiene
 
-Foundry ships a lowest-common-denominator maintenance workflow ([`code-reaper.yaml`](../../deploy/k8s/base/files/code-reaper.yaml)) demonstrating safe, auditable autonomous repository hygiene without ever bypassing branch protection:
+Foundry ships a lowest-common-denominator maintenance workflow ([`code-reaper.yaml`](../../docs/runbooks/k8s/base/files/code-reaper.yaml)) demonstrating safe, auditable autonomous repository hygiene without ever bypassing branch protection:
 
 ### A. Trigger & Execution Flow
 1. **Scheduled or On-Demand Dispatch:** Runs nightly on `schedule: "0 3 * * *"` or on-demand via `workflow_dispatch` (with `target_dir` and `reason` inputs — also exercised live by the B5 `workflow-dispatch` skill eval in [`e2e/tests/workflow-dispatch-skill.eval.spec.ts`](../../e2e/tests/workflow-dispatch-skill.eval.spec.ts)).
