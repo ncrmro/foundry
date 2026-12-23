@@ -104,9 +104,61 @@ async function main() {
       fullPage: false,
     });
 
+    // 3. Capture the Forgejo "New Issue" UI (Deep Research form)
+    await page.goto(`${baseUrl}/foundry-admin/research/issues/new`, { waitUntil: "domcontentloaded" });
+    await page.waitForLoadState("load");
+    await page.waitForTimeout(400);
+    // If Forgejo shows the issue template chooser, open the first template or blank form
+    const templateBtn = page.locator('a[href*="issues/new?template="]').first();
+    if ((await templateBtn.count()) > 0) {
+      await templateBtn.click();
+      await page.waitForLoadState("load");
+      await page.waitForTimeout(400);
+    }
+    const titleInput = page.locator('input[name="title"]');
+    if ((await titleInput.count()) > 0) {
+      await titleInput.fill("[Deep Research] Compare 9B local models vs hosted tiers on MCP issue templates");
+    }
+    const bodyTextarea = page.locator('textarea[name="content"]').first();
+    if ((await bodyTextarea.count()) > 0) {
+      await bodyTextarea.fill(
+        [
+          "### Question",
+          "Do warm 9B local models achieve >=95% first-try JSON-Schema issue accuracy compared to hosted tiers?",
+          "",
+          "### Scope",
+          "Compare model-a, model-b, and model-c on Foundry local Forgejo with and without the Foundry skill.",
+          "",
+          "### Priority",
+          "high",
+        ].join("\n")
+      );
+    }
+    await page.screenshot({
+      path: path.join(OUT_DIR, "forgejo-issue-create-ui.png"),
+      fullPage: false,
+    });
+
+    // 4. Submit the issue and capture the resulting durable Forgejo issue thread
+    const createBtn = page.getByRole("button", { name: /create issue/i });
+    if ((await createBtn.count()) > 0) {
+      await Promise.all([
+        page.waitForURL(/\/foundry-admin\/research\/issues\/\d+/, { timeout: 15000 }),
+        createBtn.click(),
+      ]);
+      await page.waitForLoadState("load");
+      await page.waitForTimeout(400);
+      await page.screenshot({
+        path: path.join(OUT_DIR, "forgejo-issue-created.png"),
+        fullPage: false,
+      });
+    }
+
     console.log(`Captured screenshots in ${OUT_DIR}:`);
     console.log("  - forgejo-home.png");
     console.log("  - forgejo-home-public.png");
+    console.log("  - forgejo-issue-create-ui.png");
+    console.log("  - forgejo-issue-created.png");
   } finally {
     await browser.close();
   }

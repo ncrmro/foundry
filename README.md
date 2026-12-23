@@ -57,6 +57,65 @@ docker compose -f compose/compose.yaml down      # stop; keep all data
 docker compose -f compose/compose.yaml down -v   # reset; permanently delete all stack data
 ```
 
+## Creating an Issue: UI vs. Prompt (Without vs. With the Foundry Skill)
+
+Every piece of work enters Foundry as a structured Forgejo issue—whether a human fills out the web UI or an agent files it from a prompt.
+
+<details open>
+<summary><strong>Tab 1: Forgejo Web UI (Playwright screenshots)</strong></summary>
+
+Fill out the issue form in `foundry-admin/research` and click **Create issue**:
+
+![Creating a Deep Research issue in the Forgejo Web UI](docs/assets/readme/forgejo-issue-create-ui.png)
+
+Submitting creates a durable issue thread and triggers Forgejo Actions (`Actions 1 -> 2`):
+
+![Created Deep Research issue in Forgejo](docs/assets/readme/forgejo-issue-created.png)
+
+</details>
+
+<details>
+<summary><strong>Tab 2: Prompt <em>without</em> the Foundry skill (baseline)</strong></summary>
+
+**Prompt:**
+> File a high-priority Deep Research issue investigating whether 9B local models achieve >=95% first-try MCP issue-template accuracy compared to hosted tiers. Use label `deep-research`.
+
+**Typical unguided output (no skill / no schema):**
+```text
+Sure! Here is a draft issue you can paste into your tracker:
+
+Title: Research 9B local models vs hosted models
+Body: Let's test if 9B models are accurate enough on issue templates.
+```
+
+- Never calls `forgejo_issue_write` or targets `foundry-admin/research`.
+- Misses the required `[Deep Research]` title prefix, `Question` / `Scope` / `Priority` structure, and `deep-research` label.
+- Fails the deterministic oracle in [`e2e/tests/mcp-issue-template.eval.spec.ts`](e2e/tests/mcp-issue-template.eval.spec.ts) and never triggers the workflow.
+
+</details>
+
+<details>
+<summary><strong>Tab 3: Prompt <em>with</em> the Foundry skill</strong></summary>
+
+**Same prompt, with the Foundry skill + MCP schema loaded:**
+```json
+{
+  "tool": "forgejo_issue_write",
+  "arguments": {
+    "title": "[Deep Research] Compare 9B local models vs hosted tiers on MCP issue templates",
+    "question": "Do warm 9B local models achieve >=95% first-try JSON-Schema issue accuracy compared to hosted tiers?",
+    "scope": "Compare model-a, model-b, and model-c on Foundry local Forgejo with and without the Foundry skill.",
+    "priority": "high",
+    "labels": ["deep-research"]
+  }
+}
+```
+
+- Lands the exact same durable Forgejo issue shown in Tab 1, triggers Forgejo Actions, and emits a validated `ATIF-v1.8` trace to RustFS.
+- Verified end-to-end across evolving model rosters in [`e2e/tests/mcp-issue-template.eval.spec.ts`](e2e/tests/mcp-issue-template.eval.spec.ts) and [`e2e/tests/skill-ablation-models.eval.spec.ts`](e2e/tests/skill-ablation-models.eval.spec.ts).
+
+</details>
+
 ## Planned README Visuals & Header Concept
 
 These visuals are planned for `docs/assets/readme/` (and the Foundry lab page) so every claim above is backed by a real, Playwright-regenerated capture:
