@@ -1,0 +1,168 @@
+{
+  "uid": "foundry-observability-v1",
+  "title": "Foundry — CI Runners, Storage, Envoy Compression & AI Economics",
+  "tags": ["foundry", "forgejo", "rustfs", "zfs", "envoy", "ci"],
+  "timezone": "utc",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "30s",
+  "time": { "from": "now-24h", "to": "now" },
+  "panels": [
+    {
+      "id": 1,
+      "type": "row",
+      "title": "1. CI Runner Utilization & Right-Sizing (ubuntu-slim vs Kata)",
+      "gridPos": { "x": 0, "y": 0, "w": 24, "h": 1 }
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "CI Runner Working Set RAM vs. Requested RAM",
+      "gridPos": { "x": 0, "y": 1, "w": 12, "h": 8 },
+      "fieldConfig": { "defaults": { "unit": "bytes" } },
+      "targets": [
+        {
+          "refId": "A",
+          "legendFormat": "Actual Working Set ({{pod}})",
+          "expr": "sum by (pod) (container_memory_working_set_bytes{namespace=~\"forgejo-action-runners|foundry\",container!=\"\"})"
+        },
+        {
+          "refId": "B",
+          "legendFormat": "Requested RAM ({{namespace}})",
+          "expr": "sum by (namespace) (kube_pod_container_resource_requests{namespace=~\"forgejo-action-runners|foundry\",resource=\"memory\"})"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "CI Runner & Forgejo CPU Usage vs. Requests",
+      "gridPos": { "x": 12, "y": 1, "w": 12, "h": 8 },
+      "fieldConfig": { "defaults": { "unit": "cores" } },
+      "targets": [
+        {
+          "refId": "A",
+          "legendFormat": "CPU Usage ({{namespace}})",
+          "expr": "sum by (namespace) (rate(container_cpu_usage_seconds_total{namespace=~\"forgejo|forgejo-action-runners|foundry\",container!=\"\"}[5m]))"
+        },
+        {
+          "refId": "B",
+          "legendFormat": "CPU Requested ({{namespace}})",
+          "expr": "sum by (namespace) (kube_pod_container_resource_requests{namespace=~\"forgejo|forgejo-action-runners|foundry\",resource=\"cpu\"})"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "type": "row",
+      "title": "2. Disk Writes, NVMe TBW & ZFS Block Efficiency",
+      "gridPos": { "x": 0, "y": 9, "w": 24, "h": 1 }
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "NVMe Daily Bytes Written (TBW Burn Rate)",
+      "gridPos": { "x": 0, "y": 10, "w": 12, "h": 8 },
+      "fieldConfig": { "defaults": { "unit": "bytes" } },
+      "targets": [
+        {
+          "refId": "A",
+          "legendFormat": "{{instance}} {{device}}",
+          "expr": "sum by (instance, device) (increase(node_disk_written_bytes_total{device=~\"nvme.*\"}[24h]))"
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "CI & RustFS Container Filesystem Writes (24h)",
+      "gridPos": { "x": 12, "y": 10, "w": 12, "h": 8 },
+      "fieldConfig": { "defaults": { "unit": "bytes" } },
+      "targets": [
+        {
+          "refId": "A",
+          "legendFormat": "{{namespace}}/{{pod}}",
+          "expr": "sum by (namespace, pod) (increase(container_fs_writes_bytes_total{namespace=~\"forgejo|forgejo-action-runners|foundry\"}[24h]))"
+        }
+      ]
+    },
+    {
+      "id": 7,
+      "type": "row",
+      "title": "3. Envoy Gateway Edge Compression & RustFS Latency",
+      "gridPos": { "x": 0, "y": 18, "w": 24, "h": 1 }
+    },
+    {
+      "id": 8,
+      "type": "timeseries",
+      "title": "Envoy Compression Filter Bytes (Uncompressed vs. Compressed)",
+      "gridPos": { "x": 0, "y": 19, "w": 12, "h": 8 },
+      "fieldConfig": { "defaults": { "unit": "Bps" } },
+      "targets": [
+        {
+          "refId": "A",
+          "legendFormat": "Uncompressed ({{envoy_http_conn_manager_prefix}})",
+          "expr": "sum by (envoy_http_conn_manager_prefix) (rate(envoy_http_compressor_total_uncompressed_bytes[5m]))"
+        },
+        {
+          "refId": "B",
+          "legendFormat": "Compressed ({{envoy_http_conn_manager_prefix}})",
+          "expr": "sum by (envoy_http_conn_manager_prefix) (rate(envoy_http_compressor_total_compressed_bytes[5m]))"
+        }
+      ]
+    },
+    {
+      "id": 9,
+      "type": "timeseries",
+      "title": "OCI Registry & Spegel Peer Layer Hit Rate",
+      "gridPos": { "x": 12, "y": 19, "w": 12, "h": 8 },
+      "fieldConfig": { "defaults": { "unit": "reqps" } },
+      "targets": [
+        {
+          "refId": "A",
+          "legendFormat": "Spegel Peer Hits ({{instance}})",
+          "expr": "sum by (instance) (rate(spegel_mirror_requests_total{cache=\"hit\"}[5m]))"
+        },
+        {
+          "refId": "B",
+          "legendFormat": "Spegel Misses ({{instance}})",
+          "expr": "sum by (instance) (rate(spegel_mirror_requests_total{cache=\"miss\"}[5m]))"
+        }
+      ]
+    },
+    {
+      "id": 10,
+      "type": "row",
+      "title": "4. AI Gateway & Presence-Aware Eval Economics",
+      "gridPos": { "x": 0, "y": 27, "w": 24, "h": 1 }
+    },
+    {
+      "id": 11,
+      "type": "timeseries",
+      "title": "AI Gateway Tokens/s by Model & Presence Tier",
+      "gridPos": { "x": 0, "y": 28, "w": 12, "h": 8 },
+      "fieldConfig": { "defaults": { "unit": "short" } },
+      "targets": [
+        {
+          "refId": "A",
+          "legendFormat": "{{gen_ai_request_model}}",
+          "expr": "sum by (gen_ai_request_model) (rate(gen_ai_client_token_usage_sum[5m]))"
+        }
+      ]
+    },
+    {
+      "id": 12,
+      "type": "timeseries",
+      "title": "AI Gateway p95 Request Latency by Model",
+      "gridPos": { "x": 12, "y": 28, "w": 12, "h": 8 },
+      "fieldConfig": { "defaults": { "unit": "s" } },
+      "targets": [
+        {
+          "refId": "A",
+          "legendFormat": "p95 {{gen_ai_request_model}}",
+          "expr": "histogram_quantile(0.95, sum by (le, gen_ai_request_model) (rate(gen_ai_server_request_duration_seconds_bucket[5m])))"
+        }
+      ]
+    }
+  ]
+}
