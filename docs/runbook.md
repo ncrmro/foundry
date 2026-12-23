@@ -732,3 +732,160 @@ GROUP BY repo
 ORDER BY repo;
 ```
 
+### D. 30-Second Intervals & Last-X-Minutes Local Development Macro
+
+Using a **30-second Silver base grain** (`s3://foundry-lake/silver/metrics_30s/dt=*/data.parquet`, matching Prometheus's 30 s scrape cadence) with DuckDB's `time_bucket(INTERVAL '...', ts)` lets you query any natural interval (`30 seconds`, `5 minutes`, `1 day`, `1 week`) or inspect the **last X minutes** during local development without separate rollup tables:
+
+```sql
+-- Reusable natural-interval macro (30s base grain -> any window)
+CREATE OR REPLACE MACRO foundry_usage(every_interval, past_window) AS TABLE (
+  SELECT
+    time_bucket(every_interval, bucket_30s)                                        AS period,
+    model,
+    repo,
+    SUM(requests)                                                                  AS requests,
+    SUM(prompt_tokens + completion_tokens)                                         AS total_tokens,
+    SUM(cached_tokens)                                                             AS cached_tokens,
+    ROUND(SUM(cached_tokens) * 1.0 / NULLIF(SUM(prompt_tokens), 0), 3)             AS cache_hit_ratio,
+    ROUND(SUM(cost_usd), 4)                                                        AS cost_usd,
+    ROUND(AVG(human_present), 2)                                                   AS human_present_ratio,
+    ROUND(QUANTILE_CONT(duration_ms_p95, 0.95), 0)                                 AS p95_ms
+  FROM read_parquet('s3://foundry-lake/silver/metrics_30s/dt=*/data.parquet', hive_partitioning = true)
+  WHERE bucket_30s >= NOW() - past_window
+  GROUP BY 1, 2, 3
+  ORDER BY 1 DESC, total_tokens DESC
+);
+
+-- Local dev loop: last 15 minutes at 30-second resolution (swap '15 minutes' -> '5 minutes' / '60 minutes')
+SELECT * FROM foundry_usage(INTERVAL '30 seconds', INTERVAL '15 minutes');
+
+-- Operational panel: every 5 minutes over the last 6 hours
+SELECT * FROM foundry_usage(INTERVAL '5 minutes', INTERVAL '6 hours');
+
+-- Weekly trend: every week over the last 12 weeks
+SELECT * FROM foundry_usage(INTERVAL '1 week', INTERVAL '12 weeks');
+```
+
+To inspect the **last X minutes directly from raw ATIF-v1.8 JSON** on RustFS during local development (before a Silver sync runs):
+
+```sql
+-- Last 15 minutes of raw ATIF-v1.8 token burn & tool calls (schema-resilient across all harnesses)
+WITH raw_sessions AS (
+  SELECT
+    session_id,
+    CAST(steps[1]->>'$.timestamp' AS TIMESTAMPTZ)                                  AS started_at,
+    COALESCE(agent->>'$.model_name', 'unknown')                                    AS model,
+    COALESCE(extra->>'$.repo', 'local')                                            AS repo,
+    COALESCE(CAST(final_metrics->>'$.total_prompt_tokens'     AS BIGINT), 0)       AS prompt_tokens,
+    COALESCE(CAST(final_metrics->>'$.total_cached_tokens'     AS BIGINT), 0)       AS cached_tokens,
+    COALESCE(CAST(final_metrics->>'$.total_completion_tokens' AS BIGINT), 0)       AS completion_tokens,
+    COALESCE(CAST(final_metrics->>'$.total_cost_usd'          AS DOUBLE), 0)       AS cost_usd
+  FROM read_json(
+    's3://foundry-pages/**/atif*.json',
+    format = 'auto',
+    columns = {session_id: 'VARCHAR', agent: 'JSON', steps: 'JSON[]', final_metrics: 'JSON', extra: 'JSON'}
+  )
+)
+SELECT
+  time_bucket(INTERVAL '30 seconds', started_at)                                   AS bucket_30s,
+  model,
+  repo,
+  COUNT(*)                                                                         AS sessions,
+  SUM(prompt_tokens + completion_tokens)                                           AS total_tokens,
+  SUM(cached_tokens)                                                               AS cached_tokens,
+  ROUND(SUM(cost_usd), 4)                                                          AS cost_usd
+FROM raw_sessions
+WHERE started_at >= NOW() - INTERVAL '15 minutes'
+GROUP BY 1, 2, 3
+ORDER BY 1 DESC, total_tokens DESC;
+```
+
+### E. Averaged Tokens Burned Each Month (Per Day & Per Session)
+
+```sql
+-- Monthly token burn: total, cached, cache-hit ratio, daily average, and per-session average
+WITH daily AS (
+  SELECT
+    CAST(bucket_30s AS DATE)                                                       AS dt,
+    date_trunc('month', bucket_30s)::DATE                                          AS month,
+    model,
+    SUM(requests)                                                                  AS sessions,
+    SUM(prompt_tokens)                                                             AS prompt_tokens,
+    SUM(cached_tokens)                                                             AS cached_tokens,
+    SUM(prompt_tokens + completion_tokens)                                         AS total_tokens,
+    SUM(cost_usd)                                                                  AS cost_usd
+  FROM read_parquet('s3://foundry-lake/silver/metrics_30s/dt=*/data.parquet', hive_partitioning = true)
+  GROUP BY 1, 2, 3
+)
+SELECT
+  month,
+  model,
+  COUNT(DISTINCT dt)                                                               AS active_days,
+  SUM(sessions)                                                                    AS total_sessions,
+  SUM(total_tokens)                                                                AS month_total_tokens,
+  ROUND(AVG(total_tokens), 0)                                                      AS avg_tokens_per_active_day,
+  ROUND(SUM(total_tokens) * 1.0 / NULLIF(SUM(sessions), 0), 0)                     AS avg_tokens_per_session,
+  SUM(cached_tokens)                                                               AS month_cached_tokens,
+  ROUND(SUM(cached_tokens) * 1.0 / NULLIF(SUM(prompt_tokens), 0), 3)               AS cache_hit_ratio,
+  ROUND(SUM(cost_usd), 2)                                                          AS month_cost_usd
+FROM daily
+GROUP BY 1, 2
+ORDER BY month DESC, month_total_tokens DESC;
+```
+
+### F. Time-Snapshot-Aware Database Queries (As-Of, Monthly/Yearly & Diff)
+
+Because `dt=YYYY-MM-DD` partitions prune S3 keys automatically, DuckDB supports point-in-time `"as of"` queries, month-end/year-end snapshots, and snapshot diffs directly over RustFS Parquet:
+
+```sql
+-- 1. Point-in-time "as of" snapshot macro
+CREATE OR REPLACE MACRO forgejo_issues_as_of(as_of_date) AS TABLE (
+  SELECT *
+  FROM read_parquet('s3://foundry-lake/forgejo/dt=*/issue.parquet', hive_partitioning = true)
+  WHERE dt = (
+    SELECT MAX(dt)
+    FROM read_parquet('s3://foundry-lake/forgejo/dt=*/issue.parquet', hive_partitioning = true)
+    WHERE dt <= as_of_date
+  )
+);
+
+-- Open backlog as the database looked on a given date
+SELECT id, name, is_closed
+FROM forgejo_issues_as_of(DATE '2026-11-15')
+WHERE is_closed = false;
+
+-- 2. Monthly (or swap 'month' -> 'year' for yearly) database snapshots
+WITH snap_dates AS (
+  SELECT date_trunc('month', dt)::DATE AS period, MAX(dt) AS snap_dt
+  FROM read_parquet('s3://foundry-lake/forgejo/dt=*/issue.parquet', hive_partitioning = true)
+  GROUP BY 1
+)
+SELECT
+  s.period,
+  s.snap_dt,
+  COUNT(i.id)                                      AS total_issues,
+  SUM(CASE WHEN i.is_closed THEN 1 ELSE 0 END)     AS closed_issues,
+  SUM(CASE WHEN NOT i.is_closed THEN 1 ELSE 0 END) AS open_backlog
+FROM snap_dates s
+JOIN read_parquet('s3://foundry-lake/forgejo/dt=*/issue.parquet', hive_partitioning = true) i
+  ON i.dt = s.snap_dt
+GROUP BY 1, 2
+ORDER BY 1;
+
+-- 3. Snapshot diff between two dates (created / closed / reopened / updated)
+SELECT
+  COALESCE(prev.id, curr.id)     AS issue_id,
+  COALESCE(curr.name, prev.name) AS title,
+  CASE
+    WHEN prev.id IS NULL THEN 'created'
+    WHEN curr.id IS NULL THEN 'deleted'
+    WHEN prev.is_closed <> curr.is_closed THEN CASE WHEN curr.is_closed THEN 'closed' ELSE 'reopened' END
+    ELSE 'updated'
+  END AS change_type
+FROM forgejo_issues_as_of(DATE '2026-11-30') prev
+FULL OUTER JOIN forgejo_issues_as_of(DATE '2026-12-23') curr USING (id)
+WHERE prev.id IS NULL OR curr.id IS NULL OR prev.is_closed <> curr.is_closed;
+```
+
+> **DuckLake upgrade note:** When running the consolidated **One Postgres + One RustFS** stack with DuckLake, `forgejo_issues_as_of(...)` simplifies to native SQL time-travel: `SELECT * FROM ducklake.forgejo_issues AT (TIMESTAMP => '2026-11-15 00:00:00');`.
+
