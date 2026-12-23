@@ -1,0 +1,61 @@
+{
+  "schema_version": "foundry-images-v1",
+  "policy": "retag-only",
+  "default_ghcr_owner": "ncrmro",
+  "images": [
+    {
+      "name": "foundry-forgejo",
+      "role": "forgejo-k8s",
+      "upstream": "codeberg.org/forgejo/forgejo:17.0.2-rootless",
+      "digest": "sha256:39362ab93a94c0c9b8b330d2a877ddbb3f02fa8c0cba1b8d686d437b39f36a04",
+      "pinned_ref": "codeberg.org/forgejo/forgejo:17.0.2-rootless@sha256:39362ab93a94c0c9b8b330d2a877ddbb3f02fa8c0cba1b8d686d437b39f36a04",
+      "ghcr_repo": "foundry-forgejo",
+      "ghcr_tag_suffix": "-rootless"
+    },
+    {
+      "name": "foundry-forgejo-compose",
+      "role": "forgejo-compose",
+      "upstream": "codeberg.org/forgejo/forgejo:17.0.2",
+      "digest": "sha256:879f4f10a98e3e167b32cde5f7ae3af0163d50bfacf567559a27a0e95a95670c",
+      "pinned_ref": "codeberg.org/forgejo/forgejo:17.0.2@sha256:879f4f10a98e3e167b32cde5f7ae3af0163d50bfacf567559a27a0e95a95670c",
+      "ghcr_repo": "foundry-forgejo",
+      "ghcr_tag_suffix": ""
+    },
+    {
+      "name": "foundry-rustfs",
+      "role": "rustfs",
+      "upstream": "docker.io/rustfs/rustfs",
+      "digest": "sha256:69bd3c4d8d79b74723bfd68c9fbd9085155d4d4b44a5a136d87502f3075cc68c",
+      "pinned_ref": "docker.io/rustfs/rustfs@sha256:69bd3c4d8d79b74723bfd68c9fbd9085155d4d4b44a5a136d87502f3075cc68c",
+      "ghcr_repo": "foundry-rustfs",
+      "ghcr_tag_suffix": ""
+    },
+    {
+      "name": "foundry-node",
+      "role": "reconciler-runtime",
+      "upstream": "docker.io/library/node:22-alpine",
+      "digest": "sha256:83d923b3c7447fd998cbada9d918d67f64efc7375a104f4ce681f0e8cd496400",
+      "pinned_ref": "docker.io/library/node:22-alpine@sha256:83d923b3c7447fd998cbada9d918d67f64efc7375a104f4ce681f0e8cd496400",
+      "ghcr_repo": "foundry-node",
+      "ghcr_tag_suffix": ""
+    },
+    {
+      "name": "foundry-runner",
+      "role": "forgejo-runner-compose",
+      "upstream": "data.forgejo.org/forgejo/runner:13.0.0",
+      "digest": "sha256:7fb853bfe73c229be6349398359c0a7bd01fadfd17c106607b2221150b799ed2",
+      "pinned_ref": "data.forgejo.org/forgejo/runner:13.0.0@sha256:7fb853bfe73c229be6349398359c0a7bd01fadfd17c106607b2221150b799ed2",
+      "ghcr_repo": "foundry-runner",
+      "ghcr_tag_suffix": ""
+    },
+    {
+      "name": "foundry-registry",
+      "role": "oci-mirror-compose",
+      "upstream": "docker.io/library/registry:3.0.0",
+      "digest": "sha256:6c5666b861f3505b116bb9aa9b25175e71210414bd010d92035ff64018f9457e",
+      "pinned_ref": "docker.io/library/registry:3.0.0@sha256:6c5666b861f3505b116bb9aa9b25175e71210414bd010d92035ff64018f9457e",
+      "ghcr_repo": "foundry-registry",
+      "ghcr_tag_suffix": ""
+    }
+  ]
+}

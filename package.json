@@ -11,6 +11,8 @@
     "bench:baseline": "node scripts/measure-migration-baseline.mjs",
     "sync:duckdb": "node examples/daily-duckdb-sync/sync.mjs",
     "sql:check": "node scripts/check-sql.mjs",
+    "images:check": "node scripts/images-bom.mjs --check",
+    "images:bom": "node scripts/images-bom.mjs --bom",
     "validate:atif": "node scripts/validate-atif.mjs examples/atif/*.json",
     "act:deep": "./scripts/run-act.sh deep-research",
     "act:contemporary": "./scripts/run-act.sh contemporary-research",

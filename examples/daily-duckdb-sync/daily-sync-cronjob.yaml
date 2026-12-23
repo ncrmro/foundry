@@ -25,7 +25,7 @@ spec:
           containers:
             - name: sync
               # Image providing node + duckdb CLI; mounts sync.mjs & s3-assets.mjs from ConfigMap
-              image: docker.io/library/node:22-alpine
+              image: docker.io/library/node:22-alpine@sha256:83d923b3c7447fd998cbada9d918d67f64efc7375a104f4ce681f0e8cd496400
               command: ["node", "/scripts/sync.mjs"]
               env:
                 - { name: RUSTFS_ENDPOINT, value: "http://rustfs:9000" }
