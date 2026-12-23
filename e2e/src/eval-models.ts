@@ -103,6 +103,11 @@ export async function fetchWithBackoff(
   throw new Error(`fetchWithBackoff exhausted attempts for ${url}`);
 }
 
+export interface EvalImageInput {
+  mediaType: "image/png" | "image/jpeg" | "image/webp";
+  dataBase64: string;
+}
+
 /**
  * Call a model through Envoy AI Gateway (OpenAI Completions, OpenAI Responses,
  * or Anthropic Messages) with Client-Name: evals (x-vllm-priority: 10).
@@ -112,6 +117,7 @@ export async function callGatewayModel(opts: {
   prompt: string;
   system?: string;
   tool?: EvalToolDef;
+  images?: EvalImageInput[];
   gatewayUrl?: string;
   gatewayToken?: string;
 }): Promise<EvalCallResult> {
@@ -132,11 +138,20 @@ export async function callGatewayModel(opts: {
   const started = Date.now();
 
   if (opts.model.protocol === "anthropic-messages") {
+    const userContent = opts.images?.length
+      ? [
+          ...opts.images.map((img) => ({
+            type: "image",
+            source: { type: "base64", media_type: img.mediaType, data: img.dataBase64 },
+          })),
+          { type: "text", text: opts.prompt },
+        ]
+      : opts.prompt;
     const body: Record<string, unknown> = {
       model: opts.model.id,
       max_tokens: 2048,
       ...(opts.system ? { system: opts.system } : {}),
-      messages: [{ role: "user", content: opts.prompt }],
+      messages: [{ role: "user", content: userContent }],
       ...(opts.tool
         ? {
             tools: [
@@ -152,7 +167,11 @@ export async function callGatewayModel(opts: {
     };
     const { response, backoffCount, backoffMs } = await fetchWithBackoff(
       `${baseUrl}/anthropic/v1/messages`,
-      { method: "POST", headers, body: JSON.stringify(body) }
+      {
+        method: "POST",
+        headers: { ...headers, "anthropic-version": "2023-06-01" },
+        body: JSON.stringify(body),
+      }
     );
     const json = (await response.json()) as Record<string, unknown>;
     const content = Array.isArray(json.content) ? (json.content as Array<Record<string, unknown>>) : [];
@@ -178,14 +197,21 @@ export async function callGatewayModel(opts: {
   }
 
   if (opts.model.protocol === "openai-responses") {
+    const userContent = opts.images?.length
+      ? [
+          { type: "input_text", text: opts.prompt },
+          ...opts.images.map((img) => ({
+            type: "input_image",
+            image_url: `data:${img.mediaType};base64,${img.dataBase64}`,
+          })),
+        ]
+      : opts.prompt;
     const body: Record<string, unknown> = {
       model: opts.model.id,
       store: false,
-      stream: false,
-      input: [
-        ...(opts.system ? [{ role: "system", content: opts.system }] : []),
-        { role: "user", content: opts.prompt },
-      ],
+      stream: true,
+      ...(opts.system ? { instructions: opts.system } : {}),
+      input: [{ role: "user", content: userContent }],
       ...(opts.tool
         ? {
             tools: [
@@ -204,11 +230,32 @@ export async function callGatewayModel(opts: {
       headers,
       body: JSON.stringify(body),
     });
-    const json = (await response.json()) as Record<string, unknown>;
+    const rawBody = await response.text();
+    let json: Record<string, unknown> = {};
+    let streamedText = "";
+    if (rawBody.trimStart().startsWith("{")) {
+      json = JSON.parse(rawBody) as Record<string, unknown>;
+    } else {
+      for (const line of rawBody.split(/\r?\n/)) {
+        if (!line.startsWith("data:")) continue;
+        const dataStr = line.slice(5).trim();
+        if (!dataStr || dataStr === "[DONE]") continue;
+        try {
+          const ev = JSON.parse(dataStr) as Record<string, unknown>;
+          if (ev.type === "response.output_text.delta" && typeof ev.delta === "string") {
+            streamedText += ev.delta;
+          } else if (ev.type === "response.completed" && ev.response && typeof ev.response === "object") {
+            json = ev.response as Record<string, unknown>;
+          }
+        } catch {
+          // ignore non-JSON SSE keepalives
+        }
+      }
+    }
     const output = Array.isArray(json.output) ? (json.output as Array<Record<string, unknown>>) : [];
     const fnCall = output.find((o) => o.type === "function_call");
     const msg = output.find((o) => o.type === "message");
-    let text = typeof json.output_text === "string" ? json.output_text : "";
+    let text = streamedText || (typeof json.output_text === "string" ? json.output_text : "");
     if (!text && Array.isArray(msg?.content)) {
       const first = (msg.content as Array<Record<string, unknown>>).find((c) => typeof c.text === "string");
       text = typeof first?.text === "string" ? first.text : "";
@@ -236,12 +283,21 @@ export async function callGatewayModel(opts: {
   }
 
   // Default: OpenAI Chat Completions (/v1/chat/completions)
+  const chatUserContent = opts.images?.length
+    ? [
+        { type: "text", text: opts.prompt },
+        ...opts.images.map((img) => ({
+          type: "image_url",
+          image_url: { url: `data:${img.mediaType};base64,${img.dataBase64}` },
+        })),
+      ]
+    : opts.prompt;
   const body: Record<string, unknown> = {
     model: opts.model.id,
     temperature: 0,
     messages: [
       ...(opts.system ? [{ role: "system", content: opts.system }] : []),
-      { role: "user", content: opts.prompt },
+      { role: "user", content: chatUserContent },
     ],
     ...(opts.tool
       ? {
