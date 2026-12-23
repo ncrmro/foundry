@@ -157,6 +157,7 @@ These visuals are planned for `docs/assets/readme/` (and the Foundry lab page) s
 - [Automated Skill Ablation & New-Model Regression Evals](docs/usecases/USC-0015-automated-skill-ablation-evals.md)
 - [Generic K3s Push-to-Cluster Deployment via Forgejo OIDC](docs/usecases/USC-0016-k3s-oidc-push-deploy.md)
 - [Composable Workflow Primitives: Persona Panel Map-Reduce & Freshness Hooks](docs/usecases/USC-0017-composable-dag-matrix-reduce.md)
+- [Canonical Asset Pointers & Product Release Pin Sync](docs/usecases/USC-0018-product-asset-pointer-release-pin.md)
 
 ## Documentation
 
