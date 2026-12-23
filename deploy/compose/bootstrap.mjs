@@ -173,6 +173,8 @@ async function main() {
   }
   await ensureBucket({ endpoint: rustfsEndpoint, accessKey: rustfsAccessKey, secretKey: rustfsSecretKey, bucket: "foundry" });
   await ensureBucket({ endpoint: rustfsEndpoint, accessKey: rustfsAccessKey, secretKey: rustfsSecretKey, bucket: "foundry-pages", publicRead: true });
+  await ensureBucket({ endpoint: rustfsEndpoint, accessKey: rustfsAccessKey, secretKey: rustfsSecretKey, bucket: "foundry-registry" });
+  await ensureBucket({ endpoint: rustfsEndpoint, accessKey: rustfsAccessKey, secretKey: rustfsSecretKey, bucket: "foundry-cache" });
 
   console.log("==> Starting Forgejo...");
   compose(["up", "-d", "--remove-orphans", "forgejo"], env);
@@ -187,6 +189,8 @@ async function main() {
     `export RUSTFS_ACCESS_KEY="${rustfsAccessKey}"`,
     `export RUSTFS_SECRET_KEY="${rustfsSecretKey}"`,
     `export RUSTFS_ASSETS_BUCKET="foundry-pages"`,
+    `export RUSTFS_REGISTRY_BUCKET="foundry-registry"`,
+    `export RUSTFS_CACHE_BUCKET="foundry-cache"`,
   ];
 
   for (const user of identities.users) {
