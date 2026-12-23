@@ -1,0 +1,13 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: foundry-rustfs
+  labels:
+    app.kubernetes.io/name: foundry-rustfs
+spec:
+  selector:
+    app.kubernetes.io/name: foundry-rustfs
+  ports:
+    - name: s3
+      port: 9000
+      targetPort: s3

@@ -1,0 +1,54 @@
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: foundry
+spec:
+  template:
+    spec:
+      containers:
+        - name: forgejo
+          env:
+            - name: FORGEJO__storage__STORAGE_TYPE
+              value: minio
+            - name: FORGEJO__storage__MINIO_ENDPOINT
+              value: foundry-rustfs:9000
+            - name: FORGEJO__storage__MINIO_BUCKET
+              value: foundry
+            - name: FORGEJO__storage__MINIO_BASE_PATH
+              value: forgejo/
+            - name: FORGEJO__storage__MINIO_USE_SSL
+              value: "false"
+            - name: FORGEJO__storage__MINIO_ACCESS_KEY_ID
+              valueFrom:
+                secretKeyRef:
+                  name: foundry-rustfs-secret
+                  key: access-key
+            - name: FORGEJO__storage__MINIO_SECRET_ACCESS_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: foundry-rustfs-secret
+                  key: secret-key
+            - name: FORGEJO__packages__ENABLED
+              value: "true"
+            - name: FORGEJO__storage.packages__STORAGE_TYPE
+              value: minio
+            - name: FORGEJO__storage.packages__MINIO_ENDPOINT
+              value: foundry-rustfs:9000
+            - name: FORGEJO__storage.packages__MINIO_BUCKET
+              value: foundry
+            - name: FORGEJO__storage.packages__MINIO_BASE_PATH
+              value: forgejo/packages/
+            - name: FORGEJO__storage.packages__MINIO_USE_SSL
+              value: "false"
+            - name: FORGEJO__storage.packages__SERVE_DIRECT
+              value: "false"
+            - name: FORGEJO__storage.packages__MINIO_ACCESS_KEY_ID
+              valueFrom:
+                secretKeyRef:
+                  name: foundry-rustfs-secret
+                  key: access-key
+            - name: FORGEJO__storage.packages__MINIO_SECRET_ACCESS_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: foundry-rustfs-secret
+                  key: secret-key

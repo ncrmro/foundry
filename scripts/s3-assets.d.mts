@@ -18,3 +18,28 @@ export function ensureBucket(opts: {
   bucket: string;
   publicRead?: boolean;
 }): Promise<void>;
+
+export function resolvePagesPrefix(opts: {
+  prefix?: string;
+  owner?: string;
+  repo?: string;
+  kind?: "site" | "branch" | "pr" | "runs" | "tmp";
+  ref?: string;
+}): string;
+
+export function uploadDir(opts: {
+  endpoint: string;
+  accessKey: string;
+  secretKey: string;
+  bucket: string;
+  prefix: string;
+  localDir: string;
+  compressText?: string;
+}): Promise<{
+  count: number;
+  rawBytes: number;
+  wireBytes: number;
+  durationMs: number;
+  compressText: string;
+  url: string;
+}>;
