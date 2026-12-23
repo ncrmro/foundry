@@ -1,0 +1,341 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Foundry Walkthrough — Leader Agent → 3-Step Map-Reduce Analysis</title>
+  <style>
+    :root {
+      --bg: #f8f9fa;
+      --surface: #ffffff;
+      --border: #e2e8f0;
+      --text: #0f172a;
+      --muted: #475569;
+      --leader: #7c3aed;
+      --leader-bg: #f5f3ff;
+      --worker: #0284c7;
+      --worker-bg: #f0f9ff;
+      --analyst: #059669;
+      --analyst-bg: #ecfdf5;
+      --user: #334155;
+      --user-bg: #f1f5f9;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.5;
+    }
+    .wrap {
+      width: 100%;
+      max-width: 1280px;
+      margin: 0 auto;
+      padding: 20px 16px 48px;
+    }
+    header {
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 16px;
+      margin-bottom: 24px;
+    }
+    h1 { font-size: clamp(1.35rem, 3vw, 1.9rem); margin: 0 0 8px; }
+    .subtitle { color: var(--muted); margin: 0 0 12px; max-width: 78ch; }
+    .meta-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      font-size: 0.85rem;
+    }
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 10px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text);
+      font-weight: 500;
+    }
+    .section-title {
+      font-size: 1.15rem;
+      margin: 28px 0 12px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 10px;
+    }
+    .dag-strip {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+      gap: 12px;
+      margin-bottom: 24px;
+    }
+    .dag-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px 14px;
+    }
+    .dag-card .k { font-size: 0.75rem; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); }
+    .dag-card .v { font-size: 1rem; font-weight: 600; margin-top: 4px; }
+    .dag-card .d { font-size: 0.85rem; color: var(--muted); margin-top: 4px; }
+    .gallery {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(290px, 1fr));
+      gap: 16px;
+    }
+    figure {
+      margin: 0;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+    }
+    figure img {
+      width: 100%;
+      height: auto;
+      display: block;
+      border-bottom: 1px solid var(--border);
+      background: #0f172a;
+    }
+    figcaption {
+      padding: 12px 14px;
+      font-size: 0.9rem;
+    }
+    figcaption strong { display: block; margin-bottom: 4px; }
+    figcaption span { color: var(--muted); font-size: 0.84rem; }
+    .filters {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    button.filter {
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text);
+      padding: 6px 12px;
+      border-radius: 8px;
+      cursor: pointer;
+      font-size: 0.85rem;
+      font-weight: 500;
+    }
+    button.filter.active {
+      background: var(--text);
+      color: #fff;
+      border-color: var(--text);
+    }
+    .timeline {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .step {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-left: 4px solid var(--border);
+      border-radius: 10px;
+      padding: 12px 14px;
+    }
+    .step[data-role="leader"] { border-left-color: var(--leader); }
+    .step[data-role="map-worker"] { border-left-color: var(--worker); }
+    .step[data-role="reduce-analyst"] { border-left-color: var(--analyst); }
+    .step[data-role="user"] { border-left-color: var(--user); }
+    .step-head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+      margin-bottom: 6px;
+      font-size: 0.82rem;
+    }
+    .badge {
+      padding: 2px 8px;
+      border-radius: 6px;
+      font-weight: 600;
+      text-transform: uppercase;
+      font-size: 0.72rem;
+      letter-spacing: 0.03em;
+    }
+    .badge.leader { background: var(--leader-bg); color: var(--leader); }
+    .badge.map-worker { background: var(--worker-bg); color: var(--worker); }
+    .badge.reduce-analyst { background: var(--analyst-bg); color: var(--analyst); }
+    .badge.user { background: var(--user-bg); color: var(--user); }
+    .step-msg { margin: 0; font-size: 0.94rem; }
+    details { margin-top: 8px; }
+    summary { cursor: pointer; font-size: 0.82rem; color: var(--muted); }
+    pre {
+      margin: 6px 0 0;
+      padding: 10px;
+      background: #0f172a;
+      color: #e2e8f0;
+      border-radius: 8px;
+      overflow-x: auto;
+      font-size: 0.8rem;
+      max-width: 100%;
+    }
+    footer {
+      margin-top: 32px;
+      padding-top: 14px;
+      border-top: 1px solid var(--border);
+      color: var(--muted);
+      font-size: 0.82rem;
+    }
+    @media (max-width: 480px) {
+      .wrap { padding: 14px 12px 36px; }
+      .gallery { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body>
+  <main class="wrap">
+    <header>
+      <h1 id="page-title">Foundry Stack Walkthrough: Leader Agent → 3-Step Map-Reduce Analysis</h1>
+      <p class="subtitle" id="page-subtitle">
+        Live Forgejo Actions execution where a leader workflow dynamically dispatches a 3-step child map-reduce workflow (<code>plan → 3× map → analyze</code>) and records a unified <code>ATIF-v1.8</code> trajectory with explicit leader, map-worker, and reduce-analyst roles.
+      </p>
+      <div class="meta-row" id="meta-pills"></div>
+    </header>
+
+    <section class="dag-strip" aria-label="Execution stages">
+      <div class="dag-card">
+        <div class="k">Stage 1 · Leader</div>
+        <div class="v">leader-dispatch.yaml</div>
+        <div class="d">Calls Forgejo <code>workflow_dispatch</code> API (HTTP 204)</div>
+      </div>
+      <div class="dag-card">
+        <div class="k">Stage 2 · Plan</div>
+        <div class="v">map-reduce-analysis / plan</div>
+        <div class="d">Validates non-empty 3-cell matrix (<code>mcp, tea, fj</code>)</div>
+      </div>
+      <div class="dag-card">
+        <div class="k">Stage 3 · Map (3×)</div>
+        <div class="v">map-reduce-analysis / map</div>
+        <div class="d">Parallel workers evaluate each tool surface</div>
+      </div>
+      <div class="dag-card">
+        <div class="k">Stage 4 · Reduce + Leader</div>
+        <div class="v">analyze → synthesize</div>
+        <div class="d">Reduces map cells; leader confirms <code>success</code></div>
+      </div>
+    </section>
+
+    <h2 class="section-title">Recorded Forgejo Stack Screenshots</h2>
+    <section class="gallery" id="gallery"></section>
+
+    <div class="section-title">
+      <span>Unified <code>ATIF-v1.8</code> Trajectory</span>
+      <div class="filters" id="filters">
+        <button class="filter active" data-filter="all">All Steps</button>
+        <button class="filter" data-filter="leader">Leader</button>
+        <button class="filter" data-filter="map-worker">Map Workers</button>
+        <button class="filter" data-filter="reduce-analyst">Reduce Analyst</button>
+      </div>
+    </div>
+    <section class="timeline" id="timeline"></section>
+
+    <footer id="footer-note">
+      Static Foundry evidence bundle · Uncompressed PNG + ATIF-v1.8 JSON · Compatible with RustFS <code>pages/</code> and DuckDB <code>httpfs</code>.
+    </footer>
+  </main>
+
+  <script>
+    (async () => {
+      const [meta, atif] = await Promise.all([
+        fetch("./walkthrough.json", { cache: "no-store" }).then((r) => r.json()),
+        fetch("./atif.json", { cache: "no-store" }).then((r) => r.json()),
+      ]);
+
+      const pills = [
+        `Run Tag: ${meta.run_tag}`,
+        `Commit: ${meta.commit_sha || "local"}`,
+        `Leader: ${meta.leader_status}`,
+        `Child Map-Reduce: ${meta.child_summary}`,
+        `ATIF Steps: ${atif.steps.length}`,
+      ];
+      const metaEl = document.getElementById("meta-pills");
+      for (const p of pills) {
+        const span = document.createElement("span");
+        span.className = "pill";
+        span.textContent = p;
+        metaEl.appendChild(span);
+      }
+
+      const gallery = document.getElementById("gallery");
+      for (const shot of meta.screenshots || []) {
+        const fig = document.createElement("figure");
+        const img = document.createElement("img");
+        img.src = `./${shot.file}`;
+        img.alt = shot.title;
+        img.loading = "eager";
+        const cap = document.createElement("figcaption");
+        cap.innerHTML = `<strong>${shot.title}</strong><span>${shot.caption}</span>`;
+        fig.appendChild(img);
+        fig.appendChild(cap);
+        gallery.appendChild(fig);
+      }
+
+      const timeline = document.getElementById("timeline");
+      function renderSteps(filter) {
+        timeline.innerHTML = "";
+        for (const s of atif.steps) {
+          const role = s.extra?.agent_role || s.source || "agent";
+          if (filter !== "all" && role !== filter) continue;
+          const card = document.createElement("article");
+          card.className = "step";
+          card.dataset.role = role;
+
+          const head = document.createElement("div");
+          head.className = "step-head";
+          const badge = document.createElement("span");
+          badge.className = `badge ${role}`;
+          badge.textContent = role.replace("-", " ");
+          head.appendChild(badge);
+
+          const metaTxt = document.createElement("span");
+          metaTxt.style.color = "var(--muted)";
+          const parts = [`Step #${s.step_id}`];
+          if (s.extra?.stage) parts.push(`stage=${s.extra.stage}`);
+          if (s.extra?.cell_id) parts.push(`cell=${s.extra.cell_id}`);
+          if (s.extra?.workflow) parts.push(`workflow=${s.extra.workflow}`);
+          metaTxt.textContent = parts.join(" · ");
+          head.appendChild(metaTxt);
+          card.appendChild(head);
+
+          const msg = document.createElement("p");
+          msg.className = "step-msg";
+          msg.textContent = s.message;
+          card.appendChild(msg);
+
+          if (s.tool_calls && s.tool_calls.length > 0) {
+            const det = document.createElement("details");
+            det.open = true;
+            const sum = document.createElement("summary");
+            sum.textContent = `Tool Call (${s.tool_calls.map((t) => t.function_name).join(", ")})`;
+            const pre = document.createElement("pre");
+            pre.textContent = JSON.stringify(s.tool_calls, null, 2);
+            det.appendChild(sum);
+            det.appendChild(pre);
+            card.appendChild(det);
+          }
+
+          timeline.appendChild(card);
+        }
+      }
+
+      renderSteps("all");
+      document.getElementById("filters").addEventListener("click", (e) => {
+        const btn = e.target.closest("button.filter");
+        if (!btn) return;
+        for (const b of document.querySelectorAll("button.filter")) b.classList.remove("active");
+        btn.classList.add("active");
+        renderSteps(btn.dataset.filter);
+      });
+    })();
+  </script>
+</body>
+</html>
