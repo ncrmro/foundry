@@ -1,0 +1,67 @@
+name: Eval Matrix Run (EV-NNNN)
+description: Launch a monotonic EV-NNNN evaluation across skills, new features, or research questions over MCP, tea, and fj CLI tool surfaces
+title: "EV: "
+labels: ["eval-run"]
+assignees: ["foundry-bot"]
+body:
+  - type: dropdown
+    id: target_type
+    attributes:
+      label: Target Type
+      options:
+        - skill
+        - feature
+        - research-question
+    validations:
+      required: true
+  - type: input
+    id: target_ref
+    attributes:
+      label: Target Reference (repo@ref:path or RQ-NNNN)
+      placeholder: e.g. org/agents@main:skills/foundry/SKILL.md
+    validations:
+      required: true
+  - type: checkboxes
+    id: tool_surfaces
+    attributes:
+      label: Tool Surfaces to Benchmark
+      options:
+        - label: mcp (Forgejo MCP)
+          required: false
+        - label: tea (tea CLI)
+          required: false
+        - label: fj (fj CLI)
+          required: false
+  - type: dropdown
+    id: priority_class
+    attributes:
+      label: Kueue Priority Class
+      options:
+        - assigned-pr-eval
+        - chatto-interactive
+        - background-batch
+    validations:
+      required: true
+  - type: input
+    id: arms
+    attributes:
+      label: Eval Arms (comma-separated)
+      placeholder: "baseline, with-skill"
+      value: "baseline, with-skill"
+    validations:
+      required: true
+  - type: input
+    id: models
+    attributes:
+      label: Target Models (comma-separated)
+      placeholder: "model-a, model-b"
+      value: "model-a, model-b"
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: Done When (Acceptance Criteria & Negative Controls)
+      placeholder: Pass rate, tool-call precision, latency/token budget, and read-only negative controls
+    validations:
+      required: true

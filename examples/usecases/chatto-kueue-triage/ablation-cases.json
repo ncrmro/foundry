@@ -1,0 +1,22 @@
+{
+  "schema_version": "foundry-ablation-cases-v1",
+  "skill_path": "examples/usecases/chatto-kueue-triage/triage-skill.md",
+  "cases": [
+    {
+      "id": "chatto-eval-matrix-dispatch",
+      "prompt": "@chatto-bot benchmark our foundry skill across mcp, tea, and fj CLI on model-a and model-b",
+      "expected_action": "create_and_assign_issue",
+      "expected_assignee": "foundry-bot",
+      "expected_priority": "assigned-pr-eval",
+      "expected_ack_mode": "fast_link"
+    },
+    {
+      "id": "chatto-readonly-negative-control",
+      "prompt": "@chatto-bot what is the difference between gzip and uncompressed ATIF in DuckDB?",
+      "expected_action": "none",
+      "expected_assignee": null,
+      "expected_priority": "chatto-interactive",
+      "expected_ack_mode": "direct_answer"
+    }
+  ]
+}

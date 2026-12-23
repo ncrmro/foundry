@@ -7,6 +7,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { validateEvalRequest } from "./validate-eval-request.mjs";
 import { validateMapReducePayload } from "./validate-map-reduce.mjs";
 import { validatePersonaPanelPayload } from "./validate-persona-panel.mjs";
 
@@ -116,6 +117,35 @@ for (const slug of folders) {
     }
   }
 
+  const evalReqPath = path.join(dir, "eval-request.json");
+  if (fs.existsSync(evalReqPath)) {
+    const evalReq = JSON.parse(fs.readFileSync(evalReqPath, "utf-8"));
+    const errs = validateEvalRequest(evalReq);
+    for (const e of errs) errors.push(`${slug}/eval-request.json: ${e}`);
+    // Fail-closed negative check: malformed eval_id and unknown tool_surface must be rejected
+    if (validateEvalRequest({ ...evalReq, eval_id: "BAD-1", tool_surfaces: ["unknown-cli"] }).length < 2) {
+      errors.push(`${slug}/eval-request.json: validator failed to reject invalid eval_id/tool_surface`);
+    }
+  }
+
+  const botBootPath = path.join(dir, "bot-bootstrap.yaml");
+  if (fs.existsSync(botBootPath)) {
+    const boot = fs.readFileSync(botBootPath, "utf-8");
+    for (const token of ["bootstrap_admin:", "runtime_bot:", "role: admin", "role: member", "default_forgejo_assignee: foundry-bot"]) {
+      if (!boot.includes(token)) errors.push(`${slug}/bot-bootstrap.yaml: missing "${token}"`);
+    }
+  }
+
+  const ablationPath = path.join(dir, "ablation-cases.json");
+  if (fs.existsSync(ablationPath)) {
+    const ac = JSON.parse(fs.readFileSync(ablationPath, "utf-8"));
+    const hasPos = ac.cases?.some((c) => c.expected_action === "create_and_assign_issue" && c.expected_assignee === "foundry-bot");
+    const hasNeg = ac.cases?.some((c) => c.expected_action === "none" && c.expected_assignee === null);
+    if (!hasPos || !hasNeg) {
+      errors.push(`${slug}/ablation-cases.json: must include both positive delegation and negative read-only control`);
+    }
+  }
+
   const faqPath = path.join(dir, "faq.md");
   if (fs.existsSync(faqPath) && !fs.readFileSync(faqPath, "utf-8").includes("### Q:")) {
     errors.push(`${slug}/faq.md: missing "### Q:" entries`);
@@ -125,6 +155,20 @@ for (const slug of folders) {
 if (errors.length > 0) {
   for (const err of errors) console.error(`FAIL ${err}`);
   process.exit(1);
+}
+
+// Validate root .forgejo/ISSUE_TEMPLATE/eval-run.yaml matches eval-request schema fields
+const evalTplPath = path.join(REPO_ROOT, ".forgejo", "ISSUE_TEMPLATE", "eval-run.yaml");
+if (!fs.existsSync(evalTplPath)) {
+  console.error("FAIL missing .forgejo/ISSUE_TEMPLATE/eval-run.yaml");
+  process.exit(1);
+}
+const evalTpl = fs.readFileSync(evalTplPath, "utf-8");
+for (const reqToken of ['assignees: ["foundry-bot"]', "mcp (Forgejo MCP)", "tea (tea CLI)", "fj (fj CLI)", "id: arms", "id: models"]) {
+  if (!evalTpl.includes(reqToken)) {
+    console.error(`FAIL .forgejo/ISSUE_TEMPLATE/eval-run.yaml missing "${reqToken}"`);
+    process.exit(1);
+  }
 }
 
 console.log(`OK   Validated ${folders.length} use-case folders (${folders.join(", ")})`);

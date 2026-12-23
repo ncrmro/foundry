@@ -160,6 +160,7 @@
       },
       "file_refs": {
         ".forgejo/workflows/research-dag.yaml": "research-dag.yaml",
+        ".forgejo/workflows/agent-intake.yaml": "agent-intake.yaml",
         ".forgejo/workflows/adversarial-prompt-review.yaml": "adversarial-prompt-review.yaml",
         ".forgejo/workflows/pages-publish.yaml": "pages-publish.yaml",
         ".forgejo/workflows/buildx-oci.yaml": "buildx-oci.yaml",

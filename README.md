@@ -158,6 +158,9 @@ These visuals are planned for `docs/assets/readme/` (and the Foundry lab page) s
 - [Generic K3s Push-to-Cluster Deployment via Forgejo OIDC](docs/usecases/USC-0016-k3s-oidc-push-deploy.md)
 - [Composable Workflow Primitives: Persona Panel Map-Reduce & Freshness Hooks](docs/usecases/USC-0017-composable-dag-matrix-reduce.md)
 - [Cross-Repo Forgejo Release Asset Pins](docs/usecases/USC-0018-product-asset-pointer-release-pin.md)
+- [Assignment-Driven Agent Work Intake & Optional Lights-Out Auto-Merge](docs/usecases/USC-0019-assignment-driven-agent-intake.md)
+- [Monotonic Eval Issue Templates & Tool-Surface Matrix (`MCP` × `tea` × `fj`)](docs/usecases/USC-0020-monotonic-eval-issue-tool-matrix.md)
+- [Presence-Aware Kueue Preemption & Fast Chatto Triage](docs/usecases/USC-0021-presence-aware-kueue-chatto-triage.md)
 
 ## Documentation
 

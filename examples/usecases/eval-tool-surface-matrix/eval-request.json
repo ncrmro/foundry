@@ -1,0 +1,12 @@
+{
+  "schema_version": "foundry-eval-request-v1",
+  "eval_id": "EV-0042",
+  "target_type": "skill",
+  "target_ref": "org/agents@main:skills/foundry/SKILL.md",
+  "assignee": "foundry-bot",
+  "tool_surfaces": ["mcp", "tea", "fj"],
+  "arms": ["baseline", "with-skill"],
+  "models": ["model-a", "model-b"],
+  "priority_class": "assigned-pr-eval",
+  "lights_out_automerge": true
+}

@@ -1,0 +1,8 @@
+{
+  "inputs": {
+    "issue_number": "42",
+    "assignee": "foundry-bot",
+    "changed_paths": "examples/usecases/eval-tool-surface-matrix/eval-request.json",
+    "lights_out_automerge": "true"
+  }
+}

@@ -1,0 +1,41 @@
+# Declarative Chatto Bot Bootstrap & Kueue Priority Routing (Reference Contract)
+# Uses generic placeholders (`chat.example.com`, `git.example.com`).
+# Note: Separates one-time bootstrap admin credentials from the least-privilege runtime bot.
+
+chatto:
+  server_url: https://chat.example.com
+  bootstrap_admin:
+    username: chatto-admin
+    role: admin # Scoped strictly to declarative room/channel & webhook bootstrap
+    token_secret_ref: chatto-bootstrap-admin-token
+  runtime_bot:
+    username: chatto-bot
+    display_name: Foundry Triage Bot
+    role: member # Least-privilege runtime account once rooms/webhooks are provisioned
+    token_secret_ref: chatto-bot-runtime-token
+  ack_sla_ms: 2000
+  default_forgejo_assignee: foundry-bot
+  forgejo_url: https://git.example.com
+
+kueue_contract:
+  # Maps cleanly to Kubernetes `kueue.x-k8s.io/v1beta1` WorkloadPriorityClass + ResourceFlavor
+  priority_classes:
+    - name: chatto-interactive
+      value: 1000
+      description: Sub-second Chatto triage and human-facing acknowledgments
+    - name: assigned-pr-eval
+      value: 500
+      description: Issues assigned to @foundry-bot (evals, PRs, research DAGs)
+    - name: background-batch
+      value: 100
+      description: Scheduled ablations, Code Reaper, nightly ETL (reclaimable)
+  flavors:
+    - name: control-plane
+      arch: amd64
+      workstation_taint: false
+    - name: workstation-gpu
+      arch: amd64
+      workstation_taint: true # Preempts background-batch when admin presence taint is active
+    - name: inference-gpu
+      arch: arm64
+      workstation_taint: false

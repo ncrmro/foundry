@@ -1,0 +1,75 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://foundry.example.com/schemas/eval-request.schema.json",
+  "title": "Foundry Monotonic Eval Request (EV-NNNN)",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "eval_id",
+    "target_type",
+    "target_ref",
+    "assignee",
+    "tool_surfaces",
+    "arms",
+    "models"
+  ],
+  "properties": {
+    "schema_version": { "const": "foundry-eval-request-v1" },
+    "eval_id": {
+      "type": "string",
+      "pattern": "^EV-[0-9]{4,}$",
+      "description": "Monotonic issue-anchored eval identifier (USC-0012)"
+    },
+    "target_type": {
+      "type": "string",
+      "enum": ["skill", "feature", "research-question"]
+    },
+    "target_ref": {
+      "type": "string",
+      "minLength": 3,
+      "description": "Immutable repo/path/ref target (e.g. org/agents@main:skills/foundry/SKILL.md)"
+    },
+    "assignee": {
+      "type": "string",
+      "minLength": 1,
+      "default": "foundry-bot"
+    },
+    "tool_surfaces": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "enum": ["mcp", "tea", "fj"]
+      }
+    },
+    "arms": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "enum": ["baseline", "with-skill"]
+      }
+    },
+    "models": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "priority_class": {
+      "type": "string",
+      "enum": ["chatto-interactive", "assigned-pr-eval", "background-batch"],
+      "default": "assigned-pr-eval"
+    },
+    "lights_out_automerge": {
+      "type": "boolean",
+      "default": false
+    }
+  }
+}

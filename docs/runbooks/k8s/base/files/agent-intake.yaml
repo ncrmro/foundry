@@ -1,0 +1,118 @@
+name: Agent Work Intake (Assigned to foundry-bot)
+
+on:
+  issues:
+    types: [assigned]
+  workflow_dispatch:
+    inputs:
+      issue_number:
+        description: "Positive integer issue number (e.g. 42 -> EV-0042)"
+        required: true
+        default: "42"
+      assignee:
+        description: "Assigned bot login (must be foundry-bot by default)"
+        required: true
+        default: "foundry-bot"
+      changed_paths:
+        description: "Comma-separated relative paths for lights-out CODEOWNERS gate dry-run"
+        required: false
+        default: ""
+      lights_out_automerge:
+        description: "Whether lights-out auto-merge gate is enabled (fail-closed default: false)"
+        required: false
+        default: "false"
+
+jobs:
+  intake:
+    name: intake
+    runs-on: self-hosted
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      github.event.assignee.login == 'foundry-bot' ||
+      github.event.issue.assignee.login == 'foundry-bot' ||
+      contains(toJSON(github.event.issue.assignees), '"foundry-bot"')
+    steps:
+      - name: Accept assigned work & evaluate lights-out CODEOWNERS gate
+        shell: sh
+        env:
+          ISSUE_NUM: "${{ github.event.issue.number || inputs.issue_number || '' }}"
+          ASSIGNEE: "${{ github.event.assignee.login || github.event.issue.assignee.login || inputs.assignee || 'foundry-bot' }}"
+          CHANGED_PATHS: "${{ inputs.changed_paths || '' }}"
+          LIGHTS_OUT: "${{ inputs.lights_out_automerge || 'false' }}"
+          OUT_DIR: "${{ env.ACT_OUT_DIR }}"
+        run: |
+          set -eu
+          set -f
+
+          if ! printf '%s\n' "$ISSUE_NUM" | grep -Eq '^[1-9][0-9]*$'; then
+            echo "ERROR: issue_number must be a positive integer, got '${ISSUE_NUM}'" >&2
+            exit 1
+          fi
+          if ! printf '%s\n' "$ASSIGNEE" | grep -Eq '^[a-zA-Z0-9._-]+$'; then
+            echo "ERROR: invalid assignee login '${ASSIGNEE}'" >&2
+            exit 1
+          fi
+          if [ "$ASSIGNEE" != "foundry-bot" ]; then
+            echo "INFO: Issue #${ISSUE_NUM} assigned to '${ASSIGNEE}', not foundry-bot; skipping."
+            exit 0
+          fi
+
+          # Fail-closed lights-out CODEOWNERS path check (requires explicit non-empty allowlisted paths)
+          AUTO_MERGE="false"
+          if [ "$LIGHTS_OUT" = "true" ] && [ -n "$CHANGED_PATHS" ]; then
+            AUTO_MERGE="true"
+            PATH_COUNT=0
+            OLD_IFS="$IFS"
+            IFS=','
+            for p in $CHANGED_PATHS; do
+              PATH_COUNT=$((PATH_COUNT + 1))
+              case "$p" in
+                ""|/*|*..*|*[[:space:]]*|*CODEOWNERS*)
+                  AUTO_MERGE="false"
+                  ;;
+                docs/*|examples/*|evals/*)
+                  ;;
+                *)
+                  AUTO_MERGE="false"
+                  ;;
+              esac
+            done
+            IFS="$OLD_IFS"
+            case "$CHANGED_PATHS" in
+              *,) AUTO_MERGE="false" ;;
+            esac
+            if [ "$PATH_COUNT" -eq 0 ]; then
+              AUTO_MERGE="false"
+            fi
+          fi
+
+          echo "OK: Accepted issue #${ISSUE_NUM} for @${ASSIGNEE} (lights_out_eligible=${AUTO_MERGE})"
+
+          if [ -n "${OUT_DIR:-}" ]; then
+            mkdir -p "${OUT_DIR}/agent-intake"
+            cat > "${OUT_DIR}/agent-intake/atif.json" <<EOF
+          {
+            "schema_version": "ATIF-v1.8",
+            "session_id": "agent-intake-issue-${ISSUE_NUM}",
+            "agent": { "name": "foundry-agent-intake", "version": "1.0.0", "model_name": "deterministic" },
+            "steps": [
+              {
+                "step_id": 1,
+                "source": "agent",
+                "message": "Accepted issue #${ISSUE_NUM} via @${ASSIGNEE} assignment; lights_out_eligible=${AUTO_MERGE}.",
+                "extra": {
+                  "issue_number": ${ISSUE_NUM},
+                  "assignee": "${ASSIGNEE}",
+                  "lights_out_eligible": ${AUTO_MERGE}
+                }
+              }
+            ],
+            "final_metrics": {
+              "total_prompt_tokens": 0,
+              "total_completion_tokens": 0,
+              "total_cost_usd": 0,
+              "total_steps": 1
+            }
+          }
+          EOF
+          fi
