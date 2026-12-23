@@ -1,0 +1,41 @@
+{
+  "schema": "eval-dag-v1",
+  "v": 1,
+  "eval_id": "ETL-0013-parameterized-query-dag",
+  "issue": "foundry-admin/data-lake#13",
+  "data_boundary": "local-only",
+  "stages": [
+    {
+      "id": "freshness.check",
+      "run": "etl-query-dag.yaml#freshness-check",
+      "artifact": "lake/gold/features/_cursor.json",
+      "emits": "stale=true|false,max_age_hours=6",
+      "depends_on": []
+    },
+    {
+      "id": "cron.materialize-silver",
+      "run": "etl-query-dag.yaml#materialize-silver",
+      "artifact": "lake/silver/events/dt=latest/part.parquet",
+      "depends_on": ["freshness.check"]
+    },
+    {
+      "id": "cron.build-gold-features",
+      "run": "etl-query-dag.yaml#build-gold-features",
+      "artifact": "lake/gold/features/part.parquet",
+      "depends_on": ["cron.materialize-silver"]
+    },
+    {
+      "id": "query.execute",
+      "run": "etl-query-dag.yaml#execute-query",
+      "artifact": "pages/foundry-admin/data-lake/queries/result.json",
+      "emits": "query_id=arbitrary-sql-payload",
+      "depends_on": ["cron.build-gold-features"]
+    },
+    {
+      "id": "reconcile.gate",
+      "run": "etl-query-dag.yaml#reconcile",
+      "artifact": "pages/foundry-admin/data-lake/queries/atif.json",
+      "depends_on": ["query.execute"]
+    }
+  ]
+}

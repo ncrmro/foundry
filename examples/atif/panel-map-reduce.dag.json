@@ -1,0 +1,40 @@
+{
+  "schema": "eval-dag-v1",
+  "v": 1,
+  "eval_id": "EV-0017-panel-map-reduce",
+  "issue": "foundry-admin/wiki#17",
+  "data_boundary": "sanitized-external-ok",
+  "stages": [
+    {
+      "id": "plan",
+      "run": "panel-map-reduce.yaml#plan",
+      "artifact": "pages/foundry-admin/wiki/panel-map-reduce/manifest.json",
+      "emits": "personas=[skeptical-buyer,design-critic,principal-engineer]",
+      "depends_on": []
+    },
+    {
+      "id": "map.skeptical-buyer",
+      "run": "panel-map-reduce.yaml#map",
+      "artifact": "pages/foundry-admin/wiki/panel-map-reduce/cells/skeptical-buyer.json",
+      "depends_on": ["plan"]
+    },
+    {
+      "id": "map.design-critic",
+      "run": "panel-map-reduce.yaml#map",
+      "artifact": "pages/foundry-admin/wiki/panel-map-reduce/cells/design-critic.json",
+      "depends_on": ["plan"]
+    },
+    {
+      "id": "map.principal-engineer",
+      "run": "panel-map-reduce.yaml#map",
+      "artifact": "pages/foundry-admin/wiki/panel-map-reduce/cells/principal-engineer.json",
+      "depends_on": ["plan"]
+    },
+    {
+      "id": "reduce",
+      "run": "panel-map-reduce.yaml#reduce",
+      "artifact": "pages/foundry-admin/wiki/panel-map-reduce/conclusion.json",
+      "depends_on": ["map.skeptical-buyer", "map.design-critic", "map.principal-engineer"]
+    }
+  ]
+}

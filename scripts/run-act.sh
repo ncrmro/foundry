@@ -48,6 +48,11 @@ case "$FLOW" in
     WORKFLOW_FILE="actions/workflows/k3s-oidc-deploy.yaml"
     VALIDATE_FILES=(".act-out/${FLOW}/atif.json")
     ;;
+  panel-map-reduce)
+    EVENT_NAME="workflow_dispatch"
+    WORKFLOW_FILE="actions/workflows/panel-map-reduce.yaml"
+    VALIDATE_FILES=(".act-out/${FLOW}/atif.json")
+    ;;
   *)
     echo "ERROR: Unknown flow '${FLOW}'." >&2
     exit 1

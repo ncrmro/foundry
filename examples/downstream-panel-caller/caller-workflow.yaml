@@ -1,0 +1,21 @@
+name: Downstream Preview Review (Calls Foundry Reusable Panel)
+
+on:
+  workflow_dispatch:
+    inputs:
+      page:
+        description: "Preview page path published to RustFS pages/"
+        type: string
+        default: "wiki/preview/index.html"
+      personas:
+        description: "JSON array of personas for this review"
+        type: string
+        default: '["skeptical-buyer","design-critic","principal-engineer"]'
+
+jobs:
+  panel:
+    # Calls Foundry's reusable panel-map-reduce template (pin to a release tag or commit SHA)
+    uses: ./.forgejo/workflows/panel-map-reduce.yaml
+    with:
+      page: ${{ inputs.page }}
+      personas: ${{ inputs.personas }}

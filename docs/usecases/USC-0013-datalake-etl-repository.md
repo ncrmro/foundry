@@ -48,7 +48,16 @@ ORDER BY dt DESC
 LIMIT 14;
 ```
 
-## 5. Operational Value
+## 5. Cron Feature Materialization & On-Demand Arbitrary Query DAG
+
+Heavy feature builds and rollups run on a `schedule` (cron) into fast Gold Parquet tables (`s3://foundry/lake/gold/`), while humans and resident agents can dispatch **arbitrary parameterized queries** over those pre-materialized datasets via `workflow_dispatch` (`payload_json`):
+
+1. **Freshness hook (`freshness.check`):** Reads `lake/gold/features/_cursor.json` and compares its timestamp against `max_age_hours` (e.g. `6`). If fresh, skips re-materialization and jumps straight to `query.execute`; if stale, refreshes Silver → Gold first.
+2. **Parameterized query execution (`query.execute`):** Accepts a read-only SQL template or named query + parameters (`date_from`, `date_to`, `group_by`, `limit`) via `payload_json`, runs DuckDB over the fast Gold Parquet partitions, and writes bounded JSON/CSV results + an `ATIF-v1.8` trace.
+
+- **Example DAG:** [`examples/atif/etl-parameterized-query.dag.json`](../../examples/atif/etl-parameterized-query.dag.json) (validated by `pnpm validate:atif`).
+
+## 6. Operational Value
 
 - **Zero extra orchestration infrastructure:** Forgejo Actions replaces dedicated schedulers for small-to-medium batch ETL while keeping every SQL transform, schema change, and backfill behind pull-request review.
 - **Reproducible backfills:** Re-running any historical partition is a single `workflow_dispatch` pinned to an exact Git commit SHA and `ETL-NNNN` issue.
