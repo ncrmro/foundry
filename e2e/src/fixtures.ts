@@ -26,7 +26,10 @@ export const test = base.extend<{
       return;
     }
     const harPath = testInfo.outputPath("network.har");
-    await use({ ...contextOptions, recordHar: { path: harPath, mode: "minimal" } });
+    await use({
+      ...contextOptions,
+      recordHar: { path: harPath, mode: "minimal", content: "omit" },
+    });
     if (fs.existsSync(harPath)) {
       await testInfo.attach("network.har", { path: harPath, contentType: "application/json" });
     }
