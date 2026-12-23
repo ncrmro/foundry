@@ -213,6 +213,7 @@ test.describe("Leader Agent -> Child 3-Step Map-Reduce Analysis Workflow Chain",
         commit_sha: commitSha,
         leader_status: "success",
         child_summary: `plan + ${mapCount}x map + analyze (success)`,
+        iframe_preview: "artifact-preview.html",
         screenshots: [
           {
             file: "01-actions-overview.png",
@@ -265,6 +266,12 @@ test.describe("Leader Agent -> Child 3-Step Map-Reduce Analysis Workflow Chain",
         "utf-8"
       );
 
+      fs.writeFileSync(
+        path.join(outDir, "artifact-preview.html"),
+        `<!doctype html><html lang="en"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/><title>Reviewed Target · ${runTag}</title><style>body{margin:0;font-family:system-ui,sans-serif;background:#f8fafc;color:#0f172a;padding:24px}main{max-width:780px;margin:0 auto;background:#fff;border:1px solid #e2e8f0;border-radius:10px;padding:24px}h1{margin:0 0 8px;font-size:1.35rem}p{color:#475569;margin:0 0 16px}table{width:100%;border-collapse:collapse;font-size:.9rem}th,td{text-align:left;padding:8px 10px;border-bottom:1px solid #e2e8f0}th{color:#475569}.ok{color:#15803d;font-weight:600}</style></head><body><main><h1>Reviewed Artifact · Tool-Surface Matrix (${runTag})</h1><p>Single reviewed target evaluated in parallel by 3 map workers (<code>mcp</code>, <code>tea</code>, <code>fj</code>) and reduced by <code>map-reduce-analysis / analyze</code>.</p><table><thead><tr><th>Tool Surface</th><th>Stage</th><th>Status</th><th>Verdict</th></tr></thead><tbody><tr><td><code>mcp</code> (Forgejo MCP)</td><td>map</td><td class="ok">success</td><td>APPROVE</td></tr><tr><td><code>tea</code> (tea CLI)</td><td>map</td><td class="ok">success</td><td>APPROVE</td></tr><tr><td><code>fj</code> (fj CLI)</td><td>map</td><td class="ok">success</td><td>APPROVE</td></tr></tbody></table></main></body></html>`,
+        "utf-8"
+      );
+
       // 6. Publish static walkthrough bundle uncompressed to local RustFS `pages/` and verify desktop + mobile rendering
       const s3Cfg = {
         endpoint: RUSTFS_ENDPOINT,
@@ -276,6 +283,7 @@ test.describe("Leader Agent -> Child 3-Step Map-Reduce Analysis Workflow Chain",
 
       const filesToPublish = [
         { name: "index.html", contentType: "text/html; charset=utf-8" },
+        { name: "artifact-preview.html", contentType: "text/html; charset=utf-8" },
         { name: "walkthrough.json", contentType: "application/json" },
         { name: "atif.json", contentType: "application/json" },
         { name: "network.har", contentType: "application/json" },
@@ -310,16 +318,32 @@ test.describe("Leader Agent -> Child 3-Step Map-Reduce Analysis Workflow Chain",
       await expect(page.locator('.consensus-grid .agent-col[data-cell="tea"]')).toContainText("cell=tea");
       await expect(page.locator('.consensus-grid .agent-col[data-cell="fj"]')).toContainText("cell=fj");
       const desktopCheck = await page.evaluate(() => {
-        const img = document.querySelector(".hero-frame img") as HTMLImageElement | null;
+        const iframe = document.querySelector("iframe.preview-frame") as HTMLIFrameElement | null;
         return {
-          heroLoaded: Boolean(img && img.complete && img.naturalWidth > 0),
-          svgPaths: document.querySelectorAll("#metro-svg path").length,
+          iframePresent: Boolean(iframe && iframe.src.includes("artifact-preview.html")),
+          fanOutEdges: document.querySelectorAll('#metro-svg path[data-edge^="child-plan->map-"]').length,
+          fanInEdges: document.querySelectorAll('#metro-svg path[data-edge$="->child-analyze"]').length,
+          reduceVisible: Boolean(document.querySelector("#reduce-section")),
           overflow: document.documentElement.scrollWidth - window.innerWidth,
         };
       });
-      expect(desktopCheck.heroLoaded).toBe(true);
-      expect(desktopCheck.svgPaths).toBe(6);
+      expect(desktopCheck.iframePresent).toBe(true);
+      expect(desktopCheck.fanOutEdges).toBe(3);
+      expect(desktopCheck.fanInEdges).toBe(3);
+      expect(desktopCheck.reduceVisible).toBe(true);
       expect(desktopCheck.overflow).toBeLessThanOrEqual(2);
+      await page.screenshot({ path: path.join(outDir, "console-desktop.png") });
+
+      // Verify toggling from Live Iframe to Forgejo Screenshot works cleanly
+      await page.locator('#media-seg button[data-mode="screenshot"]').click();
+      await expect
+        .poll(() =>
+          page.evaluate(() => {
+            const img = document.querySelector("img.hero-img") as HTMLImageElement | null;
+            return Boolean(img && img.complete && img.naturalWidth > 0);
+          })
+        )
+        .toBe(true);
 
       // Verify Session Chat & Tools, HAR Network, and ATIF JSON tabs render real node evidence
       await page.locator('#tab-seg button[data-tab="chat"]').click();
@@ -327,7 +351,7 @@ test.describe("Leader Agent -> Child 3-Step Map-Reduce Analysis Workflow Chain",
       await page.locator('#tab-seg button[data-tab="har"]').click();
       await expect(page.locator(".har-table tbody tr").first()).toBeVisible();
       await page.locator('#tab-seg button[data-tab="atif"]').click();
-      await expect(page.locator(".card pre")).toContainText("leader-dispatch");
+      await expect(page.locator(".section-card pre")).toContainText("leader-dispatch");
 
       // Mobile 390x844: verify zero horizontal overflow and pane toggle
       await page.setViewportSize({ width: 390, height: 844 });
@@ -336,6 +360,7 @@ test.describe("Leader Agent -> Child 3-Step Map-Reduce Analysis Workflow Chain",
         () => document.documentElement.scrollWidth - window.innerWidth
       );
       expect(mobileOverflow).toBeLessThanOrEqual(2);
+      await page.screenshot({ path: path.join(outDir, "console-mobile.png") });
       expect(consoleErrors).toEqual([]);
     } finally {
       await fetch(`${auth.url}/api/v1/repos/${auth.user}/${repoName}`, {

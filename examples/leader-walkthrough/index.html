@@ -21,7 +21,6 @@
       --trk-leader: #a371f7;
       --trk-child: #39c5cf;
       --trk-map: #f0883e;
-      --rad: 6px;
       --sans: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
       --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
     }
@@ -38,35 +37,42 @@
       overflow: hidden;
     }
 
-    /* Full-viewport container-queried operator console shell */
     .shell {
       container-type: inline-size;
       display: grid;
       width: 100%;
       height: 100dvh;
       grid-template:
-        "header" 44px
+        "header" auto
         "workspace" minmax(0, 1fr)
         / minmax(0, 1fr);
       background: var(--bg);
     }
     .shell > * { min-width: 0; min-height: 0; }
 
-    /* Topbar */
+    /* Shared Topbar (wraps cleanly into 2 rows on mobile so zero buttons clip) */
     .topbar {
       grid-area: header;
       display: flex;
+      flex-wrap: wrap;
       align-items: center;
       justify-content: space-between;
-      gap: 8px;
-      padding: 0 12px;
+      gap: 6px 10px;
+      padding: 6px 12px;
+      min-height: 44px;
       background: var(--crd);
       border-bottom: 1px solid var(--brd);
-      overflow-x: auto;
     }
-    .group { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
-    .brand { font-weight: 600; font-size: 13px; white-space: nowrap; }
+    .group { display: flex; align-items: center; gap: 8px; min-width: 0; }
+    .brand { font-weight: 600; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .brand code { color: var(--mut); font-family: var(--mono); font-size: 11px; margin-left: 6px; }
+
+    @container (max-width: 860px) {
+      .topbar { padding: 8px 10px; }
+      .topbar .group { width: 100%; justify-content: space-between; }
+      .topbar .seg { width: 100%; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); }
+      .topbar .seg button { padding: 5px 4px; text-align: center; font-size: 11px; }
+    }
 
     button {
       font-family: var(--sans);
@@ -109,7 +115,7 @@
     .workspace {
       grid-area: workspace;
       display: grid;
-      grid-template: minmax(0, 1fr) / 340px minmax(0, 1fr);
+      grid-template: minmax(0, 1fr) / 348px minmax(0, 1fr);
       min-height: 0;
       overflow: hidden;
     }
@@ -160,7 +166,7 @@
       position: absolute;
       top: 0;
       left: 0;
-      width: 56px;
+      width: 112px;
       pointer-events: none;
       overflow: visible;
     }
@@ -168,16 +174,16 @@
       position: relative;
       display: flex;
       flex-direction: column;
-      gap: 3px;
+      gap: 4px;
     }
     .metro-node-btn {
       width: 100%;
       text-align: left;
       display: grid;
-      grid-template-columns: 56px minmax(0, 1fr) auto;
+      grid-template-columns: 112px minmax(0, 1fr);
       align-items: center;
-      gap: 6px;
-      padding: 7px 8px 7px 0;
+      gap: 8px;
+      padding: 7px 10px 7px 0;
       border: 1px solid transparent;
       border-radius: 6px;
       background: transparent;
@@ -212,62 +218,142 @@
     }
     .canvas-inner {
       width: 100%;
-      max-width: 1120px;
+      max-width: 1180px;
       margin: 0 auto;
       display: flex;
       flex-direction: column;
       gap: 14px;
     }
-    .node-banner {
+
+    /* Shared Stage Header */
+    .shared-header {
+      background: var(--crd);
+      border: 1px solid var(--brd);
+      border-radius: 8px;
+      padding: 12px 14px;
       display: flex;
       flex-wrap: wrap;
-      align-items: flex-start;
+      align-items: center;
       justify-content: space-between;
       gap: 10px;
-      padding-bottom: 12px;
-      border-bottom: 1px solid var(--brd);
     }
-    .node-banner h1 { margin: 0 0 4px; font-size: 17px; }
-    .node-banner p { margin: 0; color: var(--mut); max-width: 72ch; }
-    .pills { display: flex; flex-wrap: wrap; gap: 6px; }
+    .shared-header h1 { margin: 0 0 3px; font-size: 16px; }
+    .shared-header p { margin: 0; color: var(--mut); font-size: 12px; max-width: 72ch; }
+    .pills { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 
-    .hero-frame {
+    /* Clear View Sections */
+    .section-card {
       background: var(--crd);
       border: 1px solid var(--brd);
       border-radius: 8px;
       overflow: hidden;
     }
-    .hero-frame img {
+    .section-head {
+      padding: 9px 14px;
+      border-bottom: 1px solid var(--brd);
+      background: var(--sec);
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .section-head h2 {
+      margin: 0;
+      font-size: 11.5px;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--fg);
+    }
+    .section-body { padding: 14px; }
+
+    /* 3-Column Parallel Map Agents (branches out from Plan) */
+    .consensus-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 12px;
+    }
+    @container (max-width: 860px) {
+      .consensus-grid { grid-template-columns: minmax(0, 1fr); }
+    }
+    .agent-col {
+      background: var(--bg);
+      border: 1px solid var(--brd);
+      border-top: 3px solid var(--trk-map);
+      border-radius: 7px;
+      padding: 11px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      min-width: 0;
+    }
+    .agent-col-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 6px;
+    }
+    .agent-col-title { font-weight: 600; font-size: 12.5px; }
+    .agent-col-body {
+      font-size: 12px;
+      color: var(--fg);
+      background: var(--crd);
+      border: 1px solid var(--brd);
+      border-radius: 6px;
+      padding: 8px 10px;
+      flex: 1;
+    }
+    .agent-col-foot {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 6px;
+      font-family: var(--mono);
+      font-size: 10px;
+      color: var(--mut);
+    }
+
+    /* Reduce & Leader Verdict Section */
+    .reduce-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 12px;
+    }
+    @container (max-width: 720px) {
+      .reduce-grid { grid-template-columns: minmax(0, 1fr); }
+    }
+    .verdict-box {
+      background: var(--bg);
+      border: 1px solid var(--brd);
+      border-left: 3px solid var(--trk-child);
+      border-radius: 7px;
+      padding: 10px 12px;
+    }
+    .verdict-box.leader { border-left-color: var(--trk-leader); }
+    .verdict-k { font-family: var(--mono); font-size: 10.5px; color: var(--mut); margin-bottom: 4px; text-transform: uppercase; }
+    .verdict-v { font-size: 12.5px; color: var(--fg); }
+
+    /* Live Iframe & Screenshot Preview */
+    .preview-frame {
+      width: 100%;
+      height: 460px;
+      border: 0;
+      display: block;
+      background: #ffffff;
+    }
+    .hero-img {
       width: 100%;
       height: auto;
       display: block;
-      max-height: 560px;
+      max-height: 540px;
       object-fit: contain;
-      background: #0a0d12;
-      border-bottom: 1px solid var(--brd);
-    }
-    .hero-cap {
-      padding: 9px 12px;
-      font-size: 12px;
-      color: var(--mut);
-      display: flex;
-      justify-content: space-between;
-      flex-wrap: wrap;
-      gap: 8px;
+      background: #ffffff;
     }
 
-    .card {
-      background: var(--crd);
-      border: 1px solid var(--brd);
-      border-radius: 8px;
-      padding: 12px 14px;
-    }
-    .card h2 { margin: 0 0 8px; font-size: 12.5px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--mut); }
-
-    /* Session Chat & Tool Calls */
+    /* Chat & Tools */
     .chat-list { display: flex; flex-direction: column; gap: 10px; }
     .chat-msg {
-      background: var(--sec);
+      background: var(--bg);
       border: 1px solid var(--brd);
       border-left: 3px solid var(--pri);
       border-radius: 7px;
@@ -278,13 +364,10 @@
     .chat-msg.map-worker { border-left-color: var(--trk-map); }
     .chat-msg.reduce-analyst { border-left-color: var(--trk-child); }
     .chat-head {
-      display: flex;
-      align-items: center;
-      gap: 8px;
-      margin-bottom: 6px;
       font-family: var(--mono);
       font-size: 10.5px;
       color: var(--mut);
+      margin-bottom: 5px;
     }
     .tool-box {
       margin-top: 8px;
@@ -293,12 +376,7 @@
       border-radius: 6px;
       padding: 8px 10px;
     }
-    .tool-title {
-      font-family: var(--mono);
-      font-size: 11px;
-      color: var(--inf);
-      margin-bottom: 5px;
-    }
+    .tool-title { font-family: var(--mono); font-size: 11px; color: var(--inf); margin-bottom: 5px; }
     pre {
       margin: 0;
       font-family: var(--mono);
@@ -327,56 +405,9 @@
     .status-ok { color: var(--ok); font-weight: 600; }
     .status-err { color: var(--err); font-weight: 600; }
 
-    /* 3-Column Agent & Variant Consensus Board (shown on leader steps against the single reviewed item) */
-    .consensus-grid {
-      display: grid;
-      grid-template-columns: repeat(3, minmax(0, 1fr));
-      gap: 12px;
-    }
-    @container (max-width: 860px) {
-      .consensus-grid { grid-template-columns: minmax(0, 1fr); }
-    }
-    .agent-col {
-      background: var(--crd);
-      border: 1px solid var(--brd);
-      border-top: 3px solid var(--trk-map);
-      border-radius: 8px;
-      padding: 12px;
-      display: flex;
-      flex-direction: column;
-      gap: 8px;
-      min-width: 0;
-    }
-    .agent-col-head {
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      gap: 6px;
-      font-family: var(--mono);
-      font-size: 11px;
-    }
-    .agent-col-title { font-weight: 600; font-size: 12.5px; color: var(--fg); }
-    .agent-col-body {
-      font-size: 12px;
-      color: var(--fg);
-      background: var(--sec);
-      border: 1px solid var(--brd);
-      border-radius: 6px;
-      padding: 8px 10px;
-      flex: 1;
-    }
-    .agent-col-foot {
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      gap: 6px;
-      font-family: var(--mono);
-      font-size: 10px;
-      color: var(--mut);
-    }
-
     @media (max-width: 480px) {
       .canvas { padding: 12px 12px 28px; }
+      .preview-frame { height: 340px; }
     }
   </style>
 </head>
@@ -390,9 +421,9 @@
       <div class="group">
         <div class="seg" id="tab-seg" role="tablist" aria-label="Inspector view">
           <button class="active" data-tab="overview" role="tab" aria-selected="true">Overview</button>
-          <button data-tab="chat" role="tab" aria-selected="false">Session Chat &amp; Tools</button>
-          <button data-tab="har" role="tab" aria-selected="false">HAR Network</button>
-          <button data-tab="atif" role="tab" aria-selected="false">ATIF JSON</button>
+          <button data-tab="chat" role="tab" aria-selected="false">Chat &amp; Tools</button>
+          <button data-tab="har" role="tab" aria-selected="false">HAR</button>
+          <button data-tab="atif" role="tab" aria-selected="false">ATIF</button>
         </div>
       </div>
     </header>
@@ -406,8 +437,8 @@
           </div>
           <div class="track-legend">
             <span><i class="swatch" style="background:var(--trk-leader)"></i>Leader</span>
-            <span><i class="swatch" style="background:var(--trk-child)"></i>Plan/Analyze</span>
-            <span><i class="swatch" style="background:var(--trk-map)"></i>Map (3×)</span>
+            <span><i class="swatch" style="background:var(--trk-child)"></i>Plan/Reduce</span>
+            <span><i class="swatch" style="background:var(--trk-map)"></i>Parallel Map (3×)</span>
           </div>
         </div>
         <div class="metro-scroll">
@@ -435,10 +466,18 @@
       document.getElementById("run-tag").textContent = `${meta.run_tag} · ${meta.commit_sha || "local"}`;
       const harEntries = har?.log?.entries || [];
 
-      const TRACK_X = { leader: 14, child: 30, map: 46 };
+      // Distinct horizontal lanes: Leader (16), Plan/Reduce (38), and 3 separate orange parallel lanes (60, 80, 100)
+      const NODE_X = {
+        "leader-dispatch": 16,
+        "child-plan": 38,
+        "map-mcp": 60,
+        "map-tea": 80,
+        "map-fj": 100,
+        "child-analyze": 38,
+        "leader-synthesize": 16,
+      };
       const TRACK_COLOR = { leader: "#a371f7", child: "#39c5cf", map: "#f0883e" };
 
-      // Build unified Metro DAG nodes linking ATIF steps, screenshots, and HAR filters
       const nodes = [
         {
           id: "leader-dispatch",
@@ -447,6 +486,7 @@
           subtitle: "leader-dispatch.yaml · HTTP 204",
           badge: "leader",
           screenshot: meta.screenshots?.[1] || meta.screenshots?.[0],
+          iframeUrl: meta.iframe_preview || null,
           stepIds: [1, 2],
           harMatch: (e) => e.request.url.includes("/dispatches") || e.request.url.includes("leader-dispatch"),
           summary: "Leader agent receives the user task and calls Forgejo's workflow_dispatch API to launch map-reduce-analysis.yaml.",
@@ -458,17 +498,19 @@
           subtitle: "map-reduce-analysis / plan",
           badge: "child",
           screenshot: meta.screenshots?.[0],
+          iframeUrl: meta.iframe_preview || null,
           stepIds: [2],
           harMatch: (e) => e.request.url.includes("/actions/tasks") || e.request.url.includes("map-reduce-analysis"),
-          summary: "Validates the non-empty 3-cell JSON matrix [mcp, tea, fj] (USC-0017 B1 guard) and outputs cells_json.",
+          summary: "Validates the non-empty 3-cell JSON matrix [mcp, tea, fj] (USC-0017 B1 guard) and fans out 3 parallel orange map workers.",
         },
         {
           id: "map-mcp",
           track: "map",
           title: "3a. Map Worker · mcp",
-          subtitle: "cell=mcp · Forgejo MCP",
+          subtitle: "branch from 2 · Forgejo MCP",
           badge: "map",
           screenshot: meta.screenshots?.[2],
+          iframeUrl: null,
           stepIds: [3],
           harMatch: (e) => e.request.url.includes("/actions/runs/"),
           summary: "Parallel map worker evaluating the Forgejo MCP tool surface.",
@@ -477,9 +519,10 @@
           id: "map-tea",
           track: "map",
           title: "3b. Map Worker · tea",
-          subtitle: "cell=tea · tea CLI",
+          subtitle: "branch from 2 · tea CLI",
           badge: "map",
           screenshot: meta.screenshots?.[2],
+          iframeUrl: null,
           stepIds: [4],
           harMatch: (e) => e.request.url.includes("/actions/runs/"),
           summary: "Parallel map worker evaluating the tea CLI tool surface.",
@@ -488,9 +531,10 @@
           id: "map-fj",
           track: "map",
           title: "3c. Map Worker · fj",
-          subtitle: "cell=fj · fj CLI",
+          subtitle: "branch from 2 · fj CLI",
           badge: "map",
           screenshot: meta.screenshots?.[2],
+          iframeUrl: null,
           stepIds: [5],
           harMatch: (e) => e.request.url.includes("/actions/runs/"),
           summary: "Parallel map worker evaluating the fj CLI tool surface.",
@@ -502,9 +546,10 @@
           subtitle: "map-reduce-analysis / analyze",
           badge: "child",
           screenshot: meta.screenshots?.[2],
+          iframeUrl: meta.iframe_preview || null,
           stepIds: [6],
           harMatch: (e) => e.request.url.includes("/actions/tasks") || e.request.url.includes("/actions/runs/"),
-          summary: "Reduces all 3 parallel map worker outputs into a unified verdict (APPROVE).",
+          summary: "Fans in all 3 parallel map worker outputs (mcp, tea, fj) and produces the reduced verdict (APPROVE).",
         },
         {
           id: "leader-synthesize",
@@ -513,14 +558,29 @@
           subtitle: "leader-dispatch.yaml · final",
           badge: "leader",
           screenshot: meta.screenshots?.[0],
+          iframeUrl: meta.iframe_preview || null,
           stepIds: [7],
           harMatch: () => true,
-          summary: "Leader agent confirms child analyze=success and emits the unified ATIF-v1.8 trajectory and static walkthrough.",
+          summary: "Leader agent confirms child analyze=success and publishes the final synthesis and evidence bundle.",
         },
+      ];
+
+      // Explicit parallel DAG edges: Plan (2) fans out to all 3 orange workers in parallel, and all 3 fan back into Reduce (4)
+      const edges = [
+        { from: "leader-dispatch", to: "child-plan", color: TRACK_COLOR.child, dashed: false },
+        { from: "leader-dispatch", to: "leader-synthesize", color: TRACK_COLOR.leader, dashed: true },
+        { from: "child-plan", to: "map-mcp", color: TRACK_COLOR.map, dashed: false },
+        { from: "child-plan", to: "map-tea", color: TRACK_COLOR.map, dashed: false },
+        { from: "child-plan", to: "map-fj", color: TRACK_COLOR.map, dashed: false },
+        { from: "map-mcp", to: "child-analyze", color: TRACK_COLOR.map, dashed: false },
+        { from: "map-tea", to: "child-analyze", color: TRACK_COLOR.map, dashed: false },
+        { from: "map-fj", to: "child-analyze", color: TRACK_COLOR.map, dashed: false },
+        { from: "child-analyze", to: "leader-synthesize", color: TRACK_COLOR.leader, dashed: false },
       ];
 
       let selectedId = nodes[0].id;
       let activeTab = "overview";
+      let mediaMode = "iframe"; // "iframe" | "screenshot"
       const workspace = document.getElementById("workspace");
       const rowsEl = document.getElementById("metro-rows");
       const svgEl = document.getElementById("metro-svg");
@@ -529,25 +589,38 @@
       function drawMetroRail() {
         const btns = [...rowsEl.querySelectorAll(".metro-node-btn")];
         if (!btns.length) return;
-        const pts = btns.map((btn, i) => ({
-          x: TRACK_X[nodes[i].track],
-          y: btn.offsetTop + btn.offsetHeight / 2,
-          track: nodes[i].track,
-          selected: nodes[i].id === selectedId,
-        }));
-        const totalH = rowsEl.offsetHeight + 12;
+        const posById = new Map();
+        btns.forEach((btn, i) => {
+          const n = nodes[i];
+          posById.set(n.id, {
+            x: NODE_X[n.id] ?? 38,
+            y: btn.offsetTop + btn.offsetHeight / 2,
+            track: n.track,
+            selected: n.id === selectedId,
+          });
+        });
+        const totalH = rowsEl.offsetHeight + 14;
         svgEl.setAttribute("height", String(totalH));
-        svgEl.setAttribute("viewBox", `0 0 56 ${totalH}`);
+        svgEl.setAttribute("viewBox", `0 0 112 ${totalH}`);
 
         let paths = "";
-        for (let i = 0; i < pts.length - 1; i++) {
-          const a = pts[i];
-          const b = pts[i + 1];
-          const midY = (a.y + b.y) / 2;
-          const color = TRACK_COLOR[b.track];
-          paths += `<path d="M ${a.x} ${a.y} C ${a.x} ${midY}, ${b.x} ${midY}, ${b.x} ${b.y}" fill="none" stroke="${color}" stroke-width="2" stroke-opacity="0.72" />`;
+        for (const e of edges) {
+          const a = posById.get(e.from);
+          const b = posById.get(e.to);
+          if (!a || !b) continue;
+          const dash = e.dashed ? ' stroke-dasharray="3 3" stroke-opacity="0.45"' : ' stroke-opacity="0.88"';
+          if (a.x === b.x) {
+            paths += `<line x1="${a.x}" y1="${a.y}" x2="${b.x}" y2="${b.y}" stroke="${e.color}" stroke-width="2"${dash} />`;
+          } else if (b.x > a.x) {
+            // Fan-out right from Plan (x=38) into 3 dedicated parallel lanes (60, 80, 100) with horizontal tangents (zero crossings)
+            paths += `<path data-edge="${e.from}->${e.to}" d="M ${a.x} ${a.y} C ${b.x} ${a.y}, ${b.x} ${a.y}, ${b.x} ${b.y}" fill="none" stroke="${e.color}" stroke-width="2"${dash} />`;
+          } else {
+            // Fan-in left from 3 dedicated parallel lanes back into Reduce (x=38) / Leader (x=16)
+            paths += `<path data-edge="${e.from}->${e.to}" d="M ${a.x} ${a.y} C ${a.x} ${b.y}, ${a.x} ${b.y}, ${b.x} ${b.y}" fill="none" stroke="${e.color}" stroke-width="2"${dash} />`;
+          }
         }
-        for (const p of pts) {
+        for (const n of nodes) {
+          const p = posById.get(n.id);
           const color = TRACK_COLOR[p.track];
           const r = p.selected ? 6 : 4.5;
           paths += `<circle cx="${p.x}" cy="${p.y}" r="${r}" fill="${p.selected ? color : "#141922"}" stroke="${color}" stroke-width="2" />`;
@@ -570,13 +643,6 @@
 
           btn.appendChild(gutter);
           btn.appendChild(main);
-          if (n.screenshot?.file) {
-            const img = document.createElement("img");
-            img.className = "node-thumb";
-            img.src = `./${n.screenshot.file}`;
-            img.alt = "";
-            btn.appendChild(img);
-          }
           btn.addEventListener("click", () => {
             selectedId = n.id;
             workspace.dataset.pane = "canvas";
@@ -591,13 +657,17 @@
         const node = nodes.find((n) => n.id === selectedId) || nodes[0];
         const steps = (atif.steps || []).filter((s) => node.stepIds.includes(s.step_id));
         const matchedHar = harEntries.filter(node.harMatch);
-        const shownHar = matchedHar.length > 0 ? matchedHar : harEntries;
+        const harIsShared = matchedHar.length === 0;
+        const shownHar = harIsShared ? [] : matchedHar;
+        const reduceStep = (atif.steps || []).find((s) => s.step_id === 6);
+        const leaderFinalStep = (atif.steps || []).find((s) => s.step_id === 7);
 
         canvasInner.innerHTML = "";
 
-        const banner = document.createElement("div");
-        banner.className = "node-banner";
-        banner.innerHTML = `
+        // Shared Header across all views
+        const header = document.createElement("section");
+        header.className = "shared-header";
+        header.innerHTML = `
           <div>
             <h1>${node.title}</h1>
             <p>${node.summary}</p>
@@ -609,18 +679,26 @@
             <span class="tag">${shownHar.length} HAR req${shownHar.length === 1 ? "" : "s"}</span>
           </div>
         `;
-        canvasInner.appendChild(banner);
+        canvasInner.appendChild(header);
 
         if (activeTab === "overview") {
-          if (node.track === "leader") {
+          // Section 1: 3-Column Parallel Map Agents (shown on leader, plan, and reduce steps)
+          if (node.track === "leader" || node.track === "child") {
             const workerDefs = [
               { nodeId: "map-mcp", cell: "mcp", label: "Forgejo MCP Agent", variant: "tool_surface=mcp", stepId: 3 },
               { nodeId: "map-tea", cell: "tea", label: "tea CLI Agent", variant: "tool_surface=tea", stepId: 4 },
               { nodeId: "map-fj", cell: "fj", label: "fj CLI Agent", variant: "tool_surface=fj", stepId: 5 },
             ];
-            const boardWrap = document.createElement("div");
-            boardWrap.className = "card";
-            boardWrap.innerHTML = `<h2>3-Column Agent &amp; Variant Results Against Reviewed Item (${meta.run_tag})</h2>`;
+            const sec = document.createElement("section");
+            sec.className = "section-card";
+            sec.innerHTML = `
+              <div class="section-head">
+                <h2>Parallel Map Agents (Fan-Out from 2. Child Plan → 3× Workers)</h2>
+                <span class="tag map">3 parallel cells</span>
+              </div>
+            `;
+            const body = document.createElement("div");
+            body.className = "section-body";
             const grid = document.createElement("div");
             grid.className = "consensus-grid";
             for (const w of workerDefs) {
@@ -639,44 +717,100 @@
                 </div>
                 <div class="agent-col-body">${step ? step.message : `Completed cell=${w.cell}`}</div>
                 <div class="agent-col-foot">
-                  <span>step #${w.stepId} · map-worker</span>
-                  <button type="button" data-jump="${w.nodeId}">Inspect Worker →</button>
+                  <span>${step?.tool_calls?.[0]?.function_name || `step #${w.stepId}`}</span>
+                  <div class="pills">
+                    <button type="button" data-jump="${w.nodeId}" data-jump-tab="chat">Chat</button>
+                    <button type="button" data-jump="${w.nodeId}" data-jump-tab="har">HAR</button>
+                    <button type="button" data-jump="${w.nodeId}" data-jump-tab="atif">ATIF</button>
+                  </div>
                 </div>
               `;
-              col.querySelector("button[data-jump]").addEventListener("click", () => {
-                selectedId = w.nodeId;
-                renderAll();
-              });
+              for (const jb of col.querySelectorAll("button[data-jump]")) {
+                jb.addEventListener("click", () => {
+                  selectedId = jb.dataset.jump;
+                  setActiveTab(jb.dataset.jumpTab || "overview");
+                  renderAll();
+                });
+              }
               grid.appendChild(col);
             }
-            boardWrap.appendChild(grid);
-            canvasInner.appendChild(boardWrap);
+            body.appendChild(grid);
+            sec.appendChild(body);
+            canvasInner.appendChild(sec);
           }
-          if (node.screenshot) {
-            const hero = document.createElement("div");
-            hero.className = "hero-frame";
-            hero.innerHTML = `
-              <img src="./${node.screenshot.file}" alt="${node.screenshot.title}" />
-              <div class="hero-cap">
-                <strong>${node.screenshot.title}</strong>
-                <span>${node.screenshot.caption}</span>
+
+          // Section 2: Reduce & Leader Synthesis (always visible on leader, plan, and reduce nodes)
+          if (node.track === "leader" || node.track === "child") {
+            const redSec = document.createElement("section");
+            redSec.className = "section-card";
+            redSec.id = "reduce-section";
+            redSec.innerHTML = `
+              <div class="section-head">
+                <h2>Reduce &amp; Leader Synthesis (Fan-In ← 3× Map Workers)</h2>
+                <span class="tag ok">verdict: APPROVE</span>
+              </div>
+              <div class="section-body">
+                <div class="reduce-grid">
+                  <div class="verdict-box">
+                    <div class="verdict-k">4. Reduce Analyst (map-reduce-analysis / analyze)</div>
+                    <div class="verdict-v">${reduceStep?.message || "Aggregated all 3 map cells with verdict=APPROVE."}</div>
+                  </div>
+                  <div class="verdict-box leader">
+                    <div class="verdict-k">5. Leader Synthesis (leader-dispatch.yaml)</div>
+                    <div class="verdict-v">${leaderFinalStep?.message || "Verified child workflow completed (success) and published synthesis."}</div>
+                  </div>
+                </div>
               </div>
             `;
-            canvasInner.appendChild(hero);
+            canvasInner.appendChild(redSec);
           }
-          const quick = document.createElement("div");
-          quick.className = "card";
-          quick.innerHTML = `<h2>Node Provenance &amp; Evidence</h2>
-            <div class="pills">
-              <span class="tag">session: ${atif.session_id}</span>
-              <span class="tag">child: ${meta.child_summary}</span>
-              <span class="tag">har: minimal / content=omit</span>
-            </div>`;
-          canvasInner.appendChild(quick);
+
+          // Section 3: Reviewed Artifact View (Live Iframe when available + Recorded Forgejo Screenshot toggle)
+          const mediaSec = document.createElement("section");
+          mediaSec.className = "section-card";
+          const hasIframe = Boolean(node.iframeUrl);
+          const effectiveMode = hasIframe ? mediaMode : "screenshot";
+          mediaSec.innerHTML = `
+            <div class="section-head">
+              <h2>Reviewed Artifact · ${effectiveMode === "iframe" ? "Live HTML Preview (iframe)" : (node.screenshot?.title || "Recorded Screenshot")}</h2>
+              <div class="pills">
+                ${hasIframe ? `
+                  <div class="seg" id="media-seg">
+                    <button type="button" data-mode="iframe" class="${effectiveMode === "iframe" ? "active" : ""}">Live Iframe</button>
+                    <button type="button" data-mode="screenshot" class="${effectiveMode === "screenshot" ? "active" : ""}">Forgejo Screenshot</button>
+                  </div>` : `<span class="tag">Recorded PNG</span>`}
+              </div>
+            </div>
+          `;
+          if (effectiveMode === "iframe" && hasIframe) {
+            const iframe = document.createElement("iframe");
+            iframe.className = "preview-frame";
+            iframe.src = `./${node.iframeUrl}`;
+            iframe.title = `Live preview for ${node.title}`;
+            mediaSec.appendChild(iframe);
+          } else if (node.screenshot) {
+            const img = document.createElement("img");
+            img.className = "hero-img";
+            img.src = `./${node.screenshot.file}`;
+            img.alt = node.screenshot.title;
+            mediaSec.appendChild(img);
+          }
+          const mediaSeg = mediaSec.querySelector("#media-seg");
+          if (mediaSeg) {
+            mediaSeg.addEventListener("click", (e) => {
+              const b = e.target.closest("button[data-mode]");
+              if (!b) return;
+              mediaMode = b.dataset.mode;
+              renderCanvas();
+            });
+          }
+          canvasInner.appendChild(mediaSec);
         } else if (activeTab === "chat") {
-          const card = document.createElement("div");
-          card.className = "card";
-          card.innerHTML = `<h2>Session Chat &amp; Tool Calls (${node.title})</h2>`;
+          const sec = document.createElement("section");
+          sec.className = "section-card";
+          sec.innerHTML = `<div class="section-head"><h2>Session Chat &amp; Tool Calls (${node.title})</h2><span class="tag">${steps.length} steps</span></div>`;
+          const body = document.createElement("div");
+          body.className = "section-body";
           const list = document.createElement("div");
           list.className = "chat-list";
           for (const s of steps) {
@@ -700,30 +834,38 @@
             }
             list.appendChild(item);
           }
-          card.appendChild(list);
-          canvasInner.appendChild(card);
+          body.appendChild(list);
+          sec.appendChild(body);
+          canvasInner.appendChild(sec);
         } else if (activeTab === "har") {
-          const card = document.createElement("div");
-          card.className = "card";
-          card.innerHTML = `<h2>HAR Network Evidence (minimal · content=omit · ${shownHar.length} requests)</h2>`;
-          const table = document.createElement("table");
-          table.className = "har-table";
-          table.innerHTML = `<thead><tr><th>Method</th><th>Status</th><th>URL</th><th>Time</th></tr></thead><tbody></tbody>`;
-          const tbody = table.querySelector("tbody");
-          for (const entry of shownHar.slice(0, 40)) {
-            const tr = document.createElement("tr");
-            const st = entry.response?.status ?? 0;
-            const cls = st >= 200 && st < 400 ? "status-ok" : "status-err";
-            tr.innerHTML = `<td>${entry.request?.method || "GET"}</td><td class="${cls}">${st}</td><td class="har-url">${entry.request?.url || ""}</td><td>${Math.round(entry.time || 0)}ms</td>`;
-            tbody.appendChild(tr);
+          const sec = document.createElement("section");
+          sec.className = "section-card";
+          sec.innerHTML = `<div class="section-head"><h2>HAR Network Evidence (minimal · content=omit)</h2><span class="tag">${shownHar.length} node-scoped req${shownHar.length === 1 ? "" : "s"}</span></div>`;
+          const body = document.createElement("div");
+          body.className = "section-body";
+          if (shownHar.length === 0) {
+            body.innerHTML = `<p style="margin:0;color:var(--mut);">No direct HTTP requests were issued by this isolated worker step (orchestration HTTP calls live on Leader Dispatch and Plan/Reduce).</p>`;
+          } else {
+            const table = document.createElement("table");
+            table.className = "har-table";
+            table.innerHTML = `<thead><tr><th>Method</th><th>Status</th><th>URL</th><th>Time</th></tr></thead><tbody></tbody>`;
+            const tbody = table.querySelector("tbody");
+            for (const entry of shownHar.slice(0, 40)) {
+              const tr = document.createElement("tr");
+              const st = entry.response?.status ?? 0;
+              const cls = st >= 200 && st < 400 ? "status-ok" : "status-err";
+              tr.innerHTML = `<td>${entry.request?.method || "GET"}</td><td class="${cls}">${st}</td><td class="har-url">${entry.request?.url || ""}</td><td>${Math.round(entry.time || 0)}ms</td>`;
+              tbody.appendChild(tr);
+            }
+            body.appendChild(table);
           }
-          card.appendChild(table);
-          canvasInner.appendChild(card);
+          sec.appendChild(body);
+          canvasInner.appendChild(sec);
         } else if (activeTab === "atif") {
-          const card = document.createElement("div");
-          card.className = "card";
-          card.innerHTML = `<h2>ATIF-v1.8 Node Steps &amp; Full Trajectory</h2><pre>${JSON.stringify({ node: node.id, steps, final_metrics: atif.final_metrics }, null, 2)}</pre>`;
-          canvasInner.appendChild(card);
+          const sec = document.createElement("section");
+          sec.className = "section-card";
+          sec.innerHTML = `<div class="section-head"><h2>ATIF-v1.8 Node Steps &amp; Metrics</h2><span class="tag">ATIF-v1.8</span></div><div class="section-body"><pre>${JSON.stringify({ node: node.id, steps, final_metrics: atif.final_metrics }, null, 2)}</pre></div>`;
+          canvasInner.appendChild(sec);
         }
       }
 
@@ -732,15 +874,19 @@
         renderCanvas();
       }
 
-      document.getElementById("tab-seg").addEventListener("click", (e) => {
-        const btn = e.target.closest("button[data-tab]");
-        if (!btn) return;
-        activeTab = btn.dataset.tab;
+      function setActiveTab(tab) {
+        activeTab = tab;
         for (const b of document.querySelectorAll("#tab-seg button")) {
-          const on = b === btn;
+          const on = b.dataset.tab === tab;
           b.classList.toggle("active", on);
           b.setAttribute("aria-selected", String(on));
         }
+      }
+
+      document.getElementById("tab-seg").addEventListener("click", (e) => {
+        const btn = e.target.closest("button[data-tab]");
+        if (!btn) return;
+        setActiveTab(btn.dataset.tab);
         renderCanvas();
       });
 

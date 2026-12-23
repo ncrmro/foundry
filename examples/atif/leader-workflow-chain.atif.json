@@ -36,6 +36,13 @@
       "step_id": 3,
       "source": "agent",
       "message": "Map worker completed tool-surface analysis for cell=mcp.",
+      "tool_calls": [
+        {
+          "tool_call_id": "call_map_mcp",
+          "function_name": "forgejo_mcp_eval",
+          "arguments": { "cell": "mcp", "surface": "forgejo-mcp", "check": "issue_and_pr_ops" }
+        }
+      ],
       "extra": {
         "agent_role": "map-worker",
         "stage": "map",
@@ -47,6 +54,13 @@
       "step_id": 4,
       "source": "agent",
       "message": "Map worker completed tool-surface analysis for cell=tea.",
+      "tool_calls": [
+        {
+          "tool_call_id": "call_map_tea",
+          "function_name": "tea_cli_eval",
+          "arguments": { "cell": "tea", "surface": "tea-cli", "check": "issue_and_pr_ops" }
+        }
+      ],
       "extra": {
         "agent_role": "map-worker",
         "stage": "map",
@@ -58,6 +72,13 @@
       "step_id": 5,
       "source": "agent",
       "message": "Map worker completed tool-surface analysis for cell=fj.",
+      "tool_calls": [
+        {
+          "tool_call_id": "call_map_fj",
+          "function_name": "fj_cli_eval",
+          "arguments": { "cell": "fj", "surface": "fj-cli", "check": "issue_and_pr_ops" }
+        }
+      ],
       "extra": {
         "agent_role": "map-worker",
         "stage": "map",
