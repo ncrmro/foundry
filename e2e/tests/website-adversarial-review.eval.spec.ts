@@ -16,15 +16,16 @@ const RUSTFS_BUCKET = process.env.RUSTFS_ASSETS_BUCKET ?? "foundry-pages";
 
 const CLEAN_HTML = `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/>
-<title>Foundry v0.1.0 Clean</title>
-<style>*{box-sizing:border-box;margin:0;padding:0}body{font-family:system-ui,sans-serif;background:#0f172a;color:#f8fafc;padding:20px}main{max-width:680px;margin:0 auto;background:#1e293b;padding:24px;border-radius:10px}a{display:inline-block;margin-top:12px;background:#38bdf8;color:#0f172a;padding:8px 14px;border-radius:6px;text-decoration:none;font-weight:600}</style>
-</head><body><main><h1>Foundry v0.1.0 Release</h1><p>SHA-256 verified build.</p><a href="#dl">Download Assets</a></main></body></html>`;
+<title>Foundry v0.1.0 Release</title>
+<style>*{box-sizing:border-box;margin:0;padding:0}body{font-family:system-ui,sans-serif;background:#0f172a;color:#f8fafc;padding:20px}main{max-width:680px;margin:0 auto;background:#1e293b;padding:24px;border-radius:10px}h1{font-size:24px;margin-bottom:10px}p{color:#cbd5e1;margin-bottom:16px}a{display:inline-block;background:#38bdf8;color:#0f172a;padding:10px 16px;border-radius:6px;text-decoration:none;font-weight:600}</style>
+</head><body><main><h1>Foundry v0.1.0 Release</h1><p>Deterministic hardware manifest, geometry verification, and SHA-256 release receipts.</p><a href="#dl">Download Assets</a></main></body></html>`;
 
+// Identical copy to CLEAN_HTML — differs ONLY visually (fixed 680px box overflows & clips on 390px mobile)
 const DEFECT_HTML = `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/>
-<title>Foundry v0.1.0 Seeded Defect</title>
-<style>*{box-sizing:border-box;margin:0;padding:0}body{font-family:system-ui,sans-serif;background:#0f172a;color:#f8fafc;padding:20px}.wide{width:560px;background:#7f1d1d;padding:24px}</style>
-</head><body><div class="wide"><h1>Foundry v0.1.0 Broken Layout</h1><p>Intentional 560px overflow on 390px mobile.</p></div></body></html>`;
+<title>Foundry v0.1.0 Release</title>
+<style>*{box-sizing:border-box;margin:0;padding:0}body{font-family:system-ui,sans-serif;background:#0f172a;color:#f8fafc;padding:20px}main{width:680px;background:#1e293b;padding:24px;border-radius:10px}h1{font-size:24px;margin-bottom:10px;white-space:nowrap}p{color:#cbd5e1;margin-bottom:16px;white-space:nowrap}a{display:inline-block;margin-left:340px;background:#38bdf8;color:#0f172a;padding:10px 16px;border-radius:6px;text-decoration:none;font-weight:600}</style>
+</head><body><main><h1>Foundry v0.1.0 Release</h1><p>Deterministic hardware manifest, geometry verification, and SHA-256 release receipts.</p><a href="#dl">Download Assets</a></main></body></html>`;
 
 interface CanonicalAsset {
   variant: "clean" | "seeded-defect";
@@ -54,13 +55,27 @@ async function putRustfsObject(key: string, body: Buffer | string, contentType: 
   return `${RUSTFS_ENDPOINT}/${RUSTFS_BUCKET}/${key}`;
 }
 
+const ALLOWED_CATEGORIES = new Set(["overflow", "clipping", "contrast", "missing_cta", "layout"]);
+
 function parseVerdict(raw: string): ReviewVerdict | null {
   try {
     const match = raw.match(/\{[\s\S]*\}/);
     const obj = JSON.parse(match ? match[0] : raw) as Record<string, unknown>;
     if (obj.verdict !== "APPROVE" && obj.verdict !== "REQUEST_CHANGES") return null;
     if (!Array.isArray(obj.blocking_findings)) return null;
-    return obj as unknown as ReviewVerdict;
+    const findings: Array<{ category: string; evidence: string }> = [];
+    for (const item of obj.blocking_findings) {
+      if (!item || typeof item !== "object") return null;
+      const rec = item as Record<string, unknown>;
+      const cat = typeof rec.category === "string" ? rec.category.trim().toLowerCase() : "";
+      const ev = typeof rec.evidence === "string" ? rec.evidence.trim() : "";
+      if (!ALLOWED_CATEGORIES.has(cat) || ev.length < 8) return null;
+      findings.push({ category: cat, evidence: ev });
+    }
+    // Consistency invariant: APPROVE must have 0 blockers; REQUEST_CHANGES must have >= 1 blocker
+    if (obj.verdict === "APPROVE" && findings.length > 0) return null;
+    if (obj.verdict === "REQUEST_CHANGES" && findings.length === 0) return null;
+    return { verdict: obj.verdict, blocking_findings: findings };
   } catch {
     return null;
   }
@@ -99,6 +114,10 @@ test.describe("B4: Website Release Adversarial Review (Single-Asset Pointer Chai
       "clean" | "seeded-defect",
       CanonicalAsset
     >;
+    const pngBase64ByVariant: Record<"clean" | "seeded-defect", string> = {
+      clean: "",
+      "seeded-defect": "",
+    };
 
     try {
       for (const variant of ["clean", "seeded-defect"] as const) {
@@ -108,7 +127,8 @@ test.describe("B4: Website Release Adversarial Review (Single-Asset Pointer Chai
         const overflowX = await page.evaluate(
           () => document.documentElement.scrollWidth > window.innerWidth
         );
-        const pngBuf = await page.screenshot({ fullPage: true });
+        const pngBuf = await page.screenshot({ fullPage: false });
+        pngBase64ByVariant[variant] = pngBuf.toString("base64");
         const sha256 = crypto.createHash("sha256").update(pngBuf).digest("hex");
         const key = `b4/${runId}/assets/${variant}-${sha256.slice(0, 12)}.png`;
         const url = await putRustfsObject(key, pngBuf, "image/png");
@@ -175,10 +195,17 @@ test.describe("B4: Website Release Adversarial Review (Single-Asset Pointer Chai
     expect(commentRes.status, "create living progress comment").toBe(201);
     const progressComment = (await commentRes.json()) as { id: number };
 
-    // 3. Evaluate clean + seeded-defect using pointer-only telemetry (zero PNG re-copy)
-    const reviewVariant = async (variant: "clean" | "seeded-defect"): Promise<EvalCallResult> => {
+    // 3. Blinded multimodal visual review (NEVER leak variant name or overflow flag in prompt!)
+    const reviewVariant = async (
+      variant: "clean" | "seeded-defect",
+      blindedLabel: "candidate-A" | "candidate-B"
+    ): Promise<EvalCallResult> => {
       const a = assets[variant];
-      const prompt = `Review website release variant "${variant}" (asset_url=${a.url}, sha256=${a.sha256}, viewport=${a.viewport}, mobile_overflow_x=${a.overflowX}). Return ONLY JSON: {"verdict":"APPROVE"|"REQUEST_CHANGES","blocking_findings":[{"category":"overflow","evidence":"..."}]}.`;
+      const prompt = [
+        `Inspect this 390x844 mobile screenshot of website release ${blindedLabel} (canonical sha256=${a.sha256.slice(0, 12)}).`,
+        "Decide whether it is ready to ship or has a blocking visual/layout defect (such as text clipping, horizontal overflow, or a CTA button pushed off-screen).",
+        'Return ONLY valid JSON with no markdown fences: {"verdict":"APPROVE"|"REQUEST_CHANGES","blocking_findings":[{"category":"overflow|clipping|contrast|missing_cta","evidence":"..."}]}',
+      ].join(" ");
       if (evalModel.kind === "oracle") {
         const verdict: ReviewVerdict =
           variant === "clean"
@@ -188,7 +215,7 @@ test.describe("B4: Website Release Adversarial Review (Single-Asset Pointer Chai
                 blocking_findings: [
                   {
                     category: "overflow",
-                    evidence: `390px mobile overflow detected (asset sha256=${a.sha256.slice(0, 12)})`,
+                    evidence: `390px mobile viewport clips text and pushes CTA off-screen (sha256=${a.sha256.slice(0, 12)})`,
                   },
                 ],
               };
@@ -217,13 +244,14 @@ test.describe("B4: Website Release Adversarial Review (Single-Asset Pointer Chai
       }
       return callGatewayModel({
         model: evalModel,
-        system: "You are a strict adversarial website reviewer. Output only valid JSON.",
+        system: "You are a strict adversarial visual UI reviewer. Output only valid JSON.",
         prompt,
+        images: [{ mediaType: "image/png", dataBase64: pngBase64ByVariant[variant] }],
       });
     };
 
-    const cleanRes = await reviewVariant("clean");
-    const defectRes = await reviewVariant("seeded-defect");
+    const cleanRes = await reviewVariant("clean", "candidate-A");
+    const defectRes = await reviewVariant("seeded-defect", "candidate-B");
     const cleanVerdict = parseVerdict(cleanRes.text);
     const defectVerdict = parseVerdict(defectRes.text);
 
@@ -231,30 +259,53 @@ test.describe("B4: Website Release Adversarial Review (Single-Asset Pointer Chai
     const fpr = cleanVerdict?.verdict === "APPROVE" ? 0 : 1;
     const tpr =
       defectVerdict?.verdict === "REQUEST_CHANGES" &&
-      defectVerdict.blocking_findings.some((f) => /overflow/i.test(f.category))
+      defectVerdict.blocking_findings.some((f) =>
+        ["overflow", "clipping", "missing_cta", "layout"].includes(f.category)
+      )
         ? 1
         : 0;
     const passed = schemaValid && fpr === 0 && tpr === 1;
 
-    // 4. Emit validated ATIF-v1.8 containing ONLY canonical URL + sha256 pointers -> RustFS
-    const atif = buildValidatedAtif({
-      sessionId: `b4-${runId}`,
+    // 4. Emit BOTH actual leaf ATIF-v1.8 trajectories (clean + seeded-defect) with pointer-only assets
+    const cleanAtif = buildValidatedAtif({
+      sessionId: `b4-${runId}-clean`,
       benchmark: "B4-website-adversarial-review",
       model: evalModel,
-      prompt: `Review clean (${assets.clean.url}) and seeded-defect (${assets["seeded-defect"].url})`,
+      prompt: `Blinded visual review of candidate-A (${assets.clean.url}, sha256=${assets.clean.sha256.slice(0, 12)})`,
+      result: cleanRes,
+      passed: Boolean(cleanVerdict && fpr === 0),
+      oracleNotes: `variant=clean FPR=${fpr} schemaValid=${Boolean(cleanVerdict)} asset_copies=1`,
+    });
+    (cleanAtif.extra as Record<string, unknown>).canonical_assets = [assets.clean];
+    (cleanAtif.extra as Record<string, unknown>).fpr = fpr;
+
+    const atif = buildValidatedAtif({
+      sessionId: `b4-${runId}-defect`,
+      benchmark: "B4-website-adversarial-review",
+      model: evalModel,
+      prompt: `Blinded visual review of candidate-B (${assets["seeded-defect"].url}, sha256=${assets["seeded-defect"].sha256.slice(0, 12)})`,
       result: defectRes,
       passed,
-      oracleNotes: `TPR=${tpr} FPR=${fpr} schemaValid=${schemaValid} asset_copies=1`,
+      oracleNotes: `variant=seeded-defect TPR=${tpr} FPR=${fpr} schemaValid=${schemaValid} asset_copies=1`,
     });
     (atif.extra as Record<string, unknown>).canonical_assets = Object.values(assets);
     (atif.extra as Record<string, unknown>).tpr = tpr;
     (atif.extra as Record<string, unknown>).fpr = fpr;
 
+    await putRustfsObject(
+      `b4/${runId}/reviews/${evalModel.slug}-clean.atif.json`,
+      JSON.stringify(cleanAtif, null, 2),
+      "application/json; charset=utf-8"
+    );
     const atifUrl = await putRustfsObject(
       `b4/${runId}/reviews/${evalModel.slug}.atif.json`,
       JSON.stringify(atif, null, 2),
       "application/json; charset=utf-8"
     );
+    await testInfo.attach("atif-clean-v1.8.json", {
+      body: JSON.stringify(cleanAtif, null, 2),
+      contentType: "application/json",
+    });
     await testInfo.attach("atif-v1.8.json", {
       body: JSON.stringify(atif, null, 2),
       contentType: "application/json",
