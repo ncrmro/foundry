@@ -1,20 +1,23 @@
+# Mandatory instant-on-deploy reconciliation Job.
+# Kustomize hashes `foundry-reconciler-script` and `foundry-repos-spec`, so any
+# update to `reconcile-repos.mjs` or `repos.yaml` rolls a new Job immediately
+# when applied by Flux (`spec.force: true` on the Flux Kustomization).
 apiVersion: batch/v1
 kind: Job
 metadata:
   name: foundry-repo-reconcile
   labels:
     app.kubernetes.io/name: foundry-reconciler
-    app.kubernetes.io/component: repo-init
+    app.kubernetes.io/component: repo-reconcile
 spec:
-  backoffLimit: 6
+  backoffLimit: 4
   ttlSecondsAfterFinished: 600
   template:
     metadata:
       labels:
         app.kubernetes.io/name: foundry-reconciler
-        app.kubernetes.io/component: repo-init
+        app.kubernetes.io/component: repo-reconcile
     spec:
-      serviceAccountName: foundry-reconciler
       automountServiceAccountToken: false
       restartPolicy: OnFailure
       securityContext:
@@ -36,21 +39,9 @@ spec:
             - -c
             - |
               set -eu
-              node -e '
-              const url = process.env.FORGEJO_URL.replace(/\/+$/, "") + "/api/v1/version";
-              (async () => {
-                for (let i = 0; i < 60; i++) {
-                  try {
-                    const r = await fetch(url, { signal: AbortSignal.timeout(5000) });
-                    if (r.ok) process.exit(0);
-                  } catch {}
-                  await new Promise((r) => setTimeout(r, 2000));
-                }
-                console.error("Forgejo API did not become ready in time");
-                process.exit(1);
-              })();
-              '
-              exec node /scripts/reconcile-repos.mjs --spec /config/repos.json --mode reconcile
+              SPEC="/config/repos.yaml"
+              [ -f "$SPEC" ] || SPEC="/config/repos.json"
+              exec node /scripts/reconcile-repos.mjs --spec "$SPEC" --mode reconcile
           env:
             - name: FORGEJO_URL
               value: "http://foundry-forgejo:3000"

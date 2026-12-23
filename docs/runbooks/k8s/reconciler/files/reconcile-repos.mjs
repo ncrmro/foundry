@@ -13,6 +13,154 @@ import fs from "node:fs";
 import path from "node:path";
 import { parseArgs } from "node:util";
 
+function parseScalar(raw) {
+  const s = raw.trim();
+  if (s === "" || s === "null" || s === "~") return null;
+  if (s === "true") return true;
+  if (s === "false") return false;
+  if (/^-?\d+$/.test(s)) return Number.parseInt(s, 10);
+  if (/^-?\d+\.\d+$/.test(s)) return Number.parseFloat(s);
+  if (s.startsWith('"') && s.endsWith('"')) return JSON.parse(s);
+  if (s.startsWith("'") && s.endsWith("'")) return s.slice(1, -1).replace(/''/g, "'");
+  if (s.startsWith("[") && s.endsWith("]")) {
+    const inner = s.slice(1, -1).trim();
+    if (!inner) return [];
+    return inner.split(",").map((item) => parseScalar(item));
+  }
+  if (s === "{}") return {};
+  return s;
+}
+
+function stripComment(line) {
+  let inSingle = false;
+  let inDouble = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (ch === "'" && !inDouble) inSingle = !inSingle;
+    else if (ch === '"' && !inSingle && line[i - 1] !== "\\") inDouble = !inDouble;
+    else if (ch === "#" && !inSingle && !inDouble && (i === 0 || /\s/.test(line[i - 1]))) {
+      return line.slice(0, i).trimEnd();
+    }
+  }
+  return line.trimEnd();
+}
+
+function splitKeyVal(text) {
+  let inSingle = false;
+  let inDouble = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (ch === "'" && !inDouble) inSingle = !inSingle;
+    else if (ch === '"' && !inSingle && text[i - 1] !== "\\") inDouble = !inDouble;
+    else if (ch === ":" && !inSingle && !inDouble && (i + 1 === text.length || text[i + 1] === " ")) {
+      const rawKey = text.slice(0, i).trim();
+      const key =
+        (rawKey.startsWith('"') && rawKey.endsWith('"')) || (rawKey.startsWith("'") && rawKey.endsWith("'"))
+          ? parseScalar(rawKey)
+          : rawKey;
+      return [String(key), text.slice(i + 1).trim()];
+    }
+  }
+  return null;
+}
+
+/** Zero-dependency YAML subset parser for human-friendly `repos.yaml` specs. */
+function parseYaml(src) {
+  const lines = src.replace(/\r\n/g, "\n").split("\n");
+  let idx = 0;
+
+  function nextNonEmpty(start) {
+    for (let i = start; i < lines.length; i++) {
+      const cleaned = stripComment(lines[i]);
+      if (cleaned.trim() !== "") return { i, indent: cleaned.search(/\S/), text: cleaned.trim() };
+    }
+    return null;
+  }
+
+  function parseBlock(minIndent) {
+    const first = nextNonEmpty(idx);
+    if (!first || first.indent < minIndent) return null;
+    const isSeq = first.text === "-" || first.text.startsWith("- ");
+    return isSeq ? parseSeq(first.indent) : parseMap(first.indent);
+  }
+
+  function parseLiteral(parentIndent) {
+    const buf = [];
+    let blockIndent = null;
+    while (idx < lines.length) {
+      const raw = lines[idx];
+      if (raw.trim() === "") {
+        buf.push("");
+        idx++;
+        continue;
+      }
+      const ind = raw.search(/\S/);
+      if (ind <= parentIndent) break;
+      if (blockIndent === null) blockIndent = ind;
+      buf.push(raw.slice(Math.min(blockIndent, ind)));
+      idx++;
+    }
+    while (buf.length > 0 && buf[buf.length - 1] === "") buf.pop();
+    return buf.join("\n") + "\n";
+  }
+
+  function parseSeq(seqIndent) {
+    const arr = [];
+    while (true) {
+      const cur = nextNonEmpty(idx);
+      if (!cur || cur.indent !== seqIndent || !(cur.text === "-" || cur.text.startsWith("- "))) break;
+      idx = cur.i + 1;
+      const rest = cur.text.slice(1).trim();
+      if (!rest) {
+        arr.push(parseBlock(seqIndent + 1));
+      } else {
+        const kv = splitKeyVal(rest);
+        if (kv) {
+          const [k, v] = kv;
+          const obj = {};
+          const itemIndent = seqIndent + 2;
+          if (v === "|") obj[k] = parseLiteral(itemIndent);
+          else if (v === "") obj[k] = parseBlock(itemIndent + 1);
+          else obj[k] = parseScalar(v);
+          const extra = nextNonEmpty(idx);
+          if (extra && extra.indent >= itemIndent && !(extra.indent === itemIndent && extra.text.startsWith("- "))) {
+            Object.assign(obj, parseMap(extra.indent));
+          }
+          arr.push(obj);
+        } else {
+          arr.push(parseScalar(rest));
+        }
+      }
+    }
+    return arr;
+  }
+
+  function parseMap(mapIndent) {
+    const obj = {};
+    while (true) {
+      const cur = nextNonEmpty(idx);
+      if (!cur || cur.indent !== mapIndent) break;
+      if (cur.text === "-" || cur.text.startsWith("- ")) break;
+      const kv = splitKeyVal(cur.text);
+      if (!kv) throw new Error(`Invalid YAML mapping at line ${cur.i + 1}: ${cur.text}`);
+      const [k, v] = kv;
+      idx = cur.i + 1;
+      if (v === "|") obj[k] = parseLiteral(mapIndent);
+      else if (v === "") obj[k] = parseBlock(mapIndent + 1) ?? {};
+      else obj[k] = parseScalar(v);
+    }
+    return obj;
+  }
+
+  return parseBlock(0) ?? {};
+}
+
+function loadSpecDoc(specPath) {
+  const raw = fs.readFileSync(specPath, "utf-8");
+  if (/\.ya?ml$/i.test(specPath)) return parseYaml(raw);
+  return JSON.parse(raw);
+}
+
 async function api(baseUrl, token, method, apiPath, payload = null, allow404 = false) {
   const url = `${baseUrl.replace(/\/+$/, "")}/api/v1${apiPath}`;
   const headers = { Accept: "application/json", Authorization: `token ${token}` };
@@ -318,7 +466,7 @@ async function main() {
 
   const realSpec = fs.realpathSync(values.spec);
   const specDir = path.dirname(realSpec);
-  const doc = JSON.parse(fs.readFileSync(realSpec, "utf-8"));
+  const doc = loadSpecDoc(realSpec);
   const defaults = doc.defaults ?? {};
   const profiles = doc.profiles ?? {};
   const repos = (doc.repositories ?? []).map((r) => mergeSpec(defaults, r, profiles));

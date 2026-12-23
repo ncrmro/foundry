@@ -1,0 +1,104 @@
+# Human-friendly declarative repository policy for Foundry (`reconcile-repos.mjs`).
+# Downstream clusters override this file via a Kustomize `configMapGenerator`
+# (`behavior: replace`) so personal repo lists never leak into public `foundry`.
+
+profiles:
+  knowledge:
+    branch_protection:
+      apply_to_admins: false
+      protected_file_patterns: CODEOWNERS
+      enable_status_check: false
+      status_check_contexts: []
+      require_signed_commits: false
+
+  release:
+    file_refs:
+      .forgejo/workflows/pr-policy-gate.yaml: pr-policy-gate.yaml
+    branch_protection:
+      apply_to_admins: true
+      protected_file_patterns: "CODEOWNERS;.forgejo/workflows/*;sources.yaml;releases/*"
+      enable_status_check: true
+      status_check_contexts:
+        - "PR Policy Gate / conventional-commits (pull_request)"
+        - "PR Policy Gate / release-pins (pull_request)"
+      require_signed_commits: true
+    branch_protections:
+      - rule_name: "release/*"
+        apply_to_admins: true
+        protected_file_patterns: "CODEOWNERS;.forgejo/workflows/*;sources.yaml;releases/*"
+        enable_status_check: true
+        status_check_contexts:
+          - "PR Policy Gate / conventional-commits (pull_request)"
+          - "PR Policy Gate / release-pins (pull_request)"
+        require_signed_commits: true
+      - rule_name: "hotfix/*"
+        apply_to_admins: false
+        protected_file_patterns: "CODEOWNERS;.forgejo/workflows/*"
+        enable_status_check: true
+        status_check_contexts:
+          - "PR Policy Gate / conventional-commits (pull_request)"
+          - "PR Policy Gate / release-pins (pull_request)"
+        require_signed_commits: true
+
+defaults:
+  profile: knowledge
+  owner: foundry-admin
+  private: false
+  default_branch: main
+  has_actions: true
+  branch_protection:
+    branch_name: main
+    enable_push: true
+    enable_push_whitelist: true
+    push_whitelist_usernames: [foundry-admin]
+    enable_merge_whitelist: true
+    merge_whitelist_usernames: [foundry-admin]
+    required_approvals: 1
+    dismiss_stale_approvals: true
+    block_on_rejected_reviews: true
+    block_on_outdated_branch: true
+    block_on_official_review_requests: true
+    require_signed_commits: false
+  branch_protections:
+    - rule_name: "release/*"
+      enable_push: true
+      enable_push_whitelist: true
+      push_whitelist_usernames: [foundry-admin]
+      enable_merge_whitelist: true
+      merge_whitelist_usernames: [foundry-admin]
+      required_approvals: 1
+      dismiss_stale_approvals: true
+      block_on_rejected_reviews: true
+      block_on_outdated_branch: true
+      block_on_official_review_requests: true
+      require_signed_commits: false
+    - rule_name: "hotfix/*"
+      enable_push: true
+      enable_push_whitelist: true
+      push_whitelist_usernames: [foundry-admin]
+      enable_merge_whitelist: true
+      merge_whitelist_usernames: [foundry-admin]
+      required_approvals: 1
+      dismiss_stale_approvals: true
+      block_on_rejected_reviews: true
+      block_on_outdated_branch: false
+      block_on_official_review_requests: false
+      require_signed_commits: false
+  tag_protections:
+    - name_pattern: "v*"
+      whitelist_usernames: [foundry-admin]
+      whitelist_teams: []
+    - name_pattern: "*-v*"
+      whitelist_usernames: [foundry-admin]
+      whitelist_teams: []
+    - name_pattern: "*-rev*"
+      whitelist_usernames: [foundry-admin]
+      whitelist_teams: []
+
+repositories:
+  - name: wiki
+    description: Foundry knowledge base and operational wiki
+    profile: knowledge
+  - name: workshop
+    description: Hardware CAD & studio renders
+    profile: release

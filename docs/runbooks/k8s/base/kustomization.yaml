@@ -11,15 +11,15 @@ resources:
   - serviceaccount.yaml
   - statefulset.yaml
   - service.yaml
-  - reconcile-job.yaml
-  - reconcile-cronjob.yaml
+  - ../reconciler
 
 configMapGenerator:
   - name: foundry-reconciler-script
+    behavior: merge
     files:
-      - reconcile-repos.mjs=files/reconcile-repos.mjs
       - provision-user.mjs=files/provision-user.mjs
   - name: foundry-repos-spec
+    behavior: merge
     files:
       - repos.json=files/repos.json
       - identities.json=files/identities.json
@@ -31,5 +31,4 @@ configMapGenerator:
       - pages-publish.yaml=files/pages-publish.yaml
       - buildx-oci.yaml=files/buildx-oci.yaml
       - nix-build-and-cache.yaml=files/nix-build-and-cache.yaml
-      - pr-policy-gate.yaml=files/pr-policy-gate.yaml
       - repos-audit.yaml=files/repos-audit.yaml

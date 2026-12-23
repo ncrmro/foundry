@@ -152,32 +152,24 @@ test.describe("Declarative Repository Governance, Workflow Catalog & Release Pos
       }
     }
 
-    // 4. Verify granular "release" posture seeds pr-policy-gate.yaml & reconciles with drift=0
-    const baseSpec = JSON.parse(fs.readFileSync(REPOS_JSON_PATH, "utf-8")) as {
-      profiles: Record<string, unknown>;
-      defaults: Record<string, unknown>;
-    };
+    // 4. Verify human-friendly `repos.yaml` + granular "release" posture + OpenBao-free SSH bot commit signing
     const tmpRepoName = `release-posture-e2e-${Date.now()}`;
-    const tmpSpecPath = path.join(os.tmpdir(), `${tmpRepoName}.json`);
-    const tmpSpec = {
-      profiles: baseSpec.profiles,
-      defaults: baseSpec.defaults,
-      repositories: [
-        {
-          name: tmpRepoName,
-          description: "Ephemeral E2E repo verifying granular release security posture",
-          profile: "release",
-          file_refs: {
-            ".forgejo/workflows/pr-policy-gate.yaml": path.join(FILES_DIR, "pr-policy-gate.yaml"),
-          },
-        },
-      ],
-    };
-    // Resolve relative file_refs against FILES_DIR by placing temp spec in FILES_DIR? No: pass relative path from os.tmpdir()
-    const relGate = path.relative(os.tmpdir(), path.join(FILES_DIR, "pr-policy-gate.yaml"));
-    tmpSpec.repositories[0].file_refs[".forgejo/workflows/pr-policy-gate.yaml"] = relGate;
-    fs.writeFileSync(tmpSpecPath, JSON.stringify(tmpSpec, null, 2), "utf-8");
+    const tmpWorkDir = fs.mkdtempSync(path.join(os.tmpdir(), "foundry-release-e2e-"));
+    const tmpSpecPath = path.join(tmpWorkDir, "repos.yaml");
+    const relGate = path.relative(
+      tmpWorkDir,
+      path.join(REPO_ROOT, "docs", "runbooks", "k8s", "reconciler", "files", "pr-policy-gate.yaml")
+    );
+    const exampleYaml = fs
+      .readFileSync(path.join(REPO_ROOT, "docs", "runbooks", "k8s", "reconciler", "repos.example.yaml"), "utf-8")
+      .replace("pr-policy-gate.yaml: pr-policy-gate.yaml", `pr-policy-gate.yaml: ${relGate}`)
+      .replace(
+        /repositories:[\s\S]*$/,
+        `repositories:\n  - name: ${tmpRepoName}\n    description: Ephemeral E2E repo verifying YAML spec, release posture, and SSH bot signing\n    profile: release\n`
+      );
+    fs.writeFileSync(tmpSpecPath, exampleYaml, "utf-8");
 
+    let uploadedKeyId: number | null = null;
     try {
       const reconciler = path.join(REPO_ROOT, "scripts", "reconcile-repos.mjs");
       execFileSync(
@@ -234,8 +226,126 @@ test.describe("Declarative Repository Governance, Workflow Catalog & Release Pos
       expect(relHotfix!.apply_to_admins).toBe(false);
       expect(relHotfix!.require_signed_commits).toBe(true);
       expect(relHotfix!.enable_status_check).toBe(true);
+
+      // 5. OpenBao-free bot SSH commit signing proof (Ed25519 key registered on foundry-bot)
+      const sshKeyPath = path.join(tmpWorkDir, "foundry-bot-signing");
+      execFileSync(
+        "ssh-keygen",
+        ["-t", "ed25519", "-N", "", "-C", "foundry-bot@example.com", "-f", sshKeyPath],
+        { stdio: "pipe" }
+      );
+      const pubKey = fs.readFileSync(`${sshKeyPath}.pub`, "utf-8").trim();
+
+      // Grant foundry-bot write access on the ephemeral repo and register its SSH signing key
+      const collabRes = await fetch(
+        `${auth.url}/api/v1/repos/${auth.user}/${tmpRepoName}/collaborators/foundry-bot`,
+        {
+          method: "PUT",
+          headers: { ...adminHeaders, "Content-Type": "application/json" },
+          body: JSON.stringify({ permission: "write" }),
+        }
+      );
+      expect([200, 204]).toContain(collabRes.status);
+
+      const keyRes = await fetch(`${auth.url}/api/v1/admin/users/foundry-bot/keys`, {
+        method: "POST",
+        headers: {
+          ...adminHeaders,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ title: `e2e-bot-sign-${Date.now()}`, key: pubKey, read_only: true }),
+      });
+      expect(keyRes.status, "Failed to register bot SSH signing key").toBe(201);
+      const keyObj = (await keyRes.json()) as { id: number };
+      uploadedKeyId = keyObj.id;
+
+      // Clone, sign commit with Ed25519 SSH key, push feature branch, verify Forgejo records SSH signature
+      const cloneDir = path.join(tmpWorkDir, "clone");
+      const authedUrl = auth.url.replace("://", `://foundry-bot:${auth.botToken}@`);
+      execFileSync("git", ["clone", `${authedUrl}/${auth.user}/${tmpRepoName}.git`, cloneDir], {
+        stdio: "pipe",
+      });
+      execFileSync("git", ["-C", cloneDir, "checkout", "-b", "feat/bot-signed-commit"], {
+        stdio: "pipe",
+      });
+      fs.writeFileSync(path.join(cloneDir, "signed-proof.txt"), "Signed by foundry-bot via Ed25519 SSH\n");
+      execFileSync("git", ["-C", cloneDir, "add", "signed-proof.txt"], { stdio: "pipe" });
+      execFileSync(
+        "git",
+        [
+          "-C",
+          cloneDir,
+          "-c",
+          "user.name=foundry-bot",
+          "-c",
+          "user.email=foundry-bot@foundry.local",
+          "-c",
+          "gpg.format=ssh",
+          "-c",
+          `user.signingkey=${sshKeyPath}`,
+          "commit",
+          "-S",
+          "-m",
+          "feat(release): demonstrate OpenBao-free SSH bot commit signing",
+        ],
+        { stdio: "pipe" }
+      );
+      const signedSha = execFileSync("git", ["-C", cloneDir, "rev-parse", "HEAD"], {
+        encoding: "utf-8",
+      }).trim();
+      execFileSync("git", ["-C", cloneDir, "push", "-u", "origin", "feat/bot-signed-commit"], {
+        stdio: "pipe",
+      });
+
+      const commitRes = await fetch(
+        `${auth.url}/api/v1/repos/${auth.user}/${tmpRepoName}/git/commits/${signedSha}`,
+        { headers: adminHeaders }
+      );
+      expect(commitRes.status).toBe(200);
+      const commitJson = (await commitRes.json()) as {
+        commit?: { verification?: { verified?: boolean; signature?: string; reason?: string } };
+      };
+      expect(commitJson.commit?.verification?.signature).toContain("-----BEGIN SSH SIGNATURE-----");
+
+      // Also prove unsigned direct push to `main` is rejected when `require_signed_commits: true`
+      execFileSync("git", ["-C", cloneDir, "checkout", "main"], { stdio: "pipe" });
+      fs.writeFileSync(path.join(cloneDir, "unsigned.txt"), "unsigned attempt\n");
+      execFileSync("git", ["-C", cloneDir, "add", "unsigned.txt"], { stdio: "pipe" });
+      execFileSync(
+        "git",
+        [
+          "-C",
+          cloneDir,
+          "-c",
+          "user.name=foundry-admin",
+          "-c",
+          "user.email=foundry-admin@foundry.local",
+          "-c",
+          "commit.gpgsign=false",
+          "commit",
+          "-m",
+          "chore: unsigned commit should be rejected",
+        ],
+        { stdio: "pipe" }
+      );
+      const adminPushUrl = auth.url.replace("://", `://${auth.user}:${auth.token}@`);
+      let unsignedRejected = false;
+      try {
+        execFileSync("git", ["-C", cloneDir, "push", `${adminPushUrl}/${auth.user}/${tmpRepoName}.git`, "main"], {
+          stdio: "pipe",
+        });
+      } catch {
+        unsignedRejected = true;
+      }
+      expect(unsignedRejected, "Unsigned push to require_signed_commits main branch must be rejected").toBe(true);
     } finally {
-      fs.rmSync(tmpSpecPath, { force: true });
+      if (uploadedKeyId !== null) {
+        await fetch(`${auth.url}/api/v1/admin/users/foundry-bot/keys/${uploadedKeyId}`, {
+          method: "DELETE",
+          headers: adminHeaders,
+        });
+      }
+      fs.rmSync(tmpWorkDir, { recursive: true, force: true });
       await fetch(`${auth.url}/api/v1/repos/${auth.user}/${tmpRepoName}`, {
         method: "DELETE",
         headers: { Authorization: `token ${auth.token}` },
