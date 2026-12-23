@@ -1,24 +1,41 @@
-name: Panel Map-Reduce (Reusable Review & Stand-Up Template)
+name: Map-Reduce (Reusable Dynamic Matrix & Reduction Primitive)
 
-# Reusable Lowest-Common-Denominator (LCD) plan -> map -> reduce template.
-# Works via both workflow_dispatch (human UI / resident agent / Chatto) and workflow_call.
+# Smallest reusable Lowest-Common-Denominator (LCD) plan -> map -> reduce template.
+# One unchanged workflow handles:
+#   - persona-review   (persona recommendation panel / resident-agent stand-up)
+#   - code-review      (multi-lens adversarial code review)
+#   - cots-research    (candidate COTS hardware part comparison)
+#   - marketing-pages  (parallel landing-page variant generation)
+#   - skill-ablation   (model roster skill ablation evals)
 #
+# Input contract: config/map-reduce.schema.json
 # Verified invariants (Forgejo 17 + runner 13 + nektos/act):
-#   - Inputs are passed strictly via env: (never interpolated directly into run:)
-#   - plan rejects empty [], >8 cells, path traversal, or external URLs before map schedules
-#   - map uses a named matrix dimension (`persona`) with fail-fast: false
+#   - Inputs passed strictly via env: (never interpolated directly inside run:)
+#   - plan rejects empty [], >8 items, duplicates, '..' traversal, or external URLs
+#   - map uses a named matrix dimension (`item`) with fail-fast: false
 #   - reduce enforces fail-closed verdict: any missing/failed cell -> INCOMPLETE (exit 1)
 
 on:
   workflow_dispatch:
     inputs:
-      page:
-        description: "Repo-scoped Pages object path (no URLs or '..')"
+      use_case:
+        description: "Use case (persona-review, code-review, cots-research, marketing-pages, skill-ablation)"
+        type: choice
+        required: true
+        default: "persona-review"
+        options:
+          - persona-review
+          - code-review
+          - cots-research
+          - marketing-pages
+          - skill-ablation
+      target:
+        description: "Safe repo-scoped relative path (no URLs or '..')"
         type: string
         required: true
         default: "wiki/preview/index.html"
-      personas:
-        description: "JSON array of 1-8 persona IDs"
+      items:
+        description: "JSON array of 1-8 unique lowercase slug IDs"
         type: string
         required: true
         default: '["skeptical-buyer","design-critic","principal-engineer"]'
@@ -29,10 +46,13 @@ on:
         default: ""
   workflow_call:
     inputs:
-      page:
+      use_case:
         type: string
         required: true
-      personas:
+      target:
+        type: string
+        required: true
+      items:
         type: string
         required: true
       issue:
@@ -41,16 +61,17 @@ on:
         default: ""
     outputs:
       verdict:
-        description: "Reduced panel verdict (APPROVE, REQUEST_CHANGES, or INCOMPLETE)"
+        description: "Reduced verdict (APPROVE, REQUEST_CHANGES, or INCOMPLETE)"
         value: ${{ jobs.reduce.outputs.verdict }}
 
 jobs:
   plan:
-    name: "Plan: Validate Inputs & Freeze Expected Cells"
+    name: "Plan: Validate Schema & Freeze Expected Cells"
     runs-on: self-hosted
     outputs:
-      page: ${{ steps.plan.outputs.page }}
-      personas: ${{ steps.plan.outputs.personas }}
+      use_case: ${{ steps.plan.outputs.use_case }}
+      target: ${{ steps.plan.outputs.target }}
+      items: ${{ steps.plan.outputs.items }}
       expected_ids: ${{ steps.plan.outputs.expected_ids }}
       expected_count: ${{ steps.plan.outputs.expected_count }}
       attempt_key: ${{ steps.plan.outputs.attempt_key }}
@@ -58,17 +79,27 @@ jobs:
       - id: plan
         shell: sh
         env:
-          RAW_PAGE: ${{ inputs.page }}
-          RAW_PERSONAS: ${{ inputs.personas }}
+          RAW_USE_CASE: ${{ inputs.use_case }}
+          RAW_TARGET: ${{ inputs.target }}
+          RAW_ITEMS: ${{ inputs.items }}
           RAW_ISSUE: ${{ inputs.issue }}
           GH_RUN_ID: ${{ github.run_id }}
           GH_RUN_ATTEMPT: ${{ github.run_attempt }}
         run: |
           set -eu
-          PAGE="${RAW_PAGE:-wiki/preview/index.html}"
-          case "$PAGE" in
-            *"://"*|*".."*|/*|*" "*|*";"*)
-              echo "ERROR: page must be a safe repo-scoped relative path (got: $PAGE)" >&2
+          USE_CASE="${RAW_USE_CASE:-persona-review}"
+          case "$USE_CASE" in
+            persona-review|code-review|cots-research|marketing-pages|skill-ablation) ;;
+            *)
+              echo "ERROR: unsupported use_case: $USE_CASE" >&2
+              exit 1
+              ;;
+          esac
+
+          TARGET="${RAW_TARGET:-wiki/preview/index.html}"
+          case "$TARGET" in
+            ""|*"://"*|*".."*|/*|*" "*|*";"*)
+              echo "ERROR: target must be a safe repo-scoped relative path (got: $TARGET)" >&2
               exit 1
               ;;
           esac
@@ -82,12 +113,12 @@ jobs:
             esac
           fi
 
-          # Parse flat JSON string array in pure POSIX sh (compatible with minimal runner)
-          CLEAN="$(printf '%s' "${RAW_PERSONAS:-}" | tr -d ' \t\r\n')"
+          # Parse flat JSON string array in pure POSIX sh (works on minimal Compose runner)
+          CLEAN="$(printf '%s' "${RAW_ITEMS:-}" | tr -d ' \t\r\n')"
           case "$CLEAN" in
             '['*']') ;;
             *)
-              echo "ERROR: personas must be a JSON array of 1-8 persona IDs" >&2
+              echo "ERROR: items must be a JSON array of 1-8 slug IDs" >&2
               exit 1
               ;;
           esac
@@ -95,7 +126,7 @@ jobs:
           INNER="${CLEAN#\[}"
           INNER="${INNER%\]}"
           if [ -z "$INNER" ]; then
-            echo "ERROR: personas array must not be empty (empty matrix hangs Forgejo)" >&2
+            echo "ERROR: items array must not be empty (empty matrix hangs Forgejo)" >&2
             exit 1
           fi
 
@@ -108,16 +139,20 @@ jobs:
             ITEM="${RAW_ITEM#\"}"
             ITEM="${ITEM%\"}"
             case "$ITEM" in
-              skeptical-buyer|design-critic|principal-engineer|technical-editor|accessibility-auditor|always-fails)
+              ""|*[!a-z0-9-]*|-*)
+                echo "ERROR: unsafe item slug ID: $ITEM" >&2
+                exit 1
                 ;;
-              *)
-                echo "ERROR: unsupported or unsafe persona ID: $ITEM" >&2
+            esac
+            case ",${IDS_CSV}," in
+              *",${ITEM},"*)
+                echo "ERROR: duplicate item ID: $ITEM" >&2
                 exit 1
                 ;;
             esac
             COUNT=$((COUNT + 1))
             if [ "$COUNT" -gt 8 ]; then
-              echo "ERROR: max 8 personas per panel (got >8)" >&2
+              echo "ERROR: max 8 items per map-reduce run (got >8)" >&2
               exit 1
             fi
             if [ "$COUNT" -gt 1 ]; then
@@ -131,54 +166,56 @@ jobs:
           JSON_OUT="${JSON_OUT}]"
 
           ATTEMPT_KEY="${GH_RUN_ID:-local}-${GH_RUN_ATTEMPT:-1}"
-          OUT_DIR="${ACT_OUT_DIR:-.act-out}/panel-map-reduce"
+          OUT_DIR="${ACT_OUT_DIR:-.act-out}/map-reduce"
           mkdir -p "${OUT_DIR}/cells"
-          printf '{"attempt_key":"%s","page":"%s","expected_ids":"%s","expected_count":%s}\n' \
-            "$ATTEMPT_KEY" "$PAGE" "$IDS_CSV" "$COUNT" > "${OUT_DIR}/manifest.json"
+          printf '{"attempt_key":"%s","use_case":"%s","target":"%s","expected_ids":"%s","expected_count":%s}\n' \
+            "$ATTEMPT_KEY" "$USE_CASE" "$TARGET" "$IDS_CSV" "$COUNT" > "${OUT_DIR}/manifest.json"
 
-          echo "page=${PAGE}" >> "$GITHUB_OUTPUT"
-          echo "personas=${JSON_OUT}" >> "$GITHUB_OUTPUT"
+          echo "use_case=${USE_CASE}" >> "$GITHUB_OUTPUT"
+          echo "target=${TARGET}" >> "$GITHUB_OUTPUT"
+          echo "items=${JSON_OUT}" >> "$GITHUB_OUTPUT"
           echo "expected_ids=${IDS_CSV}" >> "$GITHUB_OUTPUT"
           echo "expected_count=${COUNT}" >> "$GITHUB_OUTPUT"
           echo "attempt_key=${ATTEMPT_KEY}" >> "$GITHUB_OUTPUT"
-          echo "Planned ${COUNT} persona cells for ${PAGE}: ${IDS_CSV}"
+          echo "Planned ${COUNT} cells for ${USE_CASE} on ${TARGET}: ${IDS_CSV}"
 
   map:
-    name: "Review (${{ matrix.persona }})"
+    name: "Map (${{ matrix.item }})"
     needs: [plan]
     runs-on: self-hosted
     strategy:
       fail-fast: false
       matrix:
-        persona: ${{ fromJSON(needs.plan.outputs.personas) }}
+        item: ${{ fromJSON(needs.plan.outputs.items) }}
     steps:
-      - id: review
+      - id: cell
         shell: sh
         env:
-          PERSONA: ${{ matrix.persona }}
-          PAGE: ${{ needs.plan.outputs.page }}
+          USE_CASE: ${{ needs.plan.outputs.use_case }}
+          TARGET: ${{ needs.plan.outputs.target }}
+          ITEM: ${{ matrix.item }}
           ATTEMPT_KEY: ${{ needs.plan.outputs.attempt_key }}
         run: |
           set -eu
-          OUT_DIR="${ACT_OUT_DIR:-.act-out}/panel-map-reduce"
+          OUT_DIR="${ACT_OUT_DIR:-.act-out}/map-reduce"
           mkdir -p "${OUT_DIR}/cells"
 
           STATUS="ok"
           VERDICT="APPROVE"
-          NOTE="Deterministic stub review (${PERSONA}) verified ${PAGE} structure and clarity."
+          NOTE="Deterministic stub (${USE_CASE}/${ITEM}) completed for ${TARGET}."
 
-          if [ "$PERSONA" = "always-fails" ]; then
+          if [ "$ITEM" = "always-fails" ]; then
             STATUS="infrastructure_failed"
             VERDICT="INCOMPLETE"
-            NOTE="Simulated reviewer failure to prove fail-closed reduction."
+            NOTE="Simulated cell failure to verify fail-closed reduction."
           fi
 
-          printf '{"attempt_key":"%s","persona":"%s","status":"%s","verdict":"%s","note":"%s"}\n' \
-            "$ATTEMPT_KEY" "$PERSONA" "$STATUS" "$VERDICT" "$NOTE" > "${OUT_DIR}/cells/${PERSONA}.json"
-          echo "Cell ${PERSONA} -> status=${STATUS} verdict=${VERDICT}"
+          printf '{"attempt_key":"%s","use_case":"%s","item":"%s","status":"%s","verdict":"%s","note":"%s"}\n' \
+            "$ATTEMPT_KEY" "$USE_CASE" "$ITEM" "$STATUS" "$VERDICT" "$NOTE" > "${OUT_DIR}/cells/${ITEM}.json"
+          echo "Cell ${USE_CASE}/${ITEM} -> status=${STATUS} verdict=${VERDICT}"
 
   reduce:
-    name: "Reduce: Fail-Closed Panel Conclusion"
+    name: "Reduce: Fail-Closed Conclusion"
     needs: [plan, map]
     if: ${{ always() && needs.plan.result == 'success' }}
     runs-on: self-hosted
@@ -188,13 +225,14 @@ jobs:
       - id: reduce
         shell: sh
         env:
-          PAGE: ${{ needs.plan.outputs.page }}
+          USE_CASE: ${{ needs.plan.outputs.use_case }}
+          TARGET: ${{ needs.plan.outputs.target }}
           EXPECTED_IDS: ${{ needs.plan.outputs.expected_ids }}
           EXPECTED_COUNT: ${{ needs.plan.outputs.expected_count }}
           ATTEMPT_KEY: ${{ needs.plan.outputs.attempt_key }}
         run: |
           set -eu
-          OUT_DIR="${ACT_OUT_DIR:-.act-out}/panel-map-reduce"
+          OUT_DIR="${ACT_OUT_DIR:-.act-out}/map-reduce"
           mkdir -p "$OUT_DIR"
 
           FINAL_VERDICT="APPROVE"
@@ -224,16 +262,16 @@ jobs:
           IFS="$OLD_IFS"
 
           NOW="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-          printf '{"attempt_key":"%s","page":"%s","expected":%s,"found":%s,"missing":%s,"failed":%s,"verdict":"%s"}\n' \
-            "$ATTEMPT_KEY" "$PAGE" "$EXPECTED_COUNT" "$FOUND" "$MISSING" "$FAILED" "$FINAL_VERDICT" \
+          printf '{"attempt_key":"%s","use_case":"%s","target":"%s","expected":%s,"found":%s,"missing":%s,"failed":%s,"verdict":"%s"}\n' \
+            "$ATTEMPT_KEY" "$USE_CASE" "$TARGET" "$EXPECTED_COUNT" "$FOUND" "$MISSING" "$FAILED" "$FINAL_VERDICT" \
             > "${OUT_DIR}/conclusion.json"
 
           cat > "${OUT_DIR}/atif.json" <<EOF
           {
             "schema_version": "ATIF-v1.8",
-            "session_id": "panel-map-reduce-${ATTEMPT_KEY}",
+            "session_id": "map-reduce-${USE_CASE}-${ATTEMPT_KEY}",
             "agent": {
-              "name": "foundry-panel-map-reduce",
+              "name": "foundry-map-reduce",
               "version": "0.1.0",
               "model_name": null
             },
@@ -242,7 +280,7 @@ jobs:
                 "step_id": 1,
                 "timestamp": "${NOW}",
                 "source": "user",
-                "message": "Run persona panel (${EXPECTED_IDS}) against ${PAGE}"
+                "message": "Run ${USE_CASE} map-reduce (${EXPECTED_IDS}) against ${TARGET}"
               },
               {
                 "step_id": 2,
@@ -254,7 +292,7 @@ jobs:
                 "step_id": 3,
                 "timestamp": "${NOW}",
                 "source": "system",
-                "message": "Reduced panel verdict=${FINAL_VERDICT} for attempt ${ATTEMPT_KEY}"
+                "message": "Reduced ${USE_CASE} verdict=${FINAL_VERDICT} for attempt ${ATTEMPT_KEY}"
               }
             ],
             "final_metrics": {
@@ -264,7 +302,8 @@ jobs:
               "total_steps": 3
             },
             "extra": {
-              "benchmark": "panel-map-reduce",
+              "benchmark": "map-reduce",
+              "use_case": "${USE_CASE}",
               "verdict": "${FINAL_VERDICT}",
               "expected_cells": ${EXPECTED_COUNT},
               "found_cells": ${FOUND}
@@ -273,7 +312,7 @@ jobs:
           EOF
 
           echo "verdict=${FINAL_VERDICT}" >> "$GITHUB_OUTPUT"
-          echo "Panel conclusion: verdict=${FINAL_VERDICT} (found=${FOUND}/${EXPECTED_COUNT}, missing=${MISSING}, failed=${FAILED})"
+          echo "Map-reduce (${USE_CASE}) conclusion: verdict=${FINAL_VERDICT} (found=${FOUND}/${EXPECTED_COUNT}, missing=${MISSING}, failed=${FAILED})"
           if [ "$FINAL_VERDICT" != "APPROVE" ]; then
             exit 1
           fi

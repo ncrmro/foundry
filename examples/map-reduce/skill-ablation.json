@@ -1,0 +1,6 @@
+{
+  "use_case": "skill-ablation",
+  "target": "skills/workflow-dispatch/SKILL.md",
+  "items": ["model-a", "model-b", "model-c"],
+  "issue": "15"
+}

@@ -46,7 +46,9 @@ Verified directly against Forgejo `17.0.2` + `forgejo-runner:13.0.0` and `act 0.
 | **`workflow_call`** | Synchronous quality gate inside the caller's trust boundary | Crossing repo ownership or secret-isolation boundaries |
 | **Cross-repo `workflow_dispatch`** | Async handoff across repos (`workshop` → `marketing` → `product`) or from Chatto resident agents | Needing synchronous return values without a correlation ID |
 
-## Reference Template, Downstream Example & Verification
+## Reference Template, JSON Schema & Use-Case Payloads
 
-- **Reusable workflow template:** [`docs/runbooks/k8s/base/files/panel-map-reduce.yaml`](../runbooks/k8s/base/files/panel-map-reduce.yaml) (`workflow_dispatch` + `workflow_call`, symlinked at [`actions/workflows/panel-map-reduce.yaml`](../../actions/workflows/panel-map-reduce.yaml), offline smoke via `pnpm act:panel-map-reduce`).
-- **Example downstream caller:** [`examples/downstream-panel-caller/`](../../examples/downstream-panel-caller/README.md) — shows a downstream repository invoking Foundry's reusable `panel-map-reduce` template and recording its stage DAG at [`examples/atif/panel-map-reduce.dag.json`](../../examples/atif/panel-map-reduce.dag.json).
+- **Reusable primitive template:** [`docs/runbooks/k8s/base/files/map-reduce.yaml`](../runbooks/k8s/base/files/map-reduce.yaml) (`workflow_dispatch` + `workflow_call`, symlinked at [`actions/workflows/map-reduce.yaml`](../../actions/workflows/map-reduce.yaml), offline smoke via `pnpm act:map-reduce`).
+- **JSON Schema & validator:** [`config/map-reduce.schema.json`](../../config/map-reduce.schema.json) validated via `pnpm validate:map-reduce`.
+- **5 JSON-validated use-case payloads driving the exact same template:** [`examples/map-reduce/`](../../examples/map-reduce/README.md) (`persona-review`, `code-review`, `cots-research`, `marketing-pages`, `skill-ablation`).
+- **Example downstream caller:** [`examples/downstream-panel-caller/`](../../examples/downstream-panel-caller/README.md) and stage DAG [`examples/atif/panel-map-reduce.dag.json`](../../examples/atif/panel-map-reduce.dag.json).

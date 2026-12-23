@@ -1,0 +1,6 @@
+{
+  "use_case": "code-review",
+  "target": "pull/43",
+  "items": ["security", "simplification", "correctness"],
+  "issue": "43"
+}

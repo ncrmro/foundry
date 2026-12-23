@@ -1,0 +1,8 @@
+{
+  "inputs": {
+    "use_case": "persona-review",
+    "target": "wiki/preview/index.html",
+    "items": "[\"skeptical-buyer\",\"design-critic\",\"principal-engineer\"]",
+    "issue": ""
+  }
+}

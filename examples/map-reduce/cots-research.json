@@ -1,0 +1,6 @@
+{
+  "use_case": "cots-research",
+  "target": "workshop/WCT-0042/spec.md",
+  "items": ["linear-bearing-lm8uu", "igus-rj4jp-01-08", "misumi-lmum8"],
+  "issue": "42"
+}

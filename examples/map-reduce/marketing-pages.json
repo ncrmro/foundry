@@ -1,0 +1,6 @@
+{
+  "use_case": "marketing-pages",
+  "target": "marketing/campaigns/PRD-0001/brief.md",
+  "items": ["variant-developer", "variant-founder", "variant-enterprise"],
+  "issue": "19"
+}
