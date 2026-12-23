@@ -12,6 +12,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import zlib from "node:zlib";
 
 const MIME = {
   ".html": "text/html; charset=utf-8",
@@ -26,9 +27,12 @@ const MIME = {
   ".webp": "image/webp",
   ".webm": "video/webm",
   ".zip": "application/zip",
+  ".parquet": "application/vnd.apache.parquet",
   ".md": "text/markdown; charset=utf-8",
   ".txt": "text/plain; charset=utf-8",
 };
+
+const COMPRESSIBLE_EXTS = new Set([".html", ".css", ".js", ".mjs", ".json", ".har", ".svg", ".md", ".txt"]);
 
 const sha256 = (data) => crypto.createHash("sha256").update(data).digest("hex");
 const hmac = (key, data) => crypto.createHmac("sha256", key).update(data).digest();
@@ -42,7 +46,8 @@ export async function s3Request({
   query = "",
   body = Buffer.alloc(0),
   contentType,
-  region = "us-east-1",
+  contentEncoding,
+  region = process.env.RUSTFS_REGION ?? "us-east-1",
 }) {
   const url = new URL(`${pathname}${query ? `?${query}` : ""}`, endpoint);
   const payload = Buffer.isBuffer(body) ? body : Buffer.from(body);
@@ -56,6 +61,7 @@ export async function s3Request({
     "x-amz-content-sha256": payloadHash,
     "x-amz-date": amzDate,
     ...(contentType ? { "content-type": contentType } : {}),
+    ...(contentEncoding ? { "content-encoding": contentEncoding } : {}),
   };
   const signedKeys = Object.keys(headers).sort();
   const canonicalHeaders = signedKeys.map((k) => `${k}:${headers[k]}\n`).join("");
@@ -124,9 +130,20 @@ export async function ensureBucket({ endpoint, accessKey, secretKey, bucket, pub
   }
 }
 
-export async function uploadDir({ endpoint, accessKey, secretKey, bucket, prefix, localDir }) {
+export async function uploadDir({
+  endpoint,
+  accessKey,
+  secretKey,
+  bucket,
+  prefix,
+  localDir,
+  compressText = (process.env.ASSET_COMPRESS_TEXT ?? "none").toLowerCase(),
+}) {
   const cleanPrefix = prefix.replace(/^\/+|\/+$/g, "");
+  const started = Date.now();
   let count = 0;
+  let rawBytes = 0;
+  let wireBytes = 0;
   const walk = async (dir) => {
     for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
       const full = path.join(dir, entry.name);
@@ -135,15 +152,22 @@ export async function uploadDir({ endpoint, accessKey, secretKey, bucket, prefix
       } else if (entry.isFile()) {
         const rel = path.relative(localDir, full).split(path.sep).join("/");
         const key = cleanPrefix ? `${cleanPrefix}/${rel}` : rel;
-        const contentType = MIME[path.extname(entry.name).toLowerCase()] ?? "application/octet-stream";
+        const ext = path.extname(entry.name).toLowerCase();
+        const contentType = MIME[ext] ?? "application/octet-stream";
+        const raw = fs.readFileSync(full);
+        const shouldGzip = compressText === "gzip" && COMPRESSIBLE_EXTS.has(ext);
+        const body = shouldGzip ? zlib.gzipSync(raw, { level: 6 }) : raw;
+        rawBytes += raw.length;
+        wireBytes += body.length;
         const res = await s3Request({
           endpoint,
           accessKey,
           secretKey,
           method: "PUT",
           pathname: `/${bucket}/${key.split("/").map(encodeURIComponent).join("/")}`,
-          body: fs.readFileSync(full),
+          body,
           contentType,
+          contentEncoding: shouldGzip ? "gzip" : undefined,
         });
         if (!res.ok) {
           throw new Error(`RustFS upload ${key} failed (${res.status}): ${await res.text()}`);
@@ -153,7 +177,14 @@ export async function uploadDir({ endpoint, accessKey, secretKey, bucket, prefix
     }
   };
   await walk(localDir);
-  return { count, url: `${endpoint.replace(/\/$/, "")}/${bucket}/${cleanPrefix}/` };
+  return {
+    count,
+    rawBytes,
+    wireBytes,
+    durationMs: Date.now() - started,
+    compressText,
+    url: `${endpoint.replace(/\/$/, "")}/${bucket}/${cleanPrefix}/`,
+  };
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {
@@ -167,6 +198,8 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   const secretKey = process.env.RUSTFS_SECRET_KEY ?? "foundry-dev-secret";
   const bucket = process.env.RUSTFS_ASSETS_BUCKET ?? "foundry-pages";
   await ensureBucket({ endpoint, accessKey, secretKey, bucket, publicRead: true });
-  const { count, url } = await uploadDir({ endpoint, accessKey, secretKey, bucket, prefix, localDir });
-  console.log(`Uploaded ${count} files -> ${url}`);
+  const res = await uploadDir({ endpoint, accessKey, secretKey, bucket, prefix, localDir });
+  console.log(
+    `Uploaded ${res.count} files (${res.rawBytes}B raw -> ${res.wireBytes}B wire, mode=${res.compressText}, ${res.durationMs}ms) -> ${res.url}`
+  );
 }

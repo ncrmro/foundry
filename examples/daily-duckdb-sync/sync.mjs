@@ -24,7 +24,10 @@ const COMPOSE_FILE = path.join(REPO_ROOT, "deploy", "compose", "compose.yaml");
 const RUSTFS_ENDPOINT = process.env.RUSTFS_ENDPOINT ?? "http://127.0.0.1:9000";
 const RUSTFS_ACCESS_KEY = process.env.RUSTFS_ACCESS_KEY ?? "foundry";
 const RUSTFS_SECRET_KEY = process.env.RUSTFS_SECRET_KEY ?? "foundry-dev-secret";
+const RUSTFS_USE_SSL = (process.env.RUSTFS_USE_SSL ?? "").toLowerCase() === "true" || RUSTFS_ENDPOINT.startsWith("https://");
 const LAKE_BUCKET = process.env.RUSTFS_LAKE_BUCKET ?? "foundry-lake";
+const PARQUET_COMPRESSION = process.env.PARQUET_COMPRESSION ?? "zstd";
+const PARQUET_ROW_GROUP_SIZE = Number.parseInt(process.env.PARQUET_ROW_GROUP_SIZE ?? "122880", 10);
 const PARTITION_DT = process.env.SYNC_DATE ?? new Date().toISOString().slice(0, 10);
 const TABLES = ["repository", "issue", "action_run", "release"];
 
@@ -66,10 +69,11 @@ async function main() {
 
   const sql = [
     "INSTALL httpfs; LOAD httpfs;",
-    `CREATE SECRET rustfs (TYPE S3, KEY_ID '${RUSTFS_ACCESS_KEY}', SECRET '${RUSTFS_SECRET_KEY}', ENDPOINT '${endpointHost}', URL_STYLE 'path', USE_SSL false);`,
+    `CREATE SECRET rustfs (TYPE S3, KEY_ID '${RUSTFS_ACCESS_KEY}', SECRET '${RUSTFS_SECRET_KEY}', ENDPOINT '${endpointHost}', URL_STYLE 'path', USE_SSL ${RUSTFS_USE_SSL ? "true" : "false"});`,
     attachSql,
     ...TABLES.map(
-      (t) => `COPY (SELECT * FROM src.${t}) TO '${s3Prefix}/${t}.parquet' (FORMAT PARQUET);`
+      (t) =>
+        `COPY (SELECT * FROM src.${t}) TO '${s3Prefix}/${t}.parquet' (FORMAT PARQUET, COMPRESSION '${PARQUET_COMPRESSION}', ROW_GROUP_SIZE ${PARQUET_ROW_GROUP_SIZE});`
     ),
     "SELECT table_name, row_count FROM (" +
       TABLES.map(
