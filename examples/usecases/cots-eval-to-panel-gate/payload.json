@@ -1,0 +1,6 @@
+{
+  "use_case": "persona-review",
+  "target": "workshop/WCT-0042/spec.md",
+  "items": ["design-critic", "principal-engineer", "skeptical-buyer"],
+  "issue": "42"
+}

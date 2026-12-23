@@ -1,0 +1,6 @@
+{
+  "use_case": "cots-research",
+  "target": "workshop/WCT-0042/spec.md",
+  "items": ["harness-a-model-a", "harness-b-model-b", "harness-a-model-c"],
+  "issue": "42"
+}

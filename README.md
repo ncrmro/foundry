@@ -149,6 +149,8 @@ These visuals are planned for `docs/assets/readme/` (and the Foundry lab page) s
 ## Documentation
 
 - [docs/quickstart.md](docs/quickstart.md) — Automated bootstrap, offline `act` workflows, Playwright E2E tests, and live model evals
+- [examples/usecases/](examples/usecases/README.md) — Self-contained use-case folders (`deep-research`, `persona-panel-review`, `cots-multi-harness-eval`, `cots-eval-to-panel-gate`)
+- [examples/map-reduce/](examples/map-reduce/README.md) — JSON-Schema-validated payloads for Foundry's reusable `map-reduce.yaml` primitive
 - [docs/docker-compose.services.md](docs/docker-compose.services.md) — Docker Compose services, ports, volumes, and local-dev defaults
 - [docs/kubernetes.services.md](docs/kubernetes.services.md) — Kubernetes reference architecture and `ks.systems/services` integration
 - [CONTRIBUTING.md](CONTRIBUTING.md) — Scope boundaries, Conventional Commits scopes, checks, and recipes

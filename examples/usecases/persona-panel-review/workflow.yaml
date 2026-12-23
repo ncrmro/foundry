@@ -1,0 +1,21 @@
+name: Persona Panel Review (Calls Reusable Map-Reduce)
+
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: "Repo-scoped Pages preview or spec path"
+        type: string
+        default: "wiki/preview/index.html"
+      items:
+        description: "JSON array of 1-8 persona IDs"
+        type: string
+        default: '["skeptical-buyer","design-critic","principal-engineer"]'
+
+jobs:
+  panel:
+    uses: ./.forgejo/workflows/map-reduce.yaml
+    with:
+      use_case: persona-review
+      target: ${{ inputs.target }}
+      items: ${{ inputs.items }}

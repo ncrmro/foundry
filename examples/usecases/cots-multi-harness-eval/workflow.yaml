@@ -1,0 +1,21 @@
+name: COTS Multi-Harness Implementation Eval
+
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: "COTS part spec path (e.g. workshop/WCT-0042/spec.md)"
+        type: string
+        default: "workshop/WCT-0042/spec.md"
+      items:
+        description: "JSON array of harness-model cells"
+        type: string
+        default: '["harness-a-model-a","harness-b-model-b","harness-a-model-c"]'
+
+jobs:
+  cots_eval:
+    uses: ./.forgejo/workflows/map-reduce.yaml
+    with:
+      use_case: cots-research
+      target: ${{ inputs.target }}
+      items: ${{ inputs.items }}

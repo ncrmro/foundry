@@ -1,0 +1,27 @@
+{
+  "schema": "eval-dag-v1",
+  "v": 1,
+  "eval_id": "EV-persona-panel-review",
+  "issue": "foundry-admin/wiki#42",
+  "data_boundary": "sanitized-external-ok",
+  "stages": [
+    {
+      "id": "plan",
+      "run": "map-reduce.yaml#plan",
+      "artifact": "pages/foundry-admin/wiki/panel/manifest.json",
+      "depends_on": []
+    },
+    {
+      "id": "map.personas",
+      "run": "map-reduce.yaml#map",
+      "artifact": "pages/foundry-admin/wiki/panel/cells.json",
+      "depends_on": ["plan"]
+    },
+    {
+      "id": "reduce.conclusion",
+      "run": "map-reduce.yaml#reduce",
+      "artifact": "pages/foundry-admin/wiki/panel/conclusion.json",
+      "depends_on": ["map.personas"]
+    }
+  ]
+}

@@ -1,0 +1,39 @@
+{
+  "schema": "eval-dag-v1",
+  "v": 1,
+  "eval_id": "EV-cots-eval-to-panel-gate-WCT-0042",
+  "issue": "foundry-admin/workshop#42",
+  "data_boundary": "sanitized-external-ok",
+  "stages": [
+    {
+      "id": "cots.plan",
+      "run": "map-reduce.yaml#plan",
+      "artifact": "pages/foundry-admin/workshop/WCT-0042/cots-manifest.json",
+      "depends_on": []
+    },
+    {
+      "id": "cots.map-harnesses",
+      "run": "map-reduce.yaml#map",
+      "artifact": "pages/foundry-admin/workshop/WCT-0042/cots-cells.json",
+      "depends_on": ["cots.plan"]
+    },
+    {
+      "id": "cots.reduce",
+      "run": "map-reduce.yaml#reduce",
+      "artifact": "pages/foundry-admin/workshop/WCT-0042/cots-conclusion.json",
+      "depends_on": ["cots.map-harnesses"]
+    },
+    {
+      "id": "panel.map-personas",
+      "run": "map-reduce.yaml#map",
+      "artifact": "pages/foundry-admin/workshop/WCT-0042/panel-cells.json",
+      "depends_on": ["cots.reduce"]
+    },
+    {
+      "id": "panel.reduce-gate",
+      "run": "map-reduce.yaml#reduce",
+      "artifact": "pages/foundry-admin/workshop/WCT-0042/panel-conclusion.json",
+      "depends_on": ["panel.map-personas"]
+    }
+  ]
+}

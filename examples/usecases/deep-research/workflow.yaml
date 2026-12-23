@@ -1,0 +1,25 @@
+name: Deep Research (Use-Case Example)
+
+on:
+  workflow_dispatch:
+    inputs:
+      question_id:
+        description: "Monotonic research question ID (e.g. RQ-0042)"
+        type: string
+        default: "RQ-0042"
+      topic:
+        description: "Research question topic"
+        type: string
+        default: "Compare RustFS + DuckDB httpfs vs dedicated telemetry DBs"
+
+jobs:
+  research:
+    runs-on: self-hosted
+    steps:
+      - shell: sh
+        env:
+          QUESTION_ID: ${{ inputs.question_id }}
+          TOPIC: ${{ inputs.topic }}
+        run: |
+          set -eu
+          echo "Running deep-research for ${QUESTION_ID}: ${TOPIC}"

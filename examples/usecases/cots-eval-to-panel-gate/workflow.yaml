@@ -1,0 +1,33 @@
+name: Automated COTS Eval -> Persona Panel Gate
+
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: "COTS part spec path"
+        type: string
+        default: "workshop/WCT-0042/spec.md"
+      cots_cells:
+        description: "JSON array of harness-model implementation cells"
+        type: string
+        default: '["harness-a-model-a","harness-b-model-b","harness-a-model-c"]'
+      review_personas:
+        description: "JSON array of personas reviewing the COTS outputs"
+        type: string
+        default: '["design-critic","principal-engineer","skeptical-buyer"]'
+
+jobs:
+  cots_eval:
+    uses: ./.forgejo/workflows/map-reduce.yaml
+    with:
+      use_case: cots-research
+      target: ${{ inputs.target }}
+      items: ${{ inputs.cots_cells }}
+
+  panel_review:
+    needs: [cots_eval]
+    uses: ./.forgejo/workflows/map-reduce.yaml
+    with:
+      use_case: persona-review
+      target: ${{ inputs.target }}
+      items: ${{ inputs.review_personas }}
