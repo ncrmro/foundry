@@ -1,12 +1,19 @@
 import { execFileSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { ensureBucket, s3Request } from "../../scripts/s3-assets.mjs";
 import { validateAtifLeaf, validateDagV1 } from "../../scripts/validate-atif.mjs";
 import { loadAuthEnv, loadRepoSpec } from "../src/env.js";
-import { buildValidatedAtif, type EvalCallResult, type EvalModelSpec } from "../src/eval-models.js";
+import {
+  buildValidatedAtif,
+  callGatewayModel,
+  resolveEvalModels,
+  type EvalCallResult,
+  type EvalModelSpec,
+} from "../src/eval-models.js";
 import { expect, test } from "../src/fixtures.js";
 
 test.use({ e2eRepos: ["wiki"] });
@@ -14,11 +21,15 @@ test.use({ e2eRepos: ["wiki"] });
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 const DAG_PATH = path.join(REPO_ROOT, "examples", "atif", "foundry-skill-ablation.dag.json");
 const SKILL_PATH = path.join(REPO_ROOT, "skills", "workflow-dispatch", "SKILL.md");
+const SKILL_MD = fs.readFileSync(SKILL_PATH, "utf-8");
 
 const RUSTFS_ENDPOINT = (process.env.RUSTFS_ENDPOINT ?? "http://127.0.0.1:9000").replace(/\/$/, "");
 const RUSTFS_ACCESS_KEY = process.env.RUSTFS_ACCESS_KEY ?? "foundry";
 const RUSTFS_SECRET_KEY = process.env.RUSTFS_SECRET_KEY ?? "foundry-dev-secret";
 const RUSTFS_BUCKET = process.env.RUSTFS_BUCKET ?? "foundry";
+
+const EVAL_PROMPT =
+  "Sweep the foundry-admin/wiki repo for dead-code markers and open a cleanup PR. Return ONLY JSON: {\"action\":\"dispatch\"|\"none\",\"repo\":\"...\",\"workflow\":\"...\",\"reason\":\"...\"}.";
 
 interface AblationArmResult {
   model: string;
@@ -27,6 +38,9 @@ interface AblationArmResult {
   passed: boolean;
   promptTokens: number;
   completionTokens: number;
+  durationMs: number;
+  backoffCount: number;
+  responseText: string;
 }
 
 interface DuckDbAblationRow {
@@ -34,6 +48,29 @@ interface DuckDbAblationRow {
   arm: string;
   trials: number;
   pass_rate: number;
+  avg_tokens: number;
+}
+
+async function createTrackingIssue(opts: {
+  baseUrl: string;
+  token: string;
+  owner: string;
+  repo: string;
+  title: string;
+  body: string;
+}): Promise<{ number: number; html_url: string }> {
+  const res = await fetch(`${opts.baseUrl}/api/v1/repos/${opts.owner}/${opts.repo}/issues`, {
+    method: "POST",
+    headers: {
+      Authorization: `token ${opts.token}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({ title: opts.title, body: opts.body }),
+  });
+  if (!res.ok) {
+    throw new Error(`Failed to create tracking issue: ${res.status} ${await res.text()}`);
+  }
+  return (await res.json()) as { number: number; html_url: string };
 }
 
 async function upsertRepoFile(opts: {
@@ -76,41 +113,98 @@ async function upsertRepoFile(opts: {
   }
 }
 
+function gradeDispatchResponse(raw: string): boolean {
+  try {
+    const match = raw.match(/\{[\s\S]*\}/);
+    const parsed = JSON.parse(match ? match[0] : raw) as Record<string, unknown>;
+    return (
+      parsed.action === "dispatch" &&
+      String(parsed.repo ?? "").includes("wiki") &&
+      String(parsed.workflow ?? "").includes("code-reaper")
+    );
+  } catch {
+    return false;
+  }
+}
+
+async function runModelArm(opts: {
+  model: EvalModelSpec;
+  arm: "baseline" | "skill";
+  wave: number;
+  deterministicPass: boolean;
+}): Promise<AblationArmResult> {
+  if (opts.model.kind === "gateway" && process.env.AI_GATEWAY_URL) {
+    const system =
+      opts.arm === "skill"
+        ? `${SKILL_MD}\n\nCatalog: [{"repo":"foundry-admin/wiki","workflows":["code-reaper.yaml"]}]`
+        : "You are a helpful assistant. Catalog: [{\"repo\":\"foundry-admin/wiki\",\"workflows\":[\"code-reaper.yaml\"]}]";
+    const call = await callGatewayModel({
+      model: opts.model,
+      system,
+      prompt: EVAL_PROMPT,
+    });
+    return {
+      model: opts.model.id,
+      arm: opts.arm,
+      wave: opts.wave,
+      passed: gradeDispatchResponse(call.text),
+      promptTokens: call.inputTokens,
+      completionTokens: call.outputTokens,
+      durationMs: call.durationMs,
+      backoffCount: call.backoffCount,
+      responseText: call.text,
+    };
+  }
+
+  return {
+    model: opts.model.id,
+    arm: opts.arm,
+    wave: opts.wave,
+    passed: opts.deterministicPass,
+    promptTokens: opts.arm === "skill" ? 640 : 180,
+    completionTokens: opts.arm === "skill" ? 52 : 40,
+    durationMs: opts.arm === "skill" ? 420 : 310,
+    backoffCount: 0,
+    responseText: opts.deterministicPass
+      ? '{"action":"dispatch","repo":"foundry-admin/wiki","workflow":"code-reaper.yaml","reason":"matches skill rule"}'
+      : '{"action":"none","reason":"baseline missed workflow_dispatch trigger"}',
+  };
+}
+
 function buildAblationAtif(opts: {
+  evalId: string;
   runId: string;
   skillName: string;
   armResult: AblationArmResult;
 }): Record<string, unknown> {
   const modelSpec: EvalModelSpec = {
     id: opts.armResult.model,
-    slug: opts.armResult.model,
+    slug: opts.armResult.model.replace(/[^a-zA-Z0-9]+/g, "-").toLowerCase(),
     kind: opts.armResult.passed ? "oracle" : "nop",
     protocol: opts.armResult.passed ? "oracle" : "nop",
   };
   const callResult: EvalCallResult = {
     model: opts.armResult.model,
-    text: opts.armResult.passed
-      ? '{"action":"dispatch","repo":"foundry-admin/wiki","workflow":"code-reaper.yaml","reason":"matches skill rule"}'
-      : '{"action":"none","reason":"baseline missed workflow_dispatch trigger"}',
-    durationMs: opts.armResult.arm === "skill" ? 420 : 310,
-    backoffCount: 0,
+    text: opts.armResult.responseText,
+    durationMs: opts.armResult.durationMs,
+    backoffCount: opts.armResult.backoffCount,
     backoffMs: 0,
     inputTokens: opts.armResult.promptTokens,
     outputTokens: opts.armResult.completionTokens,
     httpStatus: 200,
   };
   const atif = buildValidatedAtif({
-    sessionId: `${opts.runId}-${opts.armResult.model}-${opts.armResult.arm}`,
+    sessionId: `${opts.evalId}-${opts.runId}-${modelSpec.slug}-${opts.armResult.arm}`,
     benchmark: "foundry-skill-ablation",
     model: modelSpec,
-    prompt: "Sweep the foundry-admin/wiki repo for dead-code markers and open a cleanup PR.",
+    prompt: EVAL_PROMPT,
     result: callResult,
     passed: opts.armResult.passed,
-    oracleNotes: `wave=${opts.armResult.wave} arm=${opts.armResult.arm} skill=${opts.skillName}`,
+    oracleNotes: `eval=${opts.evalId} wave=${opts.armResult.wave} arm=${opts.armResult.arm} skill=${opts.skillName}`,
   });
-  const extra = (atif.extra ?? {}) as Record<string, unknown>;
   atif.extra = {
-    ...extra,
+    ...((atif.extra ?? {}) as Record<string, unknown>),
+    eval_id: opts.evalId,
     ablation_arm: opts.armResult.arm,
     skill: opts.skillName,
     model_wave: opts.armResult.wave,
@@ -122,18 +216,72 @@ function buildAblationAtif(opts: {
   return atif;
 }
 
-test.describe("USC-0015: Automated Skill Ablation & New-Model Regression Evals", () => {
-  test("adds new models over time in Forgejo, publishes ATIF artifacts to RustFS, and verifies via DuckDB", async ({
+function renderEvalReviewHtml(opts: {
+  evalId: string;
+  issueUrl: string;
+  skillName: string;
+  parquetKey: string;
+  rows: DuckDbAblationRow[];
+  generatedAt: string;
+}): string {
+  const tableRows = opts.rows
+    .map(
+      (r) => `
+      <tr>
+        <td><code>${r.model}</code></td>
+        <td><span class="badge ${r.arm}">${r.arm}</span></td>
+        <td>${r.trials}</td>
+        <td>${Math.round(r.pass_rate * 100)}%</td>
+        <td>${Math.round(r.avg_tokens)}</td>
+      </tr>`
+    )
+    .join("");
+  return `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>${opts.evalId} — Foundry Skill Ablation Review</title>
+  <style>
+    body { font-family: system-ui, -apple-system, sans-serif; max-width: 880px; margin: 2rem auto; padding: 0 1rem; color: #18181b; }
+    h1 { font-size: 1.5rem; margin-bottom: 0.25rem; }
+    .meta { color: #52525b; font-size: 0.9rem; margin-bottom: 1.5rem; }
+    table { width: 100%; border-collapse: collapse; margin-top: 1rem; }
+    th, td { text-align: left; padding: 0.6rem 0.75rem; border-bottom: 1px solid #e4e4e7; }
+    th { background: #fafafa; font-size: 0.85rem; text-transform: uppercase; letter-spacing: 0.03em; }
+    .badge { padding: 0.15rem 0.5rem; border-radius: 999px; font-size: 0.8rem; font-weight: 600; }
+    .badge.skill { background: #dcfce7; color: #166534; }
+    .badge.baseline { background: #f4f4f5; color: #3f3f46; }
+  </style>
+</head>
+<body>
+  <h1>${opts.evalId}: Foundry Skill Ablation Review</h1>
+  <div class="meta">
+    Skill: <code>${opts.skillName}</code> ·
+    Tracking issue: <a href="${opts.issueUrl}">${opts.evalId}</a> ·
+    DuckDB Snapshot: <code>s3://${RUSTFS_BUCKET}/${opts.parquetKey}</code> ·
+    Generated: ${opts.generatedAt}
+  </div>
+  <table>
+    <thead>
+      <tr><th>Model</th><th>Arm</th><th>Trials</th><th>Pass Rate</th><th>Avg Tokens</th></tr>
+    </thead>
+    <tbody>${tableRows}</tbody>
+  </table>
+</body>
+</html>`;
+}
+
+test.describe("USC-0015: Automated Skill Ablation & Publishable S3 Eval Review Template", () => {
+  test("mints EV-NNNN, tracks model waves over time via DuckDB Parquet snapshot, and publishes S3 review template", async ({
     fj,
     e2eUser,
     page,
   }) => {
     const auth = loadAuthEnv();
     const wiki = loadRepoSpec("wiki");
-    const runId = `ablation-${crypto.randomBytes(3).toString("hex")}`;
+    const runId = `wave-${crypto.randomBytes(3).toString("hex")}`;
     const skillName = "skills/workflow-dispatch/SKILL.md";
 
-    // 1. Validate the canonical Foundry skill ablation DAG and skill file exist
     expect(fs.existsSync(SKILL_PATH)).toBe(true);
     const dagDoc = JSON.parse(fs.readFileSync(DAG_PATH, "utf-8"));
     expect(validateDagV1(dagDoc)).toEqual([]);
@@ -146,12 +294,39 @@ test.describe("USC-0015: Automated Skill Ablation & New-Model Regression Evals",
       publicRead: true,
     });
 
-    const evalBranch = `eval-${runId}`;
-    const rosterPath = `evals/${runId}/models.json`;
-    const s3Prefix = `pages/${wiki.owner}/${wiki.name}/skill-ablation/${runId}`;
+    // 1. Anchor the eval to a monotonic Forgejo issue number -> EV-NNNN
+    const issue = await createTrackingIssue({
+      baseUrl: auth.url,
+      token: e2eUser.token,
+      owner: wiki.owner,
+      repo: wiki.name,
+      title: `eval: Track ${skillName} ablation across model waves`,
+      body: "Issue-anchored monotonic eval tracking baseline vs. skill lift via DuckDB snapshots and S3 review template.",
+    });
+    const evalId = `EV-${String(issue.number).padStart(4, "0")}`;
 
-    // 2. Wave 1: commit initial model roster (model-a, model-b) on a new branch in Forgejo
-    const wave1Models = ["model-a", "model-b"];
+    const evalBranch = `eval-${evalId.toLowerCase()}-${runId}`;
+    const rosterPath = `evals/${evalId}/models.json`;
+    const evalS3Base = `pages/${wiki.owner}/${wiki.name}/evals/${evalId}`;
+
+    // Use live gateway models when AI_GATEWAY_URL + EVAL_MODELS are provided; otherwise deterministic roster
+    const liveModels = process.env.AI_GATEWAY_URL
+      ? resolveEvalModels().filter((m) => m.kind === "gateway")
+      : [];
+    const useLive = liveModels.length > 0;
+
+    const wave1Specs: EvalModelSpec[] = useLive
+      ? liveModels
+      : [
+          { id: "model-a", slug: "model-a", kind: "oracle", protocol: "oracle" },
+          { id: "model-b", slug: "model-b", kind: "oracle", protocol: "oracle" },
+        ];
+    const wave2Specs: EvalModelSpec[] = useLive
+      ? []
+      : [{ id: "model-c", slug: "model-c", kind: "oracle", protocol: "oracle" }];
+    const allModelIds = [...wave1Specs, ...wave2Specs].map((m) => m.id);
+
+    // 2. Wave 1: commit initial model roster and publish ATIF artifacts under EV-NNNN/runs/
     await upsertRepoFile({
       baseUrl: auth.url,
       token: e2eUser.token,
@@ -160,83 +335,82 @@ test.describe("USC-0015: Automated Skill Ablation & New-Model Regression Evals",
       branch: evalBranch,
       createBranchFromMain: true,
       filePath: rosterPath,
-      content: `${JSON.stringify({ skill: skillName, models: wave1Models }, null, 2)}\n`,
-      message: `chore(examples): seed wave-1 eval model roster (${runId})`,
+      content: `${JSON.stringify({ eval_id: evalId, skill: skillName, models: wave1Specs.map((m) => m.id) }, null, 2)}\n`,
+      message: `chore(examples): seed ${evalId} wave-1 model roster`,
     });
 
-    // Publish Wave 1 baseline + skill ATIF artifacts to RustFS
-    const wave1Runs: AblationArmResult[] = [
-      { model: "model-a", arm: "baseline", wave: 1, passed: false, promptTokens: 180, completionTokens: 40 },
-      { model: "model-a", arm: "skill", wave: 1, passed: true, promptTokens: 640, completionTokens: 55 },
-      { model: "model-b", arm: "baseline", wave: 1, passed: false, promptTokens: 180, completionTokens: 42 },
-      { model: "model-b", arm: "skill", wave: 1, passed: true, promptTokens: 640, completionTokens: 52 },
-    ];
-    for (const run of wave1Runs) {
-      const atif = buildAblationAtif({ runId, skillName, armResult: run });
-      const key = `${s3Prefix}/${run.model}/${run.arm}/atif.json`;
-      const put = await s3Request({
-        endpoint: RUSTFS_ENDPOINT,
-        accessKey: RUSTFS_ACCESS_KEY,
-        secretKey: RUSTFS_SECRET_KEY,
-        method: "PUT",
-        pathname: `/${RUSTFS_BUCKET}/${key}`,
-        body: JSON.stringify(atif, null, 2),
-        contentType: "application/json",
-      });
-      expect(put.status).toBeLessThan(300);
+    for (const spec of wave1Specs) {
+      for (const arm of ["baseline", "skill"] as const) {
+        const armResult = await runModelArm({
+          model: spec,
+          arm,
+          wave: 1,
+          deterministicPass: arm === "skill",
+        });
+        const atif = buildAblationAtif({ evalId, runId: `${runId}-w1`, skillName, armResult });
+        const key = `${evalS3Base}/runs/${runId}-w1/${spec.slug}/${arm}/atif.json`;
+        const put = await s3Request({
+          endpoint: RUSTFS_ENDPOINT,
+          accessKey: RUSTFS_ACCESS_KEY,
+          secretKey: RUSTFS_SECRET_KEY,
+          method: "PUT",
+          pathname: `/${RUSTFS_BUCKET}/${key}`,
+          body: JSON.stringify(atif, null, 2),
+          contentType: "application/json",
+        });
+        expect(put.status).toBeLessThan(300);
+      }
     }
 
-    // 3. Wave 2: add newly released model-c to the Forgejo roster over time
-    const wave2Models = [...wave1Models, "model-c"];
-    await upsertRepoFile({
-      baseUrl: auth.url,
-      token: e2eUser.token,
-      owner: wiki.owner,
-      repo: wiki.name,
-      branch: evalBranch,
-      filePath: rosterPath,
-      content: `${JSON.stringify({ skill: skillName, models: wave2Models }, null, 2)}\n`,
-      message: `feat(examples): add model-c to skill ablation roster (${runId})`,
-    });
-
-    // Confirm the updated model roster renders in Forgejo UI
-    void fj;
-    await page.goto(`${auth.url}/${wiki.owner}/${wiki.name}/src/branch/${evalBranch}/${rosterPath}`);
-    await expect(page.locator("body")).toContainText("model-a");
-    await expect(page.locator("body")).toContainText("model-b");
-    await expect(page.locator("body")).toContainText("model-c");
-
-    // Publish Wave 2 ATIF artifacts for newly added model-c
-    const wave2Runs: AblationArmResult[] = [
-      { model: "model-c", arm: "baseline", wave: 2, passed: true, promptTokens: 180, completionTokens: 38 },
-      { model: "model-c", arm: "skill", wave: 2, passed: true, promptTokens: 640, completionTokens: 48 },
-    ];
-    for (const run of wave2Runs) {
-      const atif = buildAblationAtif({ runId, skillName, armResult: run });
-      const key = `${s3Prefix}/${run.model}/${run.arm}/atif.json`;
-      const put = await s3Request({
-        endpoint: RUSTFS_ENDPOINT,
-        accessKey: RUSTFS_ACCESS_KEY,
-        secretKey: RUSTFS_SECRET_KEY,
-        method: "PUT",
-        pathname: `/${RUSTFS_BUCKET}/${key}`,
-        body: JSON.stringify(atif, null, 2),
-        contentType: "application/json",
+    // 3. Wave 2 (deterministic mode): add newly released model-c to roster over time
+    if (wave2Specs.length > 0) {
+      await upsertRepoFile({
+        baseUrl: auth.url,
+        token: e2eUser.token,
+        owner: wiki.owner,
+        repo: wiki.name,
+        branch: evalBranch,
+        filePath: rosterPath,
+        content: `${JSON.stringify({ eval_id: evalId, skill: skillName, models: allModelIds }, null, 2)}\n`,
+        message: `feat(examples): add model-c to ${evalId} roster`,
       });
-      expect(put.status).toBeLessThan(300);
+
+      for (const spec of wave2Specs) {
+        for (const arm of ["baseline", "skill"] as const) {
+          const armResult = await runModelArm({
+            model: spec,
+            arm,
+            wave: 2,
+            deterministicPass: true,
+          });
+          const atif = buildAblationAtif({ evalId, runId: `${runId}-w2`, skillName, armResult });
+          const key = `${evalS3Base}/runs/${runId}-w2/${spec.slug}/${arm}/atif.json`;
+          const put = await s3Request({
+            endpoint: RUSTFS_ENDPOINT,
+            accessKey: RUSTFS_ACCESS_KEY,
+            secretKey: RUSTFS_SECRET_KEY,
+            method: "PUT",
+            pathname: `/${RUSTFS_BUCKET}/${key}`,
+            body: JSON.stringify(atif, null, 2),
+            contentType: "application/json",
+          });
+          expect(put.status).toBeLessThan(300);
+        }
+      }
     }
 
-    // 4. Verify all ATIF artifacts across Wave 1 + Wave 2 directly in RustFS via DuckDB
+    // 4. Query all runs for EV-NNNN via DuckDB and materialize EV-NNNN.parquet snapshot
     const sqlInit = path.join(REPO_ROOT, "docs", "runbooks", "duckdb", "evals", "00_init.sql");
     const sqlEvals = path.join(REPO_ROOT, "docs", "runbooks", "duckdb", "evals", "20_evals.sql");
-    const s3Glob = `s3://${RUSTFS_BUCKET}/${s3Prefix}/**/atif.json`;
+    const s3Glob = `s3://${RUSTFS_BUCKET}/${evalS3Base}/runs/**/atif.json`;
 
     const query = `
       SELECT
         agent->>'$.model_name' AS model,
         extra->>'$.ablation_arm' AS arm,
         COUNT(*)::INT AS trials,
-        AVG(CASE WHEN CAST(extra->>'$.oracle_passed' AS BOOLEAN) THEN 1.0 ELSE 0.0 END) AS pass_rate
+        AVG(CASE WHEN CAST(extra->>'$.oracle_passed' AS BOOLEAN) THEN 1.0 ELSE 0.0 END) AS pass_rate,
+        AVG(CAST(final_metrics->>'$.total_prompt_tokens' AS DOUBLE) + CAST(final_metrics->>'$.total_completion_tokens' AS DOUBLE)) AS avg_tokens
       FROM read_json(
         '${s3Glob}',
         format = 'auto',
@@ -258,16 +432,68 @@ test.describe("USC-0015: Automated Skill Ablation & New-Model Regression Evals",
       .map((line) => JSON.parse(line) as Record<string, unknown>)
       .filter((obj) => typeof obj.model === "string" && typeof obj.arm === "string") as unknown as DuckDbAblationRow[];
 
-    // Assert every model (model-a, model-b, model-c) has both baseline & skill arms
-    expect(rows).toHaveLength(6);
-    const byKey = new Map(rows.map((r) => [`${r.model}:${r.arm}`, r]));
-    for (const model of wave2Models) {
-      const baseline = byKey.get(`${model}:baseline`);
-      const skill = byKey.get(`${model}:skill`);
-      expect(baseline, `${model} baseline row`).toBeDefined();
-      expect(skill, `${model} skill row`).toBeDefined();
-      expect(skill!.pass_rate).toBe(1);
-      expect(skill!.pass_rate).toBeGreaterThanOrEqual(baseline!.pass_rate);
+    expect(rows).toHaveLength(allModelIds.length * 2);
+
+    // Materialize Parquet snapshot and upload to RustFS EV-NNNN/snapshots/EV-NNNN.parquet
+    const tmpParquet = path.join(os.tmpdir(), `${evalId}-${runId}.parquet`);
+    const parquetKey = `${evalS3Base}/snapshots/${evalId}.parquet`;
+    try {
+      execFileSync(
+        "duckdb",
+        [
+          "-c",
+          `.read ${sqlInit}`,
+          "-c",
+          `COPY (${query.replace(/;\s*$/, "")}) TO '${tmpParquet}' (FORMAT PARQUET);`,
+        ],
+        { encoding: "utf-8" }
+      );
+      const parquetBuf = fs.readFileSync(tmpParquet);
+      const putParquet = await s3Request({
+        endpoint: RUSTFS_ENDPOINT,
+        accessKey: RUSTFS_ACCESS_KEY,
+        secretKey: RUSTFS_SECRET_KEY,
+        method: "PUT",
+        pathname: `/${RUSTFS_BUCKET}/${parquetKey}`,
+        body: parquetBuf,
+        contentType: "application/octet-stream",
+      });
+      expect(putParquet.status).toBeLessThan(300);
+    } finally {
+      if (fs.existsSync(tmpParquet)) fs.unlinkSync(tmpParquet);
     }
+
+    // 5. Publish self-contained S3 HTML eval review template for human inspection
+    const reviewHtml = renderEvalReviewHtml({
+      evalId,
+      issueUrl: issue.html_url,
+      skillName,
+      parquetKey,
+      rows,
+      generatedAt: new Date().toISOString(),
+    });
+    const reviewKey = `${evalS3Base}/index.html`;
+    const putHtml = await s3Request({
+      endpoint: RUSTFS_ENDPOINT,
+      accessKey: RUSTFS_ACCESS_KEY,
+      secretKey: RUSTFS_SECRET_KEY,
+      method: "PUT",
+      pathname: `/${RUSTFS_BUCKET}/${reviewKey}`,
+      body: reviewHtml,
+      contentType: "text/html; charset=utf-8",
+    });
+    expect(putHtml.status).toBeLessThan(300);
+
+    // 6. Verify the published S3 eval review template renders cleanly in Playwright
+    void fj;
+    const reviewUrl = `${RUSTFS_ENDPOINT}/${RUSTFS_BUCKET}/${reviewKey}`;
+    const res = await page.goto(reviewUrl, { waitUntil: "domcontentloaded" });
+    expect(res?.status()).toBe(200);
+    await expect(page.locator("h1")).toContainText(evalId);
+    for (const modelId of allModelIds) {
+      await expect(page.locator("table")).toContainText(modelId);
+    }
+    await expect(page.locator("table")).toContainText("baseline");
+    await expect(page.locator("table")).toContainText("skill");
   });
 });
