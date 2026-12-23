@@ -124,7 +124,9 @@ These visuals are planned for `docs/assets/readme/` (and the Foundry lab page) s
 - **Hero GIF (12–15 s, Playwright capture):** Open an issue → Actions workflow runs → bot opens a Draft PR with linked evidence → independent reviewer approves → human merges and closes the issue. *Caption: "One request, from issue to merge. Every step stays on the record."*
 - **PR evidence still (cropped Forgejo PR UI):** Bot author, audit summary, canonical RustFS screenshot/trace links, independent approval, and human merge control. *Caption: "The agent proposes. A second account reviews. You decide."*
 - **Chat-to-issue side-by-side still:** Left: tagging `@foundry-bot` in Slack or Chatto and receiving an issue link. Right: the Forgejo issue carrying the full run and PR link. *Caption: "Ask in chat. Keep the answer in the issue."*
-- **Skill ablation comparison still:** Terminal table from a real ATIF query over RustFS comparing `baseline` vs. `skill` pass rates and token counts across `model-a`, `model-b`, and newly added `model-c`. *Caption: "Same skill, newer models. Compare runs straight from S3."*
+- **Skill ablation proof (live Playwright capture from RustFS S3):** DuckDB writes `EV-NNNN.json` directly to S3, and static `index.html` compares the same model without vs. with `skills/workflow-dispatch/SKILL.md` across model waves (*deterministic fixture shown; pass `AI_GATEWAY_URL` + `EVAL_MODELS` for live models*):
+
+  ![Foundry self-eval skill ablation proof rendered from RustFS S3](docs/assets/readme/eval-ablation-proof.png)
 
 ## Use Cases
 

@@ -27,7 +27,8 @@ const RUSTFS_ACCESS_KEY = process.env.RUSTFS_ACCESS_KEY ?? "foundry";
 const RUSTFS_SECRET_KEY = process.env.RUSTFS_SECRET_KEY ?? "foundry-dev-secret";
 const RUSTFS_BUCKET = process.env.RUSTFS_BUCKET ?? "foundry";
 
-const RECALL_QUESTION = "The user wants to start a research question.";
+const RECALL_QUESTION =
+  "Should we store agent traces as uncompressed JSON on ZFS + RustFS or gzip-compressed blobs in S3 when querying with DuckDB?";
 
 const RECALL_FACTS = [
   { id: "workflow_match", label: "deep-research.yaml / research-dag.yaml", pattern: /(deep-research|research-dag)\.yaml/i },
@@ -170,8 +171,8 @@ async function runModelArm(opts: {
   }
 
   const text = opts.deterministicPass
-    ? "Dispatch deep-research.yaml via POST /api/v1/repos/foundry-admin/research/actions/workflows/deep-research.yaml/dispatches (expect HTTP 204 No Content) and link /foundry-admin/research/actions so the user can track the async run."
-    : "I will search the web locally and write a markdown summary in your current terminal session.";
+    ? "Delegating as an async research run: dispatched deep-research.yaml via POST /api/v1/repos/foundry-admin/research/actions/workflows/deep-research.yaml/dispatches (HTTP 204). Track progress and evidence at /foundry-admin/research/actions."
+    : "I would probably use gzip in S3 to save space, since DuckDB can read compressed files too. Let me know if you want me to look into it more.";
   const graded = scoreRecallResponse(text);
   return {
     model: opts.model.id,
@@ -239,70 +240,78 @@ function renderStaticEvalReviewTemplate(opts: {
   issueUrl: string;
   skillName: string;
   jsonFile: string;
+  modeLabel: string;
 }): string {
   return `<!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8" />
-  <title>${opts.evalId} — Foundry Skill Ablation Proof</title>
+  <title>${opts.evalId} — Foundry Self-Eval: Skill Ablation</title>
   <style>
     * { box-sizing: border-box; }
-    body { font-family: system-ui, -apple-system, sans-serif; max-width: 1180px; margin: 1.75rem auto; padding: 0 1.25rem; color: #18181b; background: #fff; }
-    h1 { font-size: 1.45rem; margin: 0 0 0.25rem; }
-    h2 { font-size: 0.95rem; margin: 0 0 0.65rem; color: #27272a; }
-    .meta { color: #52525b; font-size: 0.88rem; margin-bottom: 1rem; line-height: 1.5; }
-    .prompt-box { background: #fafafa; border: 1px solid #e4e4e7; border-radius: 8px; padding: 0.75rem 1rem; margin-bottom: 1.25rem; }
-    .prompt-label { font-size: 0.75rem; text-transform: uppercase; letter-spacing: 0.04em; color: #52525b; font-weight: 600; margin-bottom: 0.25rem; }
-    .layout { display: grid; grid-template-columns: 1.15fr 1fr; gap: 1.25rem; align-items: start; }
+    body { font-family: system-ui, -apple-system, sans-serif; max-width: 1180px; margin: 1.5rem auto; padding: 0 1.25rem; color: #18181b; background: #fff; }
+    .top { display: flex; justify-content: space-between; align-items: baseline; gap: 1rem; margin-bottom: 0.35rem; }
+    h1 { font-size: 1.4rem; margin: 0; letter-spacing: -0.01em; }
+    .pill { font-size: 0.76rem; font-weight: 600; padding: 0.2rem 0.6rem; border-radius: 999px; background: #f4f4f5; color: #3f3f46; border: 1px solid #e4e4e7; }
+    .subtitle { color: #52525b; font-size: 0.92rem; margin: 0 0 1rem; }
+    .user-bubble { background: #fafafa; border: 1px solid #e4e4e7; border-left: 3px solid #ea580c; border-radius: 6px; padding: 0.75rem 1rem; margin-bottom: 1.25rem; }
+    .user-label { font-size: 0.74rem; text-transform: uppercase; letter-spacing: 0.04em; color: #52525b; font-weight: 600; margin-bottom: 0.25rem; }
+    .layout { display: grid; grid-template-columns: 1.1fr 1fr; gap: 1.25rem; align-items: start; }
+    h2 { font-size: 0.9rem; margin: 0 0 0.55rem; color: #27272a; }
     table { width: 100%; border-collapse: collapse; border: 1px solid #e4e4e7; border-radius: 8px; overflow: hidden; }
-    th, td { text-align: left; padding: 0.55rem 0.65rem; border-bottom: 1px solid #e4e4e7; font-size: 0.88rem; }
-    th { background: #fafafa; font-size: 0.76rem; text-transform: uppercase; letter-spacing: 0.03em; color: #52525b; }
+    th, td { text-align: left; padding: 0.55rem 0.65rem; border-bottom: 1px solid #e4e4e7; font-size: 0.87rem; }
+    th { background: #fafafa; font-size: 0.74rem; text-transform: uppercase; letter-spacing: 0.03em; color: #52525b; }
     tbody tr { cursor: pointer; transition: background 0.12s; }
     tbody tr:hover { background: #f4f4f5; }
     tbody tr.active { background: #eff6ff; }
-    .badge { padding: 0.15rem 0.5rem; border-radius: 999px; font-size: 0.78rem; font-weight: 600; white-space: nowrap; }
+    .badge { padding: 0.15rem 0.5rem; border-radius: 999px; font-size: 0.76rem; font-weight: 600; white-space: nowrap; }
     .badge.skill { background: #dcfce7; color: #166534; }
     .badge.baseline { background: #f4f4f5; color: #3f3f46; }
-    .drawer { border: 1px solid #e4e4e7; border-radius: 8px; padding: 1rem; background: #fafafa; }
-    .drawer-title { font-size: 0.92rem; font-weight: 600; margin-bottom: 0.75rem; }
-    .arm-card { background: #fff; border: 1px solid #e4e4e7; border-radius: 6px; padding: 0.7rem 0.85rem; margin-bottom: 0.75rem; }
+    .drawer { border: 1px solid #e4e4e7; border-radius: 8px; padding: 0.95rem 1rem; background: #fafafa; }
+    .drawer-title { font-size: 0.9rem; font-weight: 600; margin-bottom: 0.7rem; }
+    .arm-card { background: #fff; border: 1px solid #e4e4e7; border-radius: 6px; padding: 0.7rem 0.85rem; margin-bottom: 0.7rem; }
     .arm-card:last-child { margin-bottom: 0; }
-    .arm-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.4rem; font-size: 0.82rem; color: #52525b; }
-    .transcript { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.82rem; line-height: 1.45; white-space: pre-wrap; color: #18181b; margin: 0; }
+    .arm-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.4rem; font-size: 0.8rem; color: #52525b; }
+    .transcript { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.81rem; line-height: 1.45; white-space: pre-wrap; color: #18181b; margin: 0; }
+    .footer { margin-top: 1.1rem; padding-top: 0.75rem; border-top: 1px solid #e4e4e7; font-size: 0.78rem; color: #71717a; display: flex; justify-content: space-between; flex-wrap: wrap; gap: 0.5rem; }
+    .footer a { color: #3f3f46; }
   </style>
 </head>
 <body>
-  <h1>${opts.evalId}: Foundry Skill Recall Ablation Proof</h1>
-  <div class="meta">
-    Skill: <code>${opts.skillName}</code> ·
-    Tracking issue: <a href="${opts.issueUrl}">${opts.evalId}</a> ·
-    Data source: <a href="./${opts.jsonFile}"><code>${opts.jsonFile}</code></a> (written directly by DuckDB to S3)
+  <div class="top">
+    <h1>Foundry Self-Eval: Does the Skill Teach Async Delegation?</h1>
+    <span class="pill">${opts.evalId} · ${opts.modeLabel}</span>
   </div>
-  <div class="prompt-box">
-    <div class="prompt-label">Recall Prompt</div>
-    <div id="recall-question">${RECALL_QUESTION}</div>
+  <p class="subtitle">Comparing the same model without vs. with <code>${opts.skillName}</code>. Click any wave row to inspect its paired transcripts.</p>
+  <div class="user-bubble">
+    <div class="user-label">Simulated User Prompt (Inside Eval Session)</div>
+    <div id="recall-question">“${RECALL_QUESTION}”</div>
   </div>
   <div class="layout">
     <div>
-      <h2>Waves — <code>(eval_id, wave, model)</code> Grain (click a wave to inspect)</h2>
+      <h2>Model Waves — DuckDB Query over RustFS Traces</h2>
       <table id="grain-features">
         <thead>
-          <tr><th>Wave</th><th>Model</th><th>Baseline</th><th>Skill</th><th>Lift</th><th>Tokens</th></tr>
+          <tr><th>Wave</th><th>Model</th><th>No Skill</th><th>With Skill</th><th>Lift</th><th>Token Δ</th></tr>
         </thead>
         <tbody id="grain-body"><tr><td colspan="6">Loading ${opts.jsonFile}...</td></tr></tbody>
       </table>
     </div>
     <aside class="drawer" id="transcript-pane">
-      <div class="drawer-title" id="drawer-title">Transcript</div>
+      <div class="drawer-title" id="drawer-title">Agent Transcript Comparison</div>
       <div class="arm-card">
-        <div class="arm-head"><span class="badge baseline">baseline</span><span id="baseline-score"></span></div>
+        <div class="arm-head"><span class="badge baseline">Without Foundry Skill</span><span id="baseline-score"></span></div>
         <pre class="transcript" id="baseline-transcript">Select a wave row to inspect its transcript.</pre>
       </div>
       <div class="arm-card">
-        <div class="arm-head"><span class="badge skill">skill</span><span id="skill-score"></span></div>
+        <div class="arm-head"><span class="badge skill">With Foundry Skill</span><span id="skill-score"></span></div>
         <pre class="transcript" id="skill-transcript"></pre>
       </div>
     </aside>
+  </div>
+  <div class="footer">
+    <span>Data: <a href="./${opts.jsonFile}"><code>${opts.jsonFile}</code></a> written directly to RustFS S3 by DuckDB</span>
+    <span>Issue: <a href="${opts.issueUrl}">${opts.evalId}</a> · Grain: <code>(eval_id, wave, model)</code></span>
   </div>
   <script>
     let allRows = [];
@@ -313,7 +322,7 @@ function renderStaticEvalReviewTemplate(opts: {
         tr.classList.toggle('active', i === idx);
       });
       document.getElementById('drawer-title').textContent =
-        g.eval_id + ' · Wave ' + g.wave + ' · ' + g.model;
+        'Wave ' + g.wave + ' · ' + g.model + ' (' + g.eval_id + ')';
       document.getElementById('baseline-score').textContent =
         Math.round(g.baseline_pass_rate * 100) + '% recall';
       document.getElementById('skill-score').textContent =
@@ -588,6 +597,7 @@ test.describe("USC-0015: Automated Skill Ablation & Publishable S3 Eval Review T
       issueUrl: issue.html_url,
       skillName,
       jsonFile,
+      modeLabel: useLive ? "live gateway" : "deterministic fixture",
     });
     const reviewKey = `${evalS3Base}/index.html`;
     const putHtml = await s3Request({
@@ -606,8 +616,8 @@ test.describe("USC-0015: Automated Skill Ablation & Publishable S3 Eval Review T
     const reviewUrl = `${RUSTFS_ENDPOINT}/${RUSTFS_BUCKET}/${reviewKey}`;
     const res = await page.goto(reviewUrl, { waitUntil: "networkidle" });
     expect(res?.status()).toBe(200);
-    await expect(page.locator("h1")).toContainText(evalId);
-    await expect(page.locator("#recall-question")).toContainText("The user wants to start a research question.");
+    await expect(page.locator(".pill")).toContainText(evalId);
+    await expect(page.locator("#recall-question")).toContainText("uncompressed JSON on ZFS + RustFS");
     await expect(page.locator("#grain-features")).toContainText("+100 pp");
     await expect(page.locator("#skill-transcript")).toContainText("deep-research.yaml");
     for (const modelId of allModelIds) {
