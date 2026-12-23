@@ -28,7 +28,7 @@ Declarative Forgejo + Actions stack, portable LCD workflows (`ATIF-v1.8` / `eval
 | `USC-0009` | OCI Container Registry, Buildx Caching & Nix Binary Cache on RustFS | [`USC-0009-oci-registry-buildx-nix-cache.md`](docs/usecases/USC-0009-oci-registry-buildx-nix-cache.md) |
 | `USC-0010` | Code Reaper — Scheduled & Manual Dead-Code Hygiene | [`USC-0010-code-reaper.md`](docs/usecases/USC-0010-code-reaper.md) |
 | `USC-0011` | Retag-Only Container Image BOM, Provenance & Attestation | [`USC-0011-retag-image-bom-attestation.md`](docs/usecases/USC-0011-retag-image-bom-attestation.md) |
-| `USC-0012` | Issue-Anchored Monotonic Artifact Prefixes & Cross-Repo Lineage | [`USC-0012-monotonic-artifact-prefixes.md`](docs/usecases/USC-0012-monotonic-artifact-prefixes.md) |
+| `USC-0012` | Issue-Anchored Monotonic Artifact IDs | [`USC-0012-monotonic-artifact-prefixes.md`](docs/usecases/USC-0012-monotonic-artifact-prefixes.md) |
 
 ## Architecture
 

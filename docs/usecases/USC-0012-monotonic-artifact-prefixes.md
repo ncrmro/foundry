@@ -1,51 +1,61 @@
-# USC-0012: Issue-Anchored Monotonic Artifact Prefixes & Cross-Repo Lineage
+# USC-0012: Issue-Anchored Monotonic Artifact IDs
 
-Foundry repositories can publish uniquely addressable, cross-referenced artifacts without an external ID service by anchoring typed uppercase prefixes (`<PREFIX>-NNNN`) directly to each repository's native Forgejo issue/PR counter.
+Every engineering team already relies on three proven conventions:
 
-## 1. Core Mechanism: Native Issue/PR Sequence as a Zero-Coordination Allocator
+1. **Forge issue & PR numbers (`#42`):** GitHub and Forgejo assign every issue and pull request from a single, strictly monotonic per-repository integer sequence.
+2. **Jira-style typed IDs (`PROJ-1234`, `ENG-0042`):** Short uppercase prefixes make an identifier's domain and artifact type obvious at a glance.
+3. **Conventional commits (`feat(WSA-0043): ...`, `Refs #43`, `Closes #42`):** Scoped commit subjects and issue trailers tie code changes, reviews, releases, and artifacts together in plain Git history.
 
-Forgejo assigns a single, strictly monotonic integer (`#1`, `#2`, `#3`, …) to every issue and pull request created in a repository. By opening an issue first and zero-padding its number to four digits (`NNNN`), any repository obtains a collision-free, human-readable identifier that:
+Foundry combines these three patterns into one zero-coordination convention: **`<PREFIX>-NNNN`**, where `NNNN` is the zero-padded Forgejo issue (or PR) number from the owning repository.
 
-- **Never requires a central counter or lockfile:** Parallel contributors and automated workflows cannot collide because Forgejo allocates the integer atomically on issue creation.
-- **Supports multiple artifact types inside one repository:** A repository may define several typed prefixes that all draw from the same issue/PR sequence. For example, in `workshop`, issue `#42` allocates `WCT-0042` (a purchased COTS component) and issue `#43` allocates `WSA-0043` (a mechanical assembly) — both stay strictly monotonic, distinct by type, and never collide or get renumbered.
-- **Creates globally unique cross-repo URIs:** Pairing the repository path with the typed ID (`<owner>/<repo>/<PREFIX>-NNNN`) maps 1:1 across Git paths, Forgejo Releases, static preview URLs, and DuckDB analytics queries.
+## Trigger & Flow
 
-## 2. Reference Multi-Repository Prefix Convention
+1. **Mint via Forgejo issue or PR:** Opening an issue in a repository atomically reserves the next integer (`#42`, `#43`, …). No central counter file, spreadsheet, or lock service is needed, and parallel branches never collide on the next ID.
+2. **Attach a typed prefix:** Pair the zero-padded integer with the repository's artifact prefix (`0042`, expanding naturally past `9999`) so file trees, S3 keys, and SQL results sort lexically.
+3. **Share one sequence across multiple prefixes in a repo:** Because all issues and PRs in a repository draw from the same monotonic counter, one repository can publish multiple distinct artifact types without ever colliding. For example, in `workshop`:
+   - Issue `#42` (a COTS component request) mints **`WCT-0042`**.
+   - Issue `#43` (a custom mechanical assembly) mints **`WSA-0043`**.
+   - Non-contiguous numbers within a single prefix are expected—uniqueness is guaranteed by the forge counter, not by manual renumbering.
 
-Downstream organizations can adopt or extend the following reference layout across functional repositories:
+## Per-Repository Prefix Map
 
-| Repository | Prefix(es) | Artifact Scope | Primary Published Outputs |
-| --- | --- | --- | --- |
-| `foundry` | `USC-NNNN` | Platform use-case specifications | `docs/usecases/USC-NNNN-<slug>.md`, release image BOMs |
-| `research` | `RQ-NNNN` | Investigation questions & evidence | `questions/RQ-NNNN-<slug>/`, static review briefs |
-| `wiki` | `WK-NNNN` | Durable knowledge & ontology snapshots | Cross-repo index, immutable snapshot manifests |
-| `product` | `PRD-NNNN` | Product specifications & requirements | `prds/PRD-NNNN-<slug>/`, pinned upstream `sources.yaml` |
-| `workshop` | `WSA-NNNN`, `WCT-NNNN` | Assemblies (`WSA-`) & COTS parts (`WCT-`) | CAD sources, Git LFS binaries (`.step`, `.stl`, renders), immutable Releases |
-| `marketing` | `MKT-NNNN` | Campaigns, launches & creative variants | Campaign manifests, multi-variant static previews |
-| `website` | `WEB-NNNN` | Public site builds & visual baselines | Static site bundles, HAR/Lighthouse & visual diff artifacts |
-| `evals` | `EV-NNNN` (`.A`–`.Z`) | Evaluation suites & sub-cases | `ATIF-v1.8` trajectories, `eval-dag-v1` manifests, `conclusion.json` |
+Each repository owns its own counter and one or more typed prefixes:
 
-> **Sub-case & version suffixes:** When one tracked item fans out into sub-cases or revisions, append a deterministic suffix rather than allocating a new root ID — e.g. `EV-0042.A`–`EV-0042.Z` for evaluation sub-cases, or `WSA-0043-v1.0.0` for immutable tagged releases.
+| Repository  | Prefix(es)     | Artifact Type                                      | Example IDs            |
+| ----------- | -------------- | -------------------------------------------------- | ---------------------- |
+| `foundry`   | `USC-`         | Reference use-case specifications                  | `USC-0012`             |
+| `research`  | `RQ-`          | Research questions & evidence bundles              | `RQ-0018`              |
+| `wiki`      | `WK-`          | Canonical knowledge-base & ontology entries        | `WK-0104`              |
+| `product`   | `PRD-`         | Product requirements & feature specifications      | `PRD-0027`             |
+| `workshop`  | `WSA-`, `WCT-` | Hardware assemblies (`WSA-`) & COTS parts (`WCT-`) | `WCT-0042`, `WSA-0043` |
+| `evals`     | `EV-`          | Benchmark suites, rubrics & evaluation runs        | `EV-0055`              |
+| `marketing` | `MKT-`         | Campaign briefs, launches & creative deliverables  | `MKT-0019`             |
+| `website`   | `WEB-`         | Site releases, landing pages & content drops       | `WEB-0031`             |
 
-## 3. Storage, Publishing & Security Boundaries
+## End-to-End Artifact Mapping
 
-Each artifact class maps onto Foundry's single-bucket RustFS layout (`foundry`) with strict per-repository write isolation:
+Using the same `<PREFIX>-NNNN` token from issue creation through analytics eliminates translation tables between tools:
 
-1. **Git Source & Lineage Pinning:**
-   - Store human-authored specs and manifests under `<dir>/<PREFIX>-NNNN-<slug>/`.
-   - When a downstream repository (`product`, `marketing`, `website`) consumes an upstream artifact (`workshop` `WSA-0043` or `WCT-0042`), pin the exact upstream `(repo, tag, 40-char commit SHA, manifest SHA-256)` rather than copying mutable files.
-2. **Heavy Binaries via Git LFS & Forgejo Releases:**
-   - Track large CAD models, renders, and media in Git LFS (stored in RustFS `lfs/` with 30-day ILM tiering to cold HDD) and publish immutable Forgejo Release Assets (`releases/download/<PREFIX>-NNNN-vX.Y.Z/<asset>`). Downstream repos reference those immutable release URLs directly, eliminating binary duplication and NVMe write amplification.
-3. **Static Previews & Evidence (`pages/`):**
-   - Publish per-artifact static previews and run evidence under:
-     - `pages/<owner>/<repo>/<PREFIX>-NNNN/` (tracked artifact preview / review page)
-     - `pages/<owner>/<repo>/site/` (protected default-branch / tag site)
-     - `pages/<owner>/<repo>/runs/<run_id>/` (raw `ATIF-v1.8`, minimal HAR, PNG screenshots)
-   - Forgejo Actions OIDC tokens (`sub: repo:<owner>/<repo>:ref:<ref>`) are restricted to writing only under their own `<owner>/<repo>/*` prefix, while protected `/site` publishes require `refs/heads/main`, `refs/heads/master`, or `refs/tags/*`.
-4. **Zero-ETL Analytics (`DuckDB httpfs`):**
-   - Because `ATIF-v1.8` trajectories and manifests carry `<PREFIX>-NNNN` in their paths and `extra.foundry` metadata and are stored uncompressed on ZFS-backed RustFS, DuckDB `httpfs` queries join cost, latency, and pass rates across repositories (`s3://foundry/pages/**/atif*.json`) with zero decompression or ETL pipelines.
+- **Git paths & conventional commits:** Directories and commit scopes embed the ID directly (`library/WCT-0042-m3-insert/`, `projects/WSA-0043-enclosure/`):
+  ```text
+  feat(WCT-0042): model M3 heat-set brass insert (Closes #42)
+  feat(WSA-0043): mount enclosure lid with WCT-0042 bosses (Refs #42, Closes #43)
+  ```
+- **Immutable Git LFS & Forgejo Release Assets:** Heavy binaries (STEP/STL meshes, rendered media, datasets) are published once under tagged releases—such as `releases/download/WSA-0043-v1.0.0/assembly.step`—or tracked in Git LFS, then referenced by immutable URL and digest from downstream repositories instead of duplicating binaries across Git histories.
+- **Static preview pages & OIDC write scoping:** Forgejo Actions publishes rendered HTML/PNG previews to the single RustFS `foundry` bucket at two predictable paths:
+  - `pages/<owner>/<repo>/<PREFIX>-NNNN/` — latest preview for a specific artifact.
+  - `pages/<owner>/<repo>/runs/<run_id>/` — immutable per-run snapshot.
+  Per-repository OIDC claims scope credentials to `pages/<owner>/<repo>/*`, preventing any workflow from overwriting another repository's artifacts.
+- **Direct DuckDB `httpfs` analytics:** Because `ATIF-v1.8` traces (`atif*.json`) are stored uncompressed in RustFS under those same prefixes, DuckDB queries them directly over S3 with zero ETL or decompression flags:
+  ```sql
+  SELECT artifact_id, status, duration_ms
+  FROM read_json_auto('s3://foundry/pages/*/*/EV-*/atif*.json')
+  ORDER BY artifact_id;
+  ```
 
-## 4. Operational Value
+## Operational Value
 
-- **Zero external state:** No database or bot is required to mint IDs — Forgejo's issue/PR counter is the single source of truth.
-- **Composable skill & workflow nucleation:** Downstream agent skills and LCD Actions workflows can validate paths, enforce per-repo publish boundaries, and trace lineage from `research` → `wiki` → `product` → `workshop` → `marketing` → `website` using a single uniform regex (`[A-Z][A-Z0-9]{1,7}-[0-9]{4}`).
+- **Zero coordination overhead:** Forgejo's native issue/PR sequence eliminates manual numbering conflicts across parallel contributors and agents.
+- **Single join key everywhere:** One readable token (`WSA-0043`) links Forgejo issues, `git log` history, immutable release assets, RustFS preview URLs, and DuckDB SQL queries.
+- **Clear security boundaries:** Prefixing object keys with `<owner>/<repo>/<PREFIX>-NNNN/` aligns human navigation directly with per-repo OIDC write policies.
+- **No external tracker required:** Teams get Jira-style typed traceability using only Forgejo, Git, RustFS, and DuckDB.
