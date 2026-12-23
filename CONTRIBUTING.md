@@ -1,10 +1,24 @@
 # Contributing to Foundry
 
-[`AGENTS.md`](AGENTS.md) is the single authoritative contract for repository rules, for people as well as coding agents. Read it first; this guide covers how to do the work.
+[`AGENTS.md`](AGENTS.md) is the single authoritative contract for repository rules, for people as well as coding agents. Read it first; this guide covers scope boundaries and how to do the work.
+
+## Scope and Support Boundaries
+
+Foundry stays intentionally narrow. Before opening an issue or pull request, respect the line between what this repository maintains and what it ships strictly as progressive-disclosure examples:
+
+- **Committed and maintained:** **Forgejo + Docker Compose** (`compose/`, `compose/bootstrap.mjs`, `config/`, and the core Forgejo/RustFS E2E tests). Bugs, regressions, and upgrades here are first-class maintenance obligations.
+- **Progressive disclosure / reference examples (NOT maintained as supported platforms):**
+  - **DuckDB SQL** (`docs/runbooks/duckdb/`, `docs/usecases/`) — example queries showing how easily uncompressed files in RustFS can be queried directly. We do not maintain a DuckDB distribution, BI layer, or schema migration framework.
+  - **Grafana** (`docs/runbooks/grafana/`) — a single reference dashboard JSON to copy and adapt. We do not maintain a Prometheus/Grafana stack or alert ruleset.
+  - **`nektos/act`** (`scripts/run-act.sh`, `examples/act-events/`) — a convenience harness for local workflow smoke checks. Do not add `act`-specific workarounds or treat `act` parity as a product commitment.
+  - **Kubernetes** (`docs/runbooks/k8s/`, `docs/kubernetes.services.md`) — portable reference Kustomize manifests. Production cluster plumbing lives downstream (for example, [`ks.systems/services`](https://github.com/keystone-systems/services)).
+- **Out of scope:** Direct GitHub Actions runtime support, GitHub Apps, GitHub-only APIs (`type=gha`), custom Dockerfiles (retag only), and cluster-specific installers.
+
+Do not expand the supported surface area in PRs unless the scope change is explicitly agreed upon first. Keep examples small, self-contained, and easy to copy or delete.
 
 ## Development loop
 
-1. Install the [README prerequisites](README.md#prerequisites), then run `pnpm install`.
+1. Install the [Quickstart prerequisites](docs/quickstart.md#prerequisites), then run `pnpm install`.
 2. Start the stack with `pnpm bootstrap`. It is safe to re-run.
 3. Load credentials into your shell when you need the API or S3: `source .local/dev-auth.env`.
 4. Make your change and run the matching checks below.
@@ -17,10 +31,10 @@ To stop or reset the stack, see [Stop or reset](README.md#4-stop-or-reset).
 | Command | Run it when you change | Needs the stack |
 | --- | --- | --- |
 | `pnpm images:check` | Any container image reference | No |
-| `pnpm sql:check` | DuckDB macros (needs the `duckdb` CLI) | No |
+| `pnpm sql:check` | Example DuckDB SQL macros (needs the `duckdb` CLI) | No |
 | `pnpm validate:atif` | Trace examples or the validator | No |
-| `pnpm act:all` | Workflows; use `pnpm act:<name>` for just one | No |
-| `kubectl kustomize docs/runbooks/k8s/overlays/dev` | Kubernetes manifests or files they load | No |
+| `pnpm act:all` | Workflow examples; use `pnpm act:<name>` for just one | No |
+| `kubectl kustomize docs/runbooks/k8s/overlays/dev` | Reference Kubernetes manifests or files they load | No |
 | `pnpm typecheck` | Playwright tests | No |
 | `pnpm test:e2e` | Compose, bootstrap, or Forgejo behavior | Yes |
 | `pnpm smoke` | Cold-start behavior | Creates a new one |
@@ -42,7 +56,7 @@ Canonical files live in `docs/runbooks/k8s/base/files/` because Kustomize forbid
 
 1. Create `docs/runbooks/k8s/base/files/<name>.yaml`, following the [portable workflow rules](docs/action-platforms.md).
 2. To install it in a Forgejo repository, add it to that repository's `file_refs` in [`config/repos.json`](config/repos.json) and to `configMapGenerator` in [`docs/runbooks/k8s/base/kustomization.yaml`](docs/runbooks/k8s/base/kustomization.yaml).
-3. To run it offline, link it and add an event fixture at `examples/act-events/<name>.json`:
+3. To include an offline `act` example, link it and add an event fixture at `examples/act-events/<name>.json`:
 
    ```bash
    ln -s ../../docs/runbooks/k8s/base/files/<name>.yaml actions/workflows/<name>.yaml

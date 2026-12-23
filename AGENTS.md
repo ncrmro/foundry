@@ -4,8 +4,8 @@ This is the authoritative contract for repository invariants. Setup and step-by-
 
 ## 1. Scope
 
-- **Supported:** Forgejo + Docker Compose (`compose/`) and offline `nektos/act` (`scripts/run-act.sh`).
-- **Reference only:** Kubernetes (`docs/runbooks/k8s/`) and Grafana (`docs/runbooks/grafana/`). Keep them portable; do NOT build a cluster-specific installer.
+- **Supported:** Forgejo + Docker Compose (`compose/`).
+- **Progressive disclosure / reference examples only:** `nektos/act` (`scripts/run-act.sh`), DuckDB SQL macros (`docs/runbooks/duckdb/`), Grafana (`docs/runbooks/grafana/`), and Kubernetes (`docs/runbooks/k8s/`). Keep them small, portable, and easy to adapt; do NOT treat them as supported platform commitments or build cluster-specific installers.
 - **No direct GitHub support:** Do NOT add GitHub Apps, GitHub-only APIs, or GitHub-only features such as `type=gha` caching. `.github/` is optional release automation only, never a runtime dependency.
 - **Lowest-common-denominator (LCD) workflows:** Use `workflow_dispatch`, POSIX shell, `type=s3` Buildx caching, and OCI standards. Follow [`docs/action-platforms.md`](docs/action-platforms.md).
 
