@@ -8,7 +8,7 @@
       "role": "admin",
       "env_prefix": "FORGEJO_ADMIN",
       "token_env": "FORGEJO_TOKEN",
-      "scopes": ["write:repository", "write:issue", "write:user", "write:admin"]
+      "scopes": ["write:repository", "write:issue", "write:user", "write:package", "write:admin"]
     },
     {
       "username": "foundry-bot",
@@ -16,7 +16,7 @@
       "role": "bot",
       "env_prefix": "FORGEJO_BOT",
       "token_env": "FORGEJO_BOT_TOKEN",
-      "scopes": ["write:repository", "write:issue", "read:user"],
+      "scopes": ["write:repository", "write:issue", "write:package", "read:user"],
       "repos": [
         {
           "repo": "foundry-admin/research",
