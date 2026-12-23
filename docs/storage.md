@@ -206,4 +206,5 @@ Pair the `pnpm bench:baseline` delta table with a 7-day before/after `repo_actio
 1. **Wire bytes & `Content-Encoding`:** Forgejo/`foundry-pages` HTML/HAR responses drop from uncompressed (`content_encoding: none`) to `zstd`/`br` (`~70–85%` fewer bytes over L3 VPNs).
 2. **CI build duration (`avg_run_s`, `p95_run_s`):** Buildx `type=s3` + Nix S3 cache hits reduce median CI job duration without `type=gha` v1/v2 failures.
 3. **ZFS reclamation:** `-nosnap` cache datasets release space immediately after ILM expiry instead of pinning deleted blocks in snapshots.
+4. **Disk writes / NVMe TBW:** Track `sum by (instance, device) (increase(node_disk_written_bytes_total{device=~"nvme.*"}[24h]))` and `container_fs_writes_bytes_total` before/after switching multi-stage DAGs to Foundry's single-asset `{ url, sha256 }` pointer chain (eliminating `k×` per-stage LFS/artifact re-writes), `recordHar: { content: "omit" }` (`78×` fewer HAR bytes), and `8K` `postgres-data` ZFS `recordsize`.
 
