@@ -28,6 +28,13 @@ on:
         description: Push built image to Forgejo OCI registry
         type: boolean
         default: true
+      cache_compression:
+        description: Buildx type=s3 cache compression (uncompressed lets ZFS compress on RustFS; zstd for WAN)
+        type: choice
+        default: uncompressed
+        options:
+          - uncompressed
+          - zstd
 
 jobs:
   buildx:
@@ -42,6 +49,7 @@ jobs:
           DOCKERFILE: ${{ inputs.dockerfile || 'Containerfile' }}
           BUILD_CTX: ${{ inputs.context || '.' }}
           DO_PUSH: ${{ inputs.push }}
+          CACHE_COMP: ${{ inputs.cache_compression || 'uncompressed' }}
           REGISTRY_HOST: ${{ vars.FORGEJO_REGISTRY_HOST || 'forgejo:3000' }}
           RUSTFS_ENDPOINT: ${{ secrets.RUSTFS_ENDPOINT }}
           RUSTFS_ACCESS_KEY: ${{ secrets.RUSTFS_ACCESS_KEY }}
@@ -76,7 +84,7 @@ jobs:
             --builder foundry-builder \
             --file "$DOCKERFILE" \
             --cache-from "${CACHE_BASE}" \
-            --cache-to "${CACHE_BASE},mode=max,compression=zstd" \
+            --cache-to "${CACHE_BASE},mode=max,compression=${CACHE_COMP}" \
             --output "type=image,name=${FULL_REF},push=${PUSH_FLAG},compression=zstd,oci-mediatypes=true,force-compression=true" \
             "$BUILD_CTX"
           echo "[buildx-oci] Completed ${FULL_REF} (push=${PUSH_FLAG})"
