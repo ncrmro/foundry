@@ -1,4 +1,4 @@
-name: Persona Generator (Product Issue -> Personas -> Map-Reduce)
+name: Persona Generator (Product Issue -> Full Personas -> Map-Reduce)
 
 on:
   workflow_dispatch:
@@ -16,10 +16,11 @@ on:
 
 jobs:
   generate_personas:
-    name: "Generate Contrasting Personas from Product Issue"
+    name: "Generate Full Bio-Grounded Personas from Product Issue"
     runs-on: self-hosted
     outputs:
-      personas_json: ${{ steps.gen.outputs.personas_json }}
+      persona_slugs_json: ${{ steps.gen.outputs.persona_slugs_json }}
+      personas_artifact: ${{ steps.gen.outputs.personas_artifact }}
     steps:
       - id: gen
         shell: sh
@@ -34,10 +35,14 @@ jobs:
               exit 1
               ;;
           esac
-          # Emits deterministic slug array for downstream map-reduce matrix fan-out
-          PERSONAS='["skeptical-buyer","design-critic","principal-engineer","privacy-auditor"]'
-          echo "personas_json=${PERSONAS}" >> "$GITHUB_OUTPUT"
-          echo "Generated personas for ${SOURCE_ISSUE}: ${PERSONAS}"
+          # Full personas carry bio frontmatter (name, default_role, default_org,
+          # birthday, hometown, income, education), archetype, voice_and_stance,
+          # evaluation_checklist, and anti_patterns with hidden facsimile fields stripped.
+          ARTIFACT="examples/usecases/persona-generator/generated-personas.json"
+          SLUGS='["skeptical-buyer","design-critic","principal-engineer","privacy-auditor"]'
+          echo "personas_artifact=${ARTIFACT}" >> "$GITHUB_OUTPUT"
+          echo "persona_slugs_json=${SLUGS}" >> "$GITHUB_OUTPUT"
+          echo "Generated full persona set for ${SOURCE_ISSUE} -> ${ARTIFACT} (${SLUGS})"
 
   review_panel:
     name: "Run Persona Panel via Reusable Map-Reduce"
@@ -46,4 +51,4 @@ jobs:
     with:
       use_case: persona-review
       target: ${{ inputs.target }}
-      items: ${{ needs.generate_personas.outputs.personas_json }}
+      items: ${{ needs.generate_personas.outputs.persona_slugs_json }}

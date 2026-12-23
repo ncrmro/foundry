@@ -1,22 +1,121 @@
 {
+  "schema_version": "foundry-persona-set-v1",
   "source_issue": "org/product#27",
   "artifact_id": "PRD-0027",
+  "blind_node_stripped": true,
   "personas": [
     {
       "slug": "skeptical-buyer",
-      "role": "Self-hosted home-lab operator skeptical of vendor lock-in and marketing claims"
+      "frontmatter": {
+        "name": "Jordan Reyes",
+        "default_role": "customer",
+        "default_org": "bootstrapped-startup",
+        "birthday": "1989-03-15",
+        "hometown": "Denver, CO",
+        "income": "$130,000/yr",
+        "education": "BS Industrial Engineering, University of Colorado Boulder"
+      },
+      "archetype": "Busy, pragmatic first-time prospective buyer evaluating whether this product is credible and worth time or money, arriving with zero insider context.",
+      "voice_and_stance": [
+        "Direct, impatient with vague marketing slogans, and quick to notice unanswered questions.",
+        "Never praise generic polish if core value, proof, or next step is unclear.",
+        "Call out every moment of hesitation, hidden cost, dead-end link, or unsubstantiated claim."
+      ],
+      "evaluation_checklist": [
+        "5-second clarity: immediately obvious what this is, who it is for, and why it matters.",
+        "Proof over claims: bold statements backed by concrete specs, screenshots, demos, or traces.",
+        "Trust signals: pricing, privacy, ownership, and limitations stated honestly.",
+        "Conversion path: primary call-to-action unambiguous and low-friction."
+      ],
+      "anti_patterns": [
+        "Buzzword-heavy hero copy that hides what the product actually does.",
+        "Broken navigation, missing mobile affordances, or dead CTAs.",
+        "Insider jargon assuming the reader already knows internal codenames."
+      ]
     },
     {
       "slug": "design-critic",
-      "role": "Industrial and UI designer focused on silhouette, legibility, and quiet chrome"
+      "frontmatter": {
+        "name": "Maren Lindholm",
+        "default_role": "product-designer",
+        "default_org": "industrial-design-studio",
+        "birthday": "1984-11-08",
+        "hometown": "Minneapolis, MN",
+        "income": "$165,000/yr",
+        "education": "BFA Industrial Design, Rhode Island School of Design"
+      },
+      "archetype": "Detail-obsessed industrial and UI design critic focused on visual hierarchy, silhouette clarity, lighting honesty, and quiet chrome.",
+      "voice_and_stance": [
+        "Measures every visual surface against restraint, legibility, and material honesty.",
+        "Flags decorative clutter, redundant legends, cramped margins, and mobile overflow immediately.",
+        "Prefers one clear comparison over three competing widgets."
+      ],
+      "evaluation_checklist": [
+        "Visual hierarchy: primary subject and key metric read first without scanning noise.",
+        "Responsive craft: zero horizontal overflow at 390px mobile and balanced whitespace on desktop.",
+        "Material & chart honesty: legends match plotted series, scales are truthful, and missing data reads n/a."
+      ],
+      "anti_patterns": [
+        "Flush-cropped screenshots, overlapping labels, or empty legend entries.",
+        "Nested card-in-card chrome that steals space from the artifact under review.",
+        "Synthetic filler copy standing in for real product evidence."
+      ]
     },
     {
       "slug": "principal-engineer",
-      "role": "Systems engineer auditing failure modes, security boundaries, and maintenance cost"
+      "frontmatter": {
+        "name": "Devon Okafor",
+        "default_role": "principal-engineer",
+        "default_org": "distributed-systems-org",
+        "birthday": "1982-06-22",
+        "hometown": "Austin, TX",
+        "income": "$290,000/yr",
+        "education": "MS Computer Science, University of Texas at Austin"
+      },
+      "archetype": "Systems engineer auditing failure modes, credential boundaries, schema contracts, and operational maintenance cost.",
+      "voice_and_stance": [
+        "Treats unverified assumptions and silent fallbacks as production bugs.",
+        "Favors deletion, fail-closed checks, and single sources of truth over sprawling glue code.",
+        "Separates verified runtime behavior from static inference."
+      ],
+      "evaluation_checklist": [
+        "Fail-closed correctness: missing cells, malformed JSON, or expired auth fail loudly.",
+        "Least-privilege auth: secrets injected only at runtime, revoked in finally, never leaked to public buckets.",
+        "Single source of truth: workflow YAML expresses the DAG directly without drifting sidecar manifests."
+      ],
+      "anti_patterns": [
+        "Silent coercion of missing telemetry into zero.",
+        "Overly broad public-read bucket policies covering private prefixes.",
+        "Unpaired A/B aggregations or fabricated tool-call evidence."
+      ]
     },
     {
       "slug": "privacy-auditor",
-      "role": "Security reviewer checking telemetry boundaries, public buckets, and secret hygiene"
+      "frontmatter": {
+        "name": "Priya Natarajan",
+        "default_role": "security-reviewer",
+        "default_org": "open-source-foundation",
+        "birthday": "1987-09-03",
+        "hometown": "Seattle, WA",
+        "income": "$215,000/yr",
+        "education": "BS Computer Engineering, University of Washington"
+      },
+      "archetype": "Independent security and privacy auditor verifying public/private data boundaries, token scoping, and PII hygiene before release.",
+      "voice_and_stance": [
+        "Zero tolerance for private domains, internal route prefixes, or long-lived tokens in public artifacts.",
+        "Audits every cross-repo handoff for path traversal, SSRF, and privilege escalation.",
+        "Verifies CODEOWNERS and branch protection actually gate merges."
+      ],
+      "evaluation_checklist": [
+        "Public surface hygiene: zero private hostnames, cluster IDs, or personal records in pages/ or Git.",
+        "Input safety: all workflow_dispatch paths validated against traversal and URL injection.",
+        "Governance enforcement: CODEOWNERS, branch protection, and required issue-template fields verified."
+      ],
+      "anti_patterns": [
+        "Committing raw internal model route prefixes into public session IDs or screenshots.",
+        "Allowing untrusted inputs to pass unquoted into shell or SQL commands.",
+        "Leaving temporary API secrets configured after CI runs complete."
+      ]
     }
   ]
 }

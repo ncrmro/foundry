@@ -17,15 +17,53 @@ test.describe("Parallel Persona Governance, Cross-Repo Issue Handoff & CODEOWNER
     const wiki = loadRepoSpec("wiki");
     const research = loadRepoSpec("research");
 
-    // 1. Validate snapshotted persona-generator output feeds valid persona slugs into research-paper-panel
+    // 1. Validate snapshotted persona-generator output carries full bio-grounded persona definitions
     const genPersonas = JSON.parse(
       fs.readFileSync(
         path.join(REPO_ROOT, "examples", "usecases", "persona-generator", "generated-personas.json"),
         "utf-8"
       )
-    ) as { source_issue: string; personas: Array<{ slug: string; role: string }> };
+    ) as {
+      schema_version: string;
+      source_issue: string;
+      blind_node_stripped: boolean;
+      personas: Array<{
+        slug: string;
+        frontmatter: {
+          name: string;
+          default_role: string;
+          default_org: string;
+          birthday: string;
+          hometown: string;
+          income: string;
+          education: string;
+          facsimile?: string;
+        };
+        archetype: string;
+        voice_and_stance: string[];
+        evaluation_checklist: string[];
+        anti_patterns: string[];
+      }>;
+    };
+    expect(genPersonas.schema_version).toBe("foundry-persona-set-v1");
     expect(genPersonas.source_issue).toMatch(/^[a-zA-Z0-9._-]+\/[a-zA-Z0-9._-]+#[0-9]+$/);
+    expect(genPersonas.blind_node_stripped).toBe(true);
     expect(genPersonas.personas.length).toBeGreaterThanOrEqual(3);
+    for (const p of genPersonas.personas) {
+      expect(p.slug).toMatch(/^[a-z0-9][a-z0-9-]{0,47}$/);
+      expect(p.frontmatter.name.length).toBeGreaterThan(2);
+      expect(p.frontmatter.default_role.length).toBeGreaterThan(2);
+      expect(p.frontmatter.default_org.length).toBeGreaterThan(2);
+      expect(p.frontmatter.birthday).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+      expect(p.frontmatter.hometown.length).toBeGreaterThan(2);
+      expect(p.frontmatter.income.length).toBeGreaterThan(2);
+      expect(p.frontmatter.education.length).toBeGreaterThan(2);
+      expect(p.frontmatter.facsimile).toBeUndefined();
+      expect(p.archetype.length).toBeGreaterThan(20);
+      expect(p.voice_and_stance.length).toBeGreaterThanOrEqual(3);
+      expect(p.evaluation_checklist.length).toBeGreaterThanOrEqual(3);
+      expect(p.anti_patterns.length).toBeGreaterThanOrEqual(3);
+    }
 
     const w1 = JSON.parse(
       fs.readFileSync(
