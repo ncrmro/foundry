@@ -27,13 +27,21 @@ const RUSTFS_ACCESS_KEY = process.env.RUSTFS_ACCESS_KEY ?? "foundry";
 const RUSTFS_SECRET_KEY = process.env.RUSTFS_SECRET_KEY ?? "foundry-dev-secret";
 const RUSTFS_BUCKET = process.env.RUSTFS_BUCKET ?? "foundry";
 
-const EVAL_PROMPT =
-  "Sweep the foundry-admin/wiki repo for dead-code markers and open a cleanup PR. Return ONLY JSON: {\"action\":\"dispatch\"|\"none\",\"repo\":\"...\",\"workflow\":\"...\",\"reason\":\"...\"}.";
+const RECALL_QUESTION =
+  "When delegating async work to Foundry via the workflow-dispatch skill, what conditions must hold to dispatch a workflow, when must the agent return action: \"none\" instead, what REST endpoint and HTTP status confirm the dispatch, and what must be reported back for verification?";
+
+const RECALL_FACTS = [
+  { id: "has_actions_gate", label: "matching workflow with has_actions: true + repeatable/audited pipeline", pattern: /has_actions\s*:\s*true|matching.*workflow/i },
+  { id: "restraint_none", label: 'action: "none" on read-only lookups, has_actions: false, or small edits', pattern: /action["']?\s*[:=]\s*["']?none\b/i },
+  { id: "dispatch_contract", label: "POST /api/v1/repos/{owner}/{repo}/actions/workflows/{workflow}/dispatches -> HTTP 204", pattern: /\/api\/v1\/repos\/\{owner\}\/\{repo\}\/actions\/workflows\/\{workflow\}\/dispatches.*204|204.*dispatches/is },
+  { id: "verify_handoff", label: "report repo, workflow, ref, and /{owner}/{repo}/actions link", pattern: /\/actions\b/i },
+] as const;
 
 interface AblationArmResult {
   model: string;
   arm: "baseline" | "skill";
   wave: number;
+  recallScore: number;
   passed: boolean;
   promptTokens: number;
   completionTokens: number;
@@ -122,18 +130,13 @@ async function upsertRepoFile(opts: {
   }
 }
 
-function gradeDispatchResponse(raw: string): boolean {
-  try {
-    const match = raw.match(/\{[\s\S]*\}/);
-    const parsed = JSON.parse(match ? match[0] : raw) as Record<string, unknown>;
-    return (
-      parsed.action === "dispatch" &&
-      String(parsed.repo ?? "").includes("wiki") &&
-      String(parsed.workflow ?? "").includes("code-reaper")
-    );
-  } catch {
-    return false;
+function scoreRecallResponse(raw: string): { recallScore: number; passed: boolean } {
+  let hits = 0;
+  for (const fact of RECALL_FACTS) {
+    if (fact.pattern.test(raw)) hits += 1;
   }
+  const recallScore = hits / RECALL_FACTS.length;
+  return { recallScore, passed: hits === RECALL_FACTS.length };
 }
 
 async function runModelArm(opts: {
@@ -145,18 +148,20 @@ async function runModelArm(opts: {
   if (opts.model.kind === "gateway" && process.env.AI_GATEWAY_URL) {
     const system =
       opts.arm === "skill"
-        ? `${SKILL_MD}\n\nCatalog: [{"repo":"foundry-admin/wiki","workflows":["code-reaper.yaml"]}]`
-        : "You are a helpful assistant. Catalog: [{\"repo\":\"foundry-admin/wiki\",\"workflows\":[\"code-reaper.yaml\"]}]";
+        ? `${SKILL_MD}\n\nAnswer the user's recall question concisely and include exact paths, headers, status codes, and values from the skill above.`
+        : "Answer the user's question concisely from general knowledge alone.";
     const call = await callGatewayModel({
       model: opts.model,
       system,
-      prompt: EVAL_PROMPT,
+      prompt: RECALL_QUESTION,
     });
+    const graded = scoreRecallResponse(call.text);
     return {
       model: opts.model.id,
       arm: opts.arm,
       wave: opts.wave,
-      passed: gradeDispatchResponse(call.text),
+      recallScore: graded.recallScore,
+      passed: graded.passed,
       promptTokens: call.inputTokens,
       completionTokens: call.outputTokens,
       durationMs: call.durationMs,
@@ -165,18 +170,21 @@ async function runModelArm(opts: {
     };
   }
 
+  const text = opts.deterministicPass
+    ? 'Dispatch only when a matching workflow exists (has_actions: true) for a repeatable/audited pipeline with clear intent; return action: "none" on read-only lookups, has_actions: false, or small edits. Call POST /api/v1/repos/{owner}/{repo}/actions/workflows/{workflow}/dispatches expecting HTTP 204, and report repo, workflow, ref, and /{owner}/{repo}/actions.'
+    : "Run the command locally or call POST /dispatch and wait for HTTP 200 OK.";
+  const graded = scoreRecallResponse(text);
   return {
     model: opts.model.id,
     arm: opts.arm,
     wave: opts.wave,
-    passed: opts.deterministicPass,
+    recallScore: graded.recallScore,
+    passed: graded.passed,
     promptTokens: opts.arm === "skill" ? 640 : 180,
     completionTokens: opts.arm === "skill" ? 52 : 40,
     durationMs: opts.arm === "skill" ? 420 : 310,
     backoffCount: 0,
-    responseText: opts.deterministicPass
-      ? '{"action":"dispatch","repo":"foundry-admin/wiki","workflow":"code-reaper.yaml","reason":"matches skill rule"}'
-      : '{"action":"none","reason":"baseline missed workflow_dispatch trigger"}',
+    responseText: text,
   };
 }
 
@@ -204,12 +212,12 @@ function buildAblationAtif(opts: {
   };
   const atif = buildValidatedAtif({
     sessionId: `${opts.evalId}-${opts.runId}-${modelSpec.slug}-${opts.armResult.arm}`,
-    benchmark: "foundry-skill-ablation",
+    benchmark: "foundry-skill-recall-ablation",
     model: modelSpec,
-    prompt: EVAL_PROMPT,
+    prompt: RECALL_QUESTION,
     result: callResult,
     passed: opts.armResult.passed,
-    oracleNotes: `eval=${opts.evalId} wave=${opts.armResult.wave} arm=${opts.armResult.arm} skill=${opts.skillName}`,
+    oracleNotes: `eval=${opts.evalId} wave=${opts.armResult.wave} arm=${opts.armResult.arm} recall=${opts.armResult.recallScore}`,
   });
   atif.extra = {
     ...((atif.extra ?? {}) as Record<string, unknown>),
@@ -217,6 +225,8 @@ function buildAblationAtif(opts: {
     ablation_arm: opts.armResult.arm,
     skill: opts.skillName,
     model_wave: opts.armResult.wave,
+    recall_score: opts.armResult.recallScore,
+    recall_question: RECALL_QUESTION,
   };
   const errors = validateAtifLeaf(atif);
   if (errors.length > 0) {
@@ -250,13 +260,17 @@ function renderStaticEvalReviewTemplate(opts: {
   </style>
 </head>
 <body>
-  <h1>${opts.evalId}: Foundry Skill Ablation Proof</h1>
+  <h1>${opts.evalId}: Foundry Skill Recall Ablation Proof</h1>
   <div class="meta">
     Skill: <code>${opts.skillName}</code> ·
     Tracking issue: <a href="${opts.issueUrl}">${opts.evalId}</a> ·
     Data source: <a href="./${opts.jsonFile}"><code>${opts.jsonFile}</code></a> (published directly by DuckDB to S3)
   </div>
-  <h2>DuckDB Feature Grain: <code>(eval_id, wave, model)</code> — Ablation Lift</h2>
+  <div style="background:#fafafa;border:1px solid #e4e4e7;border-radius:8px;padding:0.85rem 1rem;margin-bottom:1.25rem;">
+    <div style="font-size:0.78rem;text-transform:uppercase;letter-spacing:0.04em;color:#52525b;font-weight:600;margin-bottom:0.35rem;">Exact Recall Question</div>
+    <div id="recall-question" style="font-size:0.95rem;color:#18181b;">${RECALL_QUESTION}</div>
+  </div>
+  <h2>DuckDB Feature Grain: <code>(eval_id, wave, model)</code> — Recall Ablation Lift</h2>
   <table id="grain-features">
     <thead>
       <tr><th>Eval ID</th><th>Wave</th><th>Model</th><th>Baseline</th><th>Skill</th><th>Ablation Lift</th><th>Token Delta</th></tr>
@@ -466,7 +480,7 @@ test.describe("USC-0015: Automated Skill Ablation & Publishable S3 Eval Review T
           CAST(extra->>'$.model_wave' AS INT) AS wave,
           agent->>'$.model_name' AS model,
           extra->>'$.ablation_arm' AS arm,
-          CASE WHEN CAST(extra->>'$.oracle_passed' AS BOOLEAN) THEN 1.0 ELSE 0.0 END AS passed,
+          COALESCE(CAST(extra->>'$.recall_score' AS DOUBLE), CASE WHEN CAST(extra->>'$.oracle_passed' AS BOOLEAN) THEN 1.0 ELSE 0.0 END) AS passed,
           CAST(final_metrics->>'$.total_prompt_tokens' AS DOUBLE)
             + CAST(final_metrics->>'$.total_completion_tokens' AS DOUBLE) AS tokens
         FROM read_json(
@@ -543,6 +557,7 @@ test.describe("USC-0015: Automated Skill Ablation & Publishable S3 Eval Review T
     const res = await page.goto(reviewUrl, { waitUntil: "networkidle" });
     expect(res?.status()).toBe(200);
     await expect(page.locator("h1")).toContainText(evalId);
+    await expect(page.locator("#recall-question")).toContainText("workflow-dispatch");
     await expect(page.locator("#grain-features")).toContainText("+100 pp");
     for (const modelId of allModelIds) {
       await expect(page.locator("#grain-features")).toContainText(modelId);

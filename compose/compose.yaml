@@ -80,6 +80,8 @@ services:
     depends_on:
       forgejo:
         condition: service_healthy
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     volumes:
       - runner_data:/data
       - ./config/runner.yaml:/config/runner.yaml:ro
