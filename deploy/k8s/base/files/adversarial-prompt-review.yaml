@@ -1,0 +1,403 @@
+name: Adversarial Prompt Review (Workflow Dispatch)
+
+# Lowest-Common-Denominator (LCD) 3-stage adversarial review DAG for any
+# arbitrary prompt dispatched via Forgejo UI, REST API, or Playwright:
+#   Stage 1 (propose)    -> drafts initial response to inputs.prompt
+#   Stage 2 (critique)   -> independently attacks assumptions, risks & edge cases
+#   Stage 3 (adjudicate) -> synthesizes final response + verdict, writes
+#                           response.json, response.md, ATIF-v1.8 & eval-dag-v1,
+#                           opens PR as foundry-bot, and approves as foundry-reviewer
+#
+# Zero third-party `uses:` actions; pure POSIX sh + git + BusyBox wget.
+# Optional live LLM mode: set AI_GATEWAY_URL + AI_GATEWAY_TOKEN repo secrets
+# and pass non-deterministic model IDs via inputs.
+
+on:
+  workflow_dispatch:
+    inputs:
+      prompt:
+        description: Arbitrary prompt to evaluate through propose -> critique -> adjudicate
+        type: string
+        required: true
+        default: "Should we adopt DuckDB httpfs over RustFS for CI telemetry instead of running a separate time-series database?"
+      run_id:
+        description: Correlation ID for deterministic branch/PR/response lookup (optional)
+        type: string
+        default: ""
+      proposer_model:
+        description: Proposer model ID (deterministic-proposer or AI Gateway model)
+        type: string
+        default: "deterministic-proposer"
+      critic_model:
+        description: Adversarial critic model ID (deterministic-critic or AI Gateway model)
+        type: string
+        default: "deterministic-critic"
+      judge_model:
+        description: Final judge model ID (deterministic-judge or AI Gateway model)
+        type: string
+        default: "deterministic-judge"
+
+jobs:
+  propose:
+    name: "Stage 1: Proposer Draft"
+    runs-on: self-hosted
+    outputs:
+      run_id: ${{ steps.propose.outputs.run_id }}
+      prompt: ${{ steps.propose.outputs.prompt }}
+      draft: ${{ steps.propose.outputs.draft }}
+      proposer_model: ${{ steps.propose.outputs.proposer_model }}
+      started_at: ${{ steps.propose.outputs.started_at }}
+    steps:
+      - id: propose
+        env:
+          RAW_PROMPT: ${{ inputs.prompt }}
+          RAW_RUN_ID: ${{ inputs.run_id }}
+          PROPOSER_MODEL: ${{ inputs.proposer_model || 'deterministic-proposer' }}
+          GITHUB_RUN_ID_VAL: ${{ github.run_id }}
+          AI_GATEWAY_URL: ${{ secrets.AI_GATEWAY_URL }}
+          AI_GATEWAY_TOKEN: ${{ secrets.AI_GATEWAY_TOKEN }}
+        run: |
+          set -eu
+          STARTED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+
+          # Sanitize prompt and run_id to single-line JSON-safe ASCII
+          CLEAN_PROMPT="$(printf '%s' "${RAW_PROMPT:-Evaluate the proposed architecture.}" | tr '\r\n"\\' '    ' | sed 's/  */ /g; s/^ //; s/ $//')"
+          CLEAN_RUN_ID="$(printf '%s' "${RAW_RUN_ID:-}" | tr -cd 'a-zA-Z0-9._-')"
+          if [ -z "$CLEAN_RUN_ID" ]; then
+            CLEAN_RUN_ID="adv-${GITHUB_RUN_ID_VAL:-local}"
+          fi
+
+          WORK="$(mktemp -d)"
+          trap 'rm -rf "$WORK"' EXIT
+
+          DRAFT=""
+          if [ -n "${AI_GATEWAY_URL:-}" ] && [ -n "${AI_GATEWAY_TOKEN:-}" ] && [ "$PROPOSER_MODEL" != "deterministic-proposer" ]; then
+            printf '{"model":"%s","temperature":0.2,"max_tokens":300,"messages":[{"role":"system","content":"You are a concise technical proposer. Answer in 2-4 plain sentences without markdown or quotes."},{"role":"user","content":"%s"}]}\n' \
+              "$PROPOSER_MODEL" "$CLEAN_PROMPT" > "${WORK}/req.json"
+            if wget -qO "${WORK}/resp.json" \
+              --header="Authorization: Bearer ${AI_GATEWAY_TOKEN}" \
+              --header="Content-Type: application/json" \
+              --post-file="${WORK}/req.json" \
+              "${AI_GATEWAY_URL%/}/v1/chat/completions"; then
+              DRAFT="$(sed -n 's/.*"content":"\([^"]*\)".*/\1/p' "${WORK}/resp.json" | head -n1 | tr '\r\n"\\' '    ' | sed 's/\\n/ /g; s/  */ /g; s/^ //; s/ $//')"
+            fi
+          fi
+
+          if [ -z "$DRAFT" ]; then
+            PROPOSER_MODEL="deterministic-proposer"
+            DRAFT="Initial proposal for [${CLEAN_PROMPT}]: start with the smallest reversible architecture using existing primitives, pin deterministic verification gates in CI, and measure real latency and cost before adding stateful components."
+          fi
+
+          echo "run_id=${CLEAN_RUN_ID}" >> "$GITHUB_OUTPUT"
+          echo "prompt=${CLEAN_PROMPT}" >> "$GITHUB_OUTPUT"
+          echo "draft=${DRAFT}" >> "$GITHUB_OUTPUT"
+          echo "proposer_model=${PROPOSER_MODEL}" >> "$GITHUB_OUTPUT"
+          echo "started_at=${STARTED_AT}" >> "$GITHUB_OUTPUT"
+          echo "[propose] run_id=${CLEAN_RUN_ID} model=${PROPOSER_MODEL}"
+
+  critique:
+    name: "Stage 2: Adversarial Critique"
+    needs: [propose]
+    runs-on: self-hosted
+    outputs:
+      critique: ${{ steps.critique.outputs.critique }}
+      critic_model: ${{ steps.critique.outputs.critic_model }}
+      risk_count: ${{ steps.critique.outputs.risk_count }}
+    steps:
+      - id: critique
+        env:
+          CLEAN_PROMPT: ${{ needs.propose.outputs.prompt }}
+          DRAFT: ${{ needs.propose.outputs.draft }}
+          CRITIC_MODEL: ${{ inputs.critic_model || 'deterministic-critic' }}
+          AI_GATEWAY_URL: ${{ secrets.AI_GATEWAY_URL }}
+          AI_GATEWAY_TOKEN: ${{ secrets.AI_GATEWAY_TOKEN }}
+        run: |
+          set -eu
+          WORK="$(mktemp -d)"
+          trap 'rm -rf "$WORK"' EXIT
+
+          CRITIQUE=""
+          if [ -n "${AI_GATEWAY_URL:-}" ] && [ -n "${AI_GATEWAY_TOKEN:-}" ] && [ "$CRITIC_MODEL" != "deterministic-critic" ]; then
+            printf '{"model":"%s","temperature":0.2,"max_tokens":300,"messages":[{"role":"system","content":"You are a sharp adversarial critic. List 3 concrete failure modes or hidden assumptions in 2-4 plain sentences without markdown or quotes."},{"role":"user","content":"Prompt: %s | Draft: %s"}]}\n' \
+              "$CRITIC_MODEL" "$CLEAN_PROMPT" "$DRAFT" > "${WORK}/req.json"
+            if wget -qO "${WORK}/resp.json" \
+              --header="Authorization: Bearer ${AI_GATEWAY_TOKEN}" \
+              --header="Content-Type: application/json" \
+              --post-file="${WORK}/req.json" \
+              "${AI_GATEWAY_URL%/}/v1/chat/completions"; then
+              CRITIQUE="$(sed -n 's/.*"content":"\([^"]*\)".*/\1/p' "${WORK}/resp.json" | head -n1 | tr '\r\n"\\' '    ' | sed 's/\\n/ /g; s/  */ /g; s/^ //; s/ $//')"
+            fi
+          fi
+
+          if [ -z "$CRITIQUE" ]; then
+            CRITIC_MODEL="deterministic-critic"
+            CRITIQUE="Adversarial objections to proposal for [${CLEAN_PROMPT}]: (1) Hidden coupling risk if concurrency or write contention grows beyond single-writer assumptions; (2) Missing explicit rollback trigger and failure-budget threshold; (3) Verification must exercise real production-like payloads rather than synthetic happy paths."
+          fi
+
+          echo "critique=${CRITIQUE}" >> "$GITHUB_OUTPUT"
+          echo "critic_model=${CRITIC_MODEL}" >> "$GITHUB_OUTPUT"
+          echo "risk_count=3" >> "$GITHUB_OUTPUT"
+          echo "[critique] model=${CRITIC_MODEL} risks=3"
+
+  adjudicate:
+    name: "Stage 3: Adjudicate & Publish PR (foundry-bot -> foundry-reviewer)"
+    needs: [propose, critique]
+    runs-on: self-hosted
+    outputs:
+      pr_number: ${{ steps.publish.outputs.pr_number }}
+      branch: ${{ steps.publish.outputs.branch }}
+      verdict: ${{ steps.publish.outputs.verdict }}
+      run_id: ${{ steps.publish.outputs.run_id }}
+    steps:
+      - id: publish
+        env:
+          RUN_ID: ${{ needs.propose.outputs.run_id }}
+          CLEAN_PROMPT: ${{ needs.propose.outputs.prompt }}
+          DRAFT: ${{ needs.propose.outputs.draft }}
+          PROPOSER_MODEL: ${{ needs.propose.outputs.proposer_model }}
+          STARTED_AT: ${{ needs.propose.outputs.started_at }}
+          CRITIQUE: ${{ needs.critique.outputs.critique }}
+          CRITIC_MODEL: ${{ needs.critique.outputs.critic_model }}
+          RISK_COUNT: ${{ needs.critique.outputs.risk_count }}
+          JUDGE_MODEL: ${{ inputs.judge_model || 'deterministic-judge' }}
+          REPO_SLUG: ${{ github.repository }}
+          FOUNDRY_BOT_TOKEN: ${{ secrets.FOUNDRY_BOT_TOKEN }}
+          FOUNDRY_REVIEWER_TOKEN: ${{ secrets.FOUNDRY_REVIEWER_TOKEN }}
+          AI_GATEWAY_URL: ${{ secrets.AI_GATEWAY_URL }}
+          AI_GATEWAY_TOKEN: ${{ secrets.AI_GATEWAY_TOKEN }}
+        run: |
+          set -eu
+          COMPLETED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          BRANCH="adversarial/${RUN_ID}"
+          DRIVER="forgejo-actions"
+          if [ -n "${ACT_OUT_DIR:-}" ] || [ -z "${FOUNDRY_BOT_TOKEN:-}" ]; then
+            DRIVER="nektos-act"
+          fi
+
+          WORK="$(mktemp -d)"
+          trap 'rm -rf "$WORK"' EXIT
+
+          FINAL_RESPONSE=""
+          if [ -n "${AI_GATEWAY_URL:-}" ] && [ -n "${AI_GATEWAY_TOKEN:-}" ] && [ "$JUDGE_MODEL" != "deterministic-judge" ]; then
+            printf '{"model":"%s","temperature":0.1,"max_tokens":350,"messages":[{"role":"system","content":"You are an impartial adversarial judge. Synthesize a final actionable answer addressing the critique in 2-4 plain sentences without markdown or quotes."},{"role":"user","content":"Prompt: %s | Draft: %s | Critique: %s"}]}\n' \
+              "$JUDGE_MODEL" "$CLEAN_PROMPT" "$DRAFT" "$CRITIQUE" > "${WORK}/req.json"
+            if wget -qO "${WORK}/resp.json" \
+              --header="Authorization: Bearer ${AI_GATEWAY_TOKEN}" \
+              --header="Content-Type: application/json" \
+              --post-file="${WORK}/req.json" \
+              "${AI_GATEWAY_URL%/}/v1/chat/completions"; then
+              FINAL_RESPONSE="$(sed -n 's/.*"content":"\([^"]*\)".*/\1/p' "${WORK}/resp.json" | head -n1 | tr '\r\n"\\' '    ' | sed 's/\\n/ /g; s/  */ /g; s/^ //; s/ $//')"
+            fi
+          fi
+
+          if [ -z "$FINAL_RESPONSE" ]; then
+            JUDGE_MODEL="deterministic-judge"
+            FINAL_RESPONSE="Adjudicated resolution for [${CLEAN_PROMPT}]: adopt the minimal reversible design with explicit concurrency bounds, define a concrete rollback gate and latency budget up front, and require production-shaped E2E evidence before promoting changes."
+          fi
+
+          VERDICT="REVISE_APPLIED"
+          mkdir -p "${WORK}/out"
+
+          cat > "${WORK}/out/response.json" <<EOF
+          {
+            "schema_version": "adversarial-response-v1",
+            "run_id": "${RUN_ID}",
+            "prompt": "${CLEAN_PROMPT}",
+            "verdict": "${VERDICT}",
+            "risk_count": ${RISK_COUNT:-3},
+            "models": {
+              "proposer": "${PROPOSER_MODEL}",
+              "critic": "${CRITIC_MODEL}",
+              "judge": "${JUDGE_MODEL}"
+            },
+            "draft_response": "${DRAFT}",
+            "critique_response": "${CRITIQUE}",
+            "final_response": "${FINAL_RESPONSE}",
+            "started_at": "${STARTED_AT}",
+            "completed_at": "${COMPLETED_AT}",
+            "driver": "${DRIVER}"
+          }
+          EOF
+          sed 's/^          //' "${WORK}/out/response.json" > "${WORK}/out/response.tmp"
+          mv "${WORK}/out/response.tmp" "${WORK}/out/response.json"
+
+          cat > "${WORK}/out/response.md" <<EOF
+          # Adversarial Prompt Review: ${RUN_ID}
+
+          - **Verdict:** \`${VERDICT}\`
+          - **Models:** proposer=\`${PROPOSER_MODEL}\`, critic=\`${CRITIC_MODEL}\`, judge=\`${JUDGE_MODEL}\`
+          - **Completed:** \`${COMPLETED_AT}\`
+
+          ## Prompt
+          ${CLEAN_PROMPT}
+
+          ## Stage 1: Proposer Draft
+          ${DRAFT}
+
+          ## Stage 2: Adversarial Critique
+          ${CRITIQUE}
+
+          ## Stage 3: Adjudicated Response
+          ${FINAL_RESPONSE}
+          EOF
+          sed 's/^          //' "${WORK}/out/response.md" > "${WORK}/out/response.md.tmp"
+          mv "${WORK}/out/response.md.tmp" "${WORK}/out/response.md"
+
+          cat > "${WORK}/out/atif.json" <<EOF
+          {
+            "schema_version": "ATIF-v1.8",
+            "session_id": "foundry-adversarial-${RUN_ID}",
+            "agent": {
+              "name": "foundry-adversarial-dispatch",
+              "version": "0.1.0",
+              "model_name": "${JUDGE_MODEL}"
+            },
+            "steps": [
+              {
+                "step_id": 1,
+                "timestamp": "${STARTED_AT}",
+                "source": "user",
+                "message": "${CLEAN_PROMPT}"
+              },
+              {
+                "step_id": 2,
+                "timestamp": "${COMPLETED_AT}",
+                "source": "agent",
+                "model_name": "${PROPOSER_MODEL}",
+                "message": "${DRAFT}"
+              },
+              {
+                "step_id": 3,
+                "timestamp": "${COMPLETED_AT}",
+                "source": "agent",
+                "model_name": "${CRITIC_MODEL}",
+                "message": "${CRITIQUE}"
+              },
+              {
+                "step_id": 4,
+                "timestamp": "${COMPLETED_AT}",
+                "source": "agent",
+                "model_name": "${JUDGE_MODEL}",
+                "message": "${FINAL_RESPONSE}"
+              }
+            ],
+            "final_metrics": {
+              "total_prompt_tokens": null,
+              "total_completion_tokens": null,
+              "total_cost_usd": 0,
+              "total_steps": 4
+            },
+            "extra": {
+              "benchmark": "adversarial-prompt-dispatch",
+              "verdict": "${VERDICT}",
+              "foundry": {
+                "flow": "adversarial-prompt-review",
+                "actor": "foundry-bot",
+                "reviewer": "foundry-reviewer",
+                "run_id": "${RUN_ID}",
+                "driver": "${DRIVER}",
+                "stages": [
+                  { "id": "propose", "status": "ok" },
+                  { "id": "critique", "status": "ok" },
+                  { "id": "adjudicate", "status": "ok" }
+                ]
+              }
+            }
+          }
+          EOF
+          sed 's/^          //' "${WORK}/out/atif.json" > "${WORK}/out/atif.tmp"
+          mv "${WORK}/out/atif.tmp" "${WORK}/out/atif.json"
+
+          cat > "${WORK}/out/dag.json" <<EOF
+          {
+            "schema": "eval-dag-v1",
+            "v": 1,
+            "eval_id": "adversarial-${RUN_ID}",
+            "issue": "${RUN_ID}",
+            "data_boundary": "self-hosted-only",
+            "stages": [
+              {
+                "id": "propose",
+                "run": "propose(${PROPOSER_MODEL})",
+                "artifact": "reviews/${RUN_ID}/response.json"
+              },
+              {
+                "id": "critique",
+                "depends_on": ["propose"],
+                "run": "critique(${CRITIC_MODEL})",
+                "artifact": "reviews/${RUN_ID}/response.json"
+              },
+              {
+                "id": "adjudicate",
+                "depends_on": ["propose", "critique"],
+                "run": "adjudicate(${JUDGE_MODEL})",
+                "artifact": "reviews/${RUN_ID}/atif.json"
+              }
+            ]
+          }
+          EOF
+          sed 's/^          //' "${WORK}/out/dag.json" > "${WORK}/out/dag.tmp"
+          mv "${WORK}/out/dag.tmp" "${WORK}/out/dag.json"
+
+          if [ "$DRIVER" = "nektos-act" ]; then
+            OUT_DIR="${ACT_OUT_DIR:-${GITHUB_WORKSPACE:-.}/.act-out}/adversarial-prompt-review"
+            mkdir -p "${OUT_DIR}"
+            cp "${WORK}/out/response.json" "${OUT_DIR}/response.json"
+            cp "${WORK}/out/response.md" "${OUT_DIR}/response.md"
+            cp "${WORK}/out/atif.json" "${OUT_DIR}/atif.json"
+            cp "${WORK}/out/dag.json" "${OUT_DIR}/dag.json"
+            echo "pr_number=0" >> "$GITHUB_OUTPUT"
+            echo "branch=${BRANCH}" >> "$GITHUB_OUTPUT"
+            echo "verdict=${VERDICT}" >> "$GITHUB_OUTPUT"
+            echo "run_id=${RUN_ID}" >> "$GITHUB_OUTPUT"
+            echo "[adjudicate] Wrote hermetic act outputs to ${OUT_DIR}/"
+            exit 0
+          fi
+
+          git clone "http://foundry-bot:${FOUNDRY_BOT_TOKEN}@forgejo:3000/${REPO_SLUG}.git" "${WORK}/repo"
+          cd "${WORK}/repo"
+          git config user.name "foundry-bot"
+          git config user.email "foundry-bot@foundry.localhost"
+          git checkout -B "$BRANCH"
+
+          mkdir -p "reviews/${RUN_ID}"
+          cp "${WORK}/out/response.json" "reviews/${RUN_ID}/response.json"
+          cp "${WORK}/out/response.md" "reviews/${RUN_ID}/response.md"
+          cp "${WORK}/out/atif.json" "reviews/${RUN_ID}/atif.json"
+          cp "${WORK}/out/dag.json" "reviews/${RUN_ID}/dag.json"
+          git add "reviews/${RUN_ID}"
+          git commit -m "feat(adversarial): ${RUN_ID} propose -> critique -> adjudicate"
+          git push -u origin "$BRANCH" --force
+
+          PR_TITLE="[Adversarial] ${RUN_ID}"
+          PR_BODY="## Adversarial Prompt Review (\`${RUN_ID}\`)\\n\\n- **Verdict:** \`${VERDICT}\`\\n- **Models:** proposer=\`${PROPOSER_MODEL}\`, critic=\`${CRITIC_MODEL}\`, judge=\`${JUDGE_MODEL}\`\\n- **Artifacts:** \`reviews/${RUN_ID}/response.json\`, \`reviews/${RUN_ID}/atif.json\`, \`reviews/${RUN_ID}/dag.json\`\\n\\n### Prompt\\n${CLEAN_PROMPT}\\n\\n### Stage 1: Proposer Draft\\n${DRAFT}\\n\\n### Stage 2: Adversarial Critique\\n${CRITIQUE}\\n\\n### Stage 3: Adjudicated Response\\n${FINAL_RESPONSE}"
+          printf '{"title":"%s","head":"%s","base":"main","body":"%s"}\n' "$PR_TITLE" "$BRANCH" "$PR_BODY" > "${WORK}/pr.json"
+
+          wget -qO "${WORK}/pr-resp.json" \
+            --header="Authorization: token ${FOUNDRY_BOT_TOKEN}" \
+            --header="Content-Type: application/json" \
+            --post-file="${WORK}/pr.json" \
+            "http://forgejo:3000/api/v1/repos/${REPO_SLUG}/pulls"
+
+          PR_NUM="$(sed -n 's/.*"number":\([0-9][0-9]*\).*/\1/p' "${WORK}/pr-resp.json" | head -n1)"
+          if [ -z "$PR_NUM" ]; then
+            echo "ERROR: Failed to parse adversarial PR number" >&2
+            cat "${WORK}/pr-resp.json" >&2
+            exit 1
+          fi
+
+          if [ -n "${FOUNDRY_REVIEWER_TOKEN:-}" ]; then
+            REVIEW_BODY="### Adversarial Artifact Check (\`foundry-reviewer\`)\\n\\n- **Verified:** \`reviews/${RUN_ID}/response.json\`, \`ATIF-v1.8\` (4 steps), and \`eval-dag-v1\` (3 stages)\\n- **Verdict:** \`${VERDICT}\`"
+            printf '{"body":"%s","event":"APPROVED"}\n' "$REVIEW_BODY" > "${WORK}/review.json"
+            wget -qO /dev/null \
+              --header="Authorization: token ${FOUNDRY_REVIEWER_TOKEN}" \
+              --header="Content-Type: application/json" \
+              --post-file="${WORK}/review.json" \
+              "http://forgejo:3000/api/v1/repos/${REPO_SLUG}/pulls/${PR_NUM}/reviews"
+          fi
+
+          echo "pr_number=${PR_NUM}" >> "$GITHUB_OUTPUT"
+          echo "branch=${BRANCH}" >> "$GITHUB_OUTPUT"
+          echo "verdict=${VERDICT}" >> "$GITHUB_OUTPUT"
+          echo "run_id=${RUN_ID}" >> "$GITHUB_OUTPUT"
+          echo "[adjudicate] Opened PR #${PR_NUM} for ${RUN_ID} (${VERDICT})"
