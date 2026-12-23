@@ -10,4 +10,4 @@ DuckDB is a **progressive-disclosure example** (not a maintained core Foundry ru
 - **Queries:** [`queries.sql`](queries.sql)
 - **DAG manifest:** [`dag.json`](dag.json)
 - **Playwright out-of-band smoke test:** [`e2e/tests/duckdb-analytics-smoke.eval.spec.ts`](../../../e2e/tests/duckdb-analytics-smoke.eval.spec.ts)
-- **Issue-anchored `EV-NNNN` ablation lift grain + S3 HTML proof:** [`e2e/tests/skill-ablation-models.eval.spec.ts`](../../../e2e/tests/skill-ablation-models.eval.spec.ts) (writes `EV-NNNN/snapshots/EV-NNNN.parquet` at the `(eval_id, wave, model)` grain and publishes `EV-NNNN/index.html` to RustFS).
+- **Issue-anchored `EV-NNNN` ablation lift grain + static S3 HTML proof:** [`e2e/tests/skill-ablation-models.eval.spec.ts`](../../../e2e/tests/skill-ablation-models.eval.spec.ts) (DuckDB writes `EV-NNNN.json` directly to RustFS S3, and static `index.html` fetches `./EV-NNNN.json` client-side).

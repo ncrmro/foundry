@@ -47,12 +47,14 @@ Every eval is anchored to a monotonic Forgejo issue (`#N` → `EV-NNNN`, per [`U
 ```text
 s3://foundry/pages/<owner>/<repo>/evals/EV-NNNN/
 ├── runs/<wave>/<model>/{baseline,skill}/atif.json   # uncompressed ATIF-v1.8 per wave
-├── snapshots/EV-NNNN.parquet                        # DuckDB (eval_id, wave, model) ablation-lift grain
-└── index.html                                       # self-contained S3 eval review proof
+├── EV-NNNN.json                                     # DuckDB (eval_id, wave, model) ablation-lift JSON written straight to S3
+└── index.html                                       # static S3 review template that fetches ./EV-NNNN.json
 ```
 
+*(Long-term multi-eval Parquet compaction lives in `lake/silver/` under [`USC-0013`](USC-0013-datalake-etl-repository.md); per-eval review pages read plain JSON directly.)*
+
 - **Example DAG for Foundry's own skills:** [`examples/atif/foundry-skill-ablation.dag.json`](../../examples/atif/foundry-skill-ablation.dag.json)
-- **End-to-end Playwright proof:** [`e2e/tests/skill-ablation-models.eval.spec.ts`](../../e2e/tests/skill-ablation-models.eval.spec.ts) — mints `EV-NNNN`, runs Wave 1 + Wave 2 across models, computes the `(eval_id, wave, model)` DuckDB ablation-lift feature table into `snapshots/EV-NNNN.parquet`, publishes `index.html` to RustFS, and verifies the rendered proof in Playwright:
+- **End-to-end Playwright proof:** [`e2e/tests/skill-ablation-models.eval.spec.ts`](../../e2e/tests/skill-ablation-models.eval.spec.ts) — mints `EV-NNNN`, runs Wave 1 + Wave 2 across models, has DuckDB write `EV-NNNN.json` directly to RustFS S3 (`FORMAT JSON, ARRAY true`), publishes the static `index.html` review template, and verifies `index.html` fetches `EV-NNNN.json` live in Playwright:
 
 ![Published S3 EV-NNNN skill ablation proof rendered in Playwright](../assets/readme/eval-ablation-proof.png)
 

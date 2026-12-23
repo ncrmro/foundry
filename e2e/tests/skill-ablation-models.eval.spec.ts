@@ -1,7 +1,6 @@
 import { execFileSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { ensureBucket, s3Request } from "../../scripts/s3-assets.mjs";
@@ -226,41 +225,12 @@ function buildAblationAtif(opts: {
   return atif;
 }
 
-function renderEvalReviewHtml(opts: {
+function renderStaticEvalReviewTemplate(opts: {
   evalId: string;
   issueUrl: string;
   skillName: string;
-  parquetKey: string;
-  grainRows: DuckDbGrainFeatureRow[];
-  rows: DuckDbAblationRow[];
-  generatedAt: string;
+  jsonFile: string;
 }): string {
-  const grainTableRows = opts.grainRows
-    .map(
-      (g) => `
-      <tr>
-        <td><code>${g.eval_id}</code></td>
-        <td>Wave ${g.wave}</td>
-        <td><code>${g.model}</code></td>
-        <td>${Math.round(g.baseline_pass_rate * 100)}%</td>
-        <td>${Math.round(g.skill_pass_rate * 100)}%</td>
-        <td><span class="badge ${g.ablation_lift_pp > 0 ? "skill" : "baseline"}">${g.ablation_lift_pp >= 0 ? "+" : ""}${g.ablation_lift_pp} pp</span></td>
-        <td>${g.token_delta >= 0 ? "+" : ""}${Math.round(g.token_delta)}</td>
-      </tr>`
-    )
-    .join("");
-  const tableRows = opts.rows
-    .map(
-      (r) => `
-      <tr>
-        <td><code>${r.model}</code></td>
-        <td><span class="badge ${r.arm}">${r.arm}</span></td>
-        <td>${r.trials}</td>
-        <td>${Math.round(r.pass_rate * 100)}%</td>
-        <td>${Math.round(r.avg_tokens)}</td>
-      </tr>`
-    )
-    .join("");
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -269,7 +239,7 @@ function renderEvalReviewHtml(opts: {
   <style>
     body { font-family: system-ui, -apple-system, sans-serif; max-width: 920px; margin: 2rem auto; padding: 0 1.25rem; color: #18181b; background: #fff; }
     h1 { font-size: 1.5rem; margin-bottom: 0.25rem; }
-    h2 { font-size: 1.05rem; margin-top: 1.75rem; margin-bottom: 0.5rem; color: #27272a; }
+    h2 { font-size: 1.05rem; margin-top: 1.5rem; margin-bottom: 0.5rem; color: #27272a; }
     .meta { color: #52525b; font-size: 0.9rem; margin-bottom: 1.25rem; line-height: 1.5; }
     table { width: 100%; border-collapse: collapse; margin-top: 0.5rem; }
     th, td { text-align: left; padding: 0.55rem 0.7rem; border-bottom: 1px solid #e4e4e7; font-size: 0.92rem; }
@@ -284,23 +254,43 @@ function renderEvalReviewHtml(opts: {
   <div class="meta">
     Skill: <code>${opts.skillName}</code> ·
     Tracking issue: <a href="${opts.issueUrl}">${opts.evalId}</a> ·
-    DuckDB Feature Snapshot: <code>s3://${RUSTFS_BUCKET}/${opts.parquetKey}</code> ·
-    Generated: ${opts.generatedAt}
+    Data source: <a href="./${opts.jsonFile}"><code>${opts.jsonFile}</code></a> (published directly by DuckDB to S3)
   </div>
   <h2>DuckDB Feature Grain: <code>(eval_id, wave, model)</code> — Ablation Lift</h2>
   <table id="grain-features">
     <thead>
       <tr><th>Eval ID</th><th>Wave</th><th>Model</th><th>Baseline</th><th>Skill</th><th>Ablation Lift</th><th>Token Delta</th></tr>
     </thead>
-    <tbody>${grainTableRows}</tbody>
+    <tbody id="grain-body"><tr><td colspan="7">Loading ${opts.jsonFile}...</td></tr></tbody>
   </table>
-  <h2>Per-Arm Summary (from RustFS ATIF-v1.8)</h2>
-  <table id="arm-summary">
-    <thead>
-      <tr><th>Model</th><th>Arm</th><th>Trials</th><th>Pass Rate</th><th>Avg Tokens</th></tr>
-    </thead>
-    <tbody>${tableRows}</tbody>
-  </table>
+  <script>
+    fetch('./${opts.jsonFile}')
+      .then((r) => {
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        return r.json();
+      })
+      .then((rows) => {
+        const tbody = document.getElementById('grain-body');
+        tbody.innerHTML = rows.map((g) => {
+          const liftCls = g.ablation_lift_pp > 0 ? 'skill' : 'baseline';
+          const liftSign = g.ablation_lift_pp >= 0 ? '+' : '';
+          const tokSign = g.token_delta >= 0 ? '+' : '';
+          return '<tr>' +
+            '<td><code>' + g.eval_id + '</code></td>' +
+            '<td>Wave ' + g.wave + '</td>' +
+            '<td><code>' + g.model + '</code></td>' +
+            '<td>' + Math.round(g.baseline_pass_rate * 100) + '%</td>' +
+            '<td>' + Math.round(g.skill_pass_rate * 100) + '%</td>' +
+            '<td><span class="badge ' + liftCls + '">' + liftSign + g.ablation_lift_pp + ' pp</span></td>' +
+            '<td>' + tokSign + Math.round(g.token_delta) + '</td>' +
+            '</tr>';
+        }).join('');
+      })
+      .catch((err) => {
+        document.getElementById('grain-body').innerHTML =
+          '<tr><td colspan="7">Failed to load ${opts.jsonFile}: ' + String(err) + '</td></tr>';
+      });
+  </script>
 </body>
 </html>`;
 }
@@ -514,44 +504,26 @@ test.describe("USC-0015: Automated Skill Ablation & Publishable S3 Eval Review T
       expect(g.ablation_lift_pp).toBeGreaterThanOrEqual(0);
     }
 
-    // Materialize grain-feature Parquet snapshot and upload to RustFS EV-NNNN/snapshots/EV-NNNN.parquet
-    const tmpParquet = path.join(os.tmpdir(), `${evalId}-${runId}.parquet`);
-    const parquetKey = `${evalS3Base}/snapshots/${evalId}.parquet`;
-    try {
-      execFileSync(
-        "duckdb",
-        [
-          "-c",
-          `.read ${sqlInit}`,
-          "-c",
-          `COPY (${grainQuery.replace(/;\s*$/, "")}) TO '${tmpParquet}' (FORMAT PARQUET);`,
-        ],
-        { encoding: "utf-8" }
-      );
-      const parquetBuf = fs.readFileSync(tmpParquet);
-      const putParquet = await s3Request({
-        endpoint: RUSTFS_ENDPOINT,
-        accessKey: RUSTFS_ACCESS_KEY,
-        secretKey: RUSTFS_SECRET_KEY,
-        method: "PUT",
-        pathname: `/${RUSTFS_BUCKET}/${parquetKey}`,
-        body: parquetBuf,
-        contentType: "application/octet-stream",
-      });
-      expect(putParquet.status).toBeLessThan(300);
-    } finally {
-      if (fs.existsSync(tmpParquet)) fs.unlinkSync(tmpParquet);
-    }
+    // Have DuckDB write EV-NNNN.json directly to RustFS S3 (FORMAT JSON, ARRAY true)
+    const jsonFile = `${evalId}.json`;
+    const jsonKey = `${evalS3Base}/${jsonFile}`;
+    execFileSync(
+      "duckdb",
+      [
+        "-c",
+        `.read ${sqlInit}`,
+        "-c",
+        `COPY (${grainQuery.replace(/;\s*$/, "")}) TO 's3://${RUSTFS_BUCKET}/${jsonKey}' (FORMAT JSON, ARRAY true);`,
+      ],
+      { encoding: "utf-8" }
+    );
 
-    // 5. Publish self-contained S3 HTML eval review proof for human inspection
-    const reviewHtml = renderEvalReviewHtml({
+    // 5. Publish static S3 HTML eval review template that fetches ./EV-NNNN.json directly from RustFS
+    const reviewHtml = renderStaticEvalReviewTemplate({
       evalId,
       issueUrl: issue.html_url,
       skillName,
-      parquetKey,
-      grainRows,
-      rows,
-      generatedAt: new Date().toISOString(),
+      jsonFile,
     });
     const reviewKey = `${evalS3Base}/index.html`;
     const putHtml = await s3Request({
@@ -565,16 +537,15 @@ test.describe("USC-0015: Automated Skill Ablation & Publishable S3 Eval Review T
     });
     expect(putHtml.status).toBeLessThan(300);
 
-    // 6. Verify the published S3 eval review proof renders cleanly in Playwright & capture proof snapshot
+    // 6. Verify static index.html fetches DuckDB's EV-NNNN.json from S3 and renders live in Playwright
     void fj;
     const reviewUrl = `${RUSTFS_ENDPOINT}/${RUSTFS_BUCKET}/${reviewKey}`;
-    const res = await page.goto(reviewUrl, { waitUntil: "domcontentloaded" });
+    const res = await page.goto(reviewUrl, { waitUntil: "networkidle" });
     expect(res?.status()).toBe(200);
     await expect(page.locator("h1")).toContainText(evalId);
     await expect(page.locator("#grain-features")).toContainText("+100 pp");
     for (const modelId of allModelIds) {
       await expect(page.locator("#grain-features")).toContainText(modelId);
-      await expect(page.locator("#arm-summary")).toContainText(modelId);
     }
     if (process.env.CAPTURE_PROOF_SCREENSHOT === "1") {
       const proofPath = path.join(REPO_ROOT, "docs", "assets", "readme", "eval-ablation-proof.png");
