@@ -611,3 +611,124 @@ These queries back the three standardized Foundry benchmarks in [usecases.md](./
 ### C. 15-Minute Controlled A/B Protocol (Reproducible Evidence)
 1. **Arm A (Baseline — FIFO, no presence gate, default 2/4/8s client retries):** Run a 60s synthetic interactive chat probe alongside 1 Foundry `research-dag` + 1 eval matrix for 15 minutes. Record `chat_agent_first_reply_seconds` p50/p95, `missed_preemption_minutes_24h`, and failed/timed-out Actions jobs.
 2. **Arm B (Priority `-10`/`0`/`10` + Presence Taint/Gate + `503`/`Retry-After` Harness Backoff + `max-parallel: 1`):** Repeat the exact same 15-minute load. Compare the delta on interactive response time (`< 15 s` target vs. `~300 s` FIFO tail), backoff recovery rate (`>= 99%`), and `workstation-gpu` MCP first-try validity (`>= 95%`, `< 5 s` p50).
+
+---
+
+## 6. Direct RustFS Analytics with DuckDB `httpfs` (HAR, ATIF-v1.8 & Parquet)
+
+Because Foundry stores `foundry-pages` text artifacts raw by default (`ASSET_COMPRESS_TEXT=none`) and writes daily Forgejo snapshots as Zstd-compressed Parquet under `s3://foundry-lake/forgejo/dt=YYYY-MM-DD/`, DuckDB (`v1.5.4+`) can query live browser HARs, `ATIF-v1.8` trajectories, and Forgejo operational history directly over S3 without downloading archives.
+
+### A. Session Setup (`httpfs` Secret)
+
+```sql
+INSTALL httpfs;
+LOAD httpfs;
+
+-- Local development RustFS (HTTP)
+CREATE OR REPLACE SECRET rustfs (
+  TYPE S3,
+  KEY_ID 'foundry',
+  SECRET 'foundry-dev-secret',
+  ENDPOINT '127.0.0.1:9000',
+  URL_STYLE 'path',
+  USE_SSL false
+);
+
+-- Production RustFS over TLS (replace endpoint & inject credentials out-of-band)
+-- CREATE OR REPLACE SECRET rustfs (
+--   TYPE S3,
+--   KEY_ID getenv('RUSTFS_ACCESS_KEY'),
+--   SECRET getenv('RUSTFS_SECRET_KEY'),
+--   ENDPOINT 's3.foundry.example.internal',
+--   URL_STYLE 'path',
+--   USE_SSL true
+-- );
+```
+
+### B. Querying Playwright HARs (`s3://foundry-pages/.../network.har`)
+
+Inspect HTTP status distributions and TTFB (`timings.wait`) directly from `content: "omit"` HAR files:
+
+```sql
+WITH entries AS (
+  SELECT unnest(log.entries) AS e
+  FROM read_json_auto(
+    's3://foundry-pages/**/network.har',
+    maximum_object_size = 67108864
+  )
+)
+SELECT
+  e.request.method AS method,
+  e.response.status AS status,
+  COUNT(*) AS requests,
+  ROUND(quantile_cont(e.timings.wait, 0.50), 2) AS ttfb_p50_ms,
+  ROUND(quantile_cont(e.timings.wait, 0.95), 2) AS ttfb_p95_ms
+FROM entries
+GROUP BY method, status
+ORDER BY requests DESC;
+```
+
+> **Compression note:** If an overlay overrides `ASSET_COMPRESS_TEXT=gzip`, DuckDB `httpfs` does **not** sniff HTTP `Content-Encoding: gzip`; pass `compression = 'gzip'` explicitly to `read_json_auto(...)`.
+
+### C. Querying `ATIF-v1.8` Trajectories (`s3://foundry-pages/**/atif*.json`)
+
+Aggregate eval and workflow trajectories across runs using `union_by_name = true` so optional schema extensions (`extra.*`) merge cleanly:
+
+```sql
+SELECT
+  filename,
+  schema_version,
+  session_id,
+  agent.name AS agent_name,
+  agent.model_name AS model_name,
+  len(steps) AS step_count,
+  final_metrics.total_prompt_tokens AS prompt_tokens,
+  final_metrics.total_completion_tokens AS completion_tokens
+FROM read_json_auto(
+  's3://foundry-pages/**/atif*.json',
+  union_by_name = true,
+  filename = true
+)
+ORDER BY filename DESC
+LIMIT 50;
+```
+
+### D. Querying Daily Forgejo Parquet Snapshots (`s3://foundry-lake/forgejo/dt=*/`)
+
+Read date-partitioned snapshots produced by `examples/daily-duckdb-sync/sync.mjs` with Hive partition pruning (`dt`):
+
+```sql
+-- Daily Forgejo Actions run counts by status across snapshots
+SELECT
+  dt,
+  status,
+  COUNT(*) AS runs
+FROM read_parquet(
+  's3://foundry-lake/forgejo/dt=*/action_run.parquet',
+  hive_partitioning = true
+)
+GROUP BY dt, status
+ORDER BY dt DESC, runs DESC;
+
+-- Latest snapshot: issues and releases per repository
+WITH latest AS (
+  SELECT max(dt) AS dt
+  FROM read_parquet(
+    's3://foundry-lake/forgejo/dt=*/repository.parquet',
+    hive_partitioning = true
+  )
+)
+SELECT
+  r.owner_name || '/' || r.name AS repo,
+  COUNT(DISTINCT i.id) AS issue_count,
+  COUNT(DISTINCT rel.id) AS release_count
+FROM read_parquet('s3://foundry-lake/forgejo/dt=*/repository.parquet', hive_partitioning = true) r
+JOIN latest l ON r.dt = l.dt
+LEFT JOIN read_parquet('s3://foundry-lake/forgejo/dt=*/issue.parquet', hive_partitioning = true) i
+  ON i.repo_id = r.id AND i.dt = l.dt
+LEFT JOIN read_parquet('s3://foundry-lake/forgejo/dt=*/release.parquet', hive_partitioning = true) rel
+  ON rel.repo_id = r.id AND rel.dt = l.dt
+GROUP BY repo
+ORDER BY repo;
+```
+

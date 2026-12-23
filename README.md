@@ -6,8 +6,9 @@ Declarative Forgejo + Actions stack, portable LCD workflows (`ATIF-v1.8` / `eval
 
 - [docs/rfc-2119-requirements.md](docs/rfc-2119-requirements.md) — Core RFC 2119 requirements contract
 - [docs/action-platforms.md](docs/action-platforms.md) — Portable Lowest-Common-Denominator (LCD) Actions architecture & platform matrix
-- [docs/usecases.md](docs/usecases.md) — Verified workflows, ChatOps patterns, dual-node presence topology, multi-harness mapping, and standardized benchmarks (B1/B2/B3)
-- [docs/runbook.md](docs/runbook.md) — Grafana/Mimir OTEL queries, Keystone-agnostic Envoy AI Gateway / Codex / Kueue manifests, and A/B measurement protocol
+- [docs/usecases.md](docs/usecases.md) — Verified workflows, ChatOps patterns, dual-node presence topology, multi-harness mapping, standardized benchmarks (B1/B2/B3), and downstream OS/services integration contract
+- [docs/runbook.md](docs/runbook.md) — Grafana/Mimir OTEL queries, Keystone-agnostic Envoy AI Gateway / Codex / Kueue manifests, A/B measurement protocol, and DuckDB `httpfs` RustFS queries
+- [docs/changelog/](docs/changelog/) — Verified engineering changelogs and benchmark notes (latest: [RustFS, HAR/ATIF benchmarking, DuckDB sync & ZFS contract](docs/changelog/2026-12-23T003500Z-rustfs-har-duckdb-zfs-contract.md))
 
 ## Architecture
 
