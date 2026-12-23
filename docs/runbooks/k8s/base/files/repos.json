@@ -17,7 +17,54 @@
       "block_on_outdated_branch": true,
       "block_on_official_review_requests": true,
       "require_signed_commits": false
-    }
+    },
+    "branch_protections": [
+      {
+        "rule_name": "release/*",
+        "enable_push": true,
+        "enable_push_whitelist": true,
+        "push_whitelist_usernames": ["foundry-admin"],
+        "enable_merge_whitelist": true,
+        "merge_whitelist_usernames": ["foundry-admin"],
+        "required_approvals": 1,
+        "dismiss_stale_approvals": true,
+        "block_on_rejected_reviews": true,
+        "block_on_outdated_branch": true,
+        "block_on_official_review_requests": true,
+        "require_signed_commits": false
+      },
+      {
+        "rule_name": "hotfix/*",
+        "enable_push": true,
+        "enable_push_whitelist": true,
+        "push_whitelist_usernames": ["foundry-admin"],
+        "enable_merge_whitelist": true,
+        "merge_whitelist_usernames": ["foundry-admin"],
+        "required_approvals": 1,
+        "dismiss_stale_approvals": true,
+        "block_on_rejected_reviews": true,
+        "block_on_outdated_branch": false,
+        "block_on_official_review_requests": false,
+        "require_signed_commits": false
+      }
+    ],
+    "tag_protections": [
+      {
+        "name_pattern": "v*",
+        "whitelist_usernames": ["foundry-admin"],
+        "whitelist_teams": []
+      },
+      {
+        "name_pattern": "*-v*",
+        "whitelist_usernames": ["foundry-admin"],
+        "whitelist_teams": []
+      },
+      {
+        "name_pattern": "*-rev*",
+        "whitelist_usernames": ["foundry-admin"],
+        "whitelist_teams": []
+      }
+    ]
   },
   "repositories": [
     {

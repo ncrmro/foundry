@@ -110,14 +110,40 @@ test.describe("Parallel Persona Governance, Cross-Repo Issue Handoff & CODEOWNER
       const coText = await coRes.text();
       expect(coText).toContain("@foundry-admin");
 
-      const bpRes = await fetch(
-        `${auth.url}/api/v1/repos/${repo.owner}/${repo.name}/branch_protections/main`,
+      const bpListRes = await fetch(
+        `${auth.url}/api/v1/repos/${repo.owner}/${repo.name}/branch_protections`,
         { headers: { Authorization: `token ${auth.token}`, Accept: "application/json" } }
       );
-      expect(bpRes.status, `${repo.name} missing main branch protection`).toBe(200);
-      const bp = (await bpRes.json()) as { required_approvals: number; enable_merge_whitelist: boolean };
-      expect(bp.required_approvals).toBeGreaterThanOrEqual(1);
-      expect(bp.enable_merge_whitelist).toBe(true);
+      expect(bpListRes.status, `${repo.name} branch_protections list failed`).toBe(200);
+      const bpList = (await bpListRes.json()) as Array<{
+        rule_name?: string;
+        branch_name?: string;
+        required_approvals: number;
+        enable_merge_whitelist: boolean;
+      }>;
+      for (const expectedRule of ["main", "release/*", "hotfix/*"]) {
+        const bp = bpList.find(
+          (b) => b.rule_name === expectedRule || b.branch_name === expectedRule
+        );
+        expect(bp, `${repo.name} missing branch protection "${expectedRule}"`).toBeDefined();
+        expect(bp!.required_approvals).toBeGreaterThanOrEqual(1);
+        expect(bp!.enable_merge_whitelist).toBe(true);
+      }
+
+      const tpListRes = await fetch(
+        `${auth.url}/api/v1/repos/${repo.owner}/${repo.name}/tag_protections`,
+        { headers: { Authorization: `token ${auth.token}`, Accept: "application/json" } }
+      );
+      expect(tpListRes.status, `${repo.name} tag_protections list failed`).toBe(200);
+      const tpList = (await tpListRes.json()) as Array<{
+        name_pattern: string;
+        whitelist_usernames: string[];
+      }>;
+      for (const expectedPattern of ["v*", "*-v*", "*-rev*"]) {
+        const tp = tpList.find((t) => t.name_pattern === expectedPattern);
+        expect(tp, `${repo.name} missing tag protection "${expectedPattern}"`).toBeDefined();
+        expect(tp!.whitelist_usernames).toContain("foundry-admin");
+      }
     }
 
     // 3. Evaluate Forgejo YAML issue templates declare required schema validations

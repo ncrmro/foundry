@@ -30,6 +30,18 @@ async function api(baseUrl, token, method, apiPath, payload = null, allow404 = f
   return raw ? JSON.parse(raw) : null;
 }
 
+function mergeByKey(defaultsList, repoList, keyFn) {
+  const byKey = new Map();
+  for (const item of defaultsList ?? []) {
+    byKey.set(keyFn(item), { ...item });
+  }
+  for (const item of repoList ?? []) {
+    const k = keyFn(item);
+    byKey.set(k, { ...(byKey.get(k) ?? {}), ...item });
+  }
+  return [...byKey.values()];
+}
+
 function mergeSpec(defaults, repo) {
   const merged = { ...defaults, ...repo };
   if (defaults.branch_protection || repo.branch_protection) {
@@ -37,6 +49,20 @@ function mergeSpec(defaults, repo) {
       ...(defaults.branch_protection ?? {}),
       ...(repo.branch_protection ?? {}),
     };
+  }
+  if (defaults.branch_protections || repo.branch_protections) {
+    merged.branch_protections = mergeByKey(
+      defaults.branch_protections,
+      repo.branch_protections,
+      (bp) => bp.rule_name ?? bp.branch_name
+    );
+  }
+  if (defaults.tag_protections || repo.tag_protections) {
+    merged.tag_protections = mergeByKey(
+      defaults.tag_protections,
+      repo.tag_protections,
+      (tp) => tp.name_pattern
+    );
   }
   return merged;
 }
@@ -161,33 +187,80 @@ async function reconcileRepo(baseUrl, token, spec, currentUser, mode, specDir) {
     }
   }
 
-  // 3. Branch protection
-  const bpSpec = spec.branch_protection;
-  if (bpSpec) {
-    const branch = bpSpec.branch_name ?? defaultBranch;
-    const bpPayload = { ...bpSpec, branch_name: branch, rule_name: bpSpec.rule_name ?? branch };
-    const bpPath = `${rp}/branch_protections/${encodeURIComponent(branch)}`;
-    const existingBp = await api(baseUrl, token, "GET", bpPath, null, true);
-    if (existingBp === null) {
-      result.drift.push(`branch_protection_missing:${branch}`);
-      if (mode === "reconcile") {
-        await api(baseUrl, token, "POST", `${rp}/branch_protections`, bpPayload);
-        result.actions.push(`created_branch_protection:${branch}`);
-      }
-    } else {
-      const driftedKeys = Object.entries(bpSpec)
-        .filter(([k, want]) => {
-          if (k === "branch_name") return false;
-          return Array.isArray(want) ? !listsEqual(existingBp[k], want) : existingBp[k] !== want;
-        })
-        .map(([k]) => k)
-        .sort();
-      if (driftedKeys.length > 0) {
-        const keys = driftedKeys.join(",");
-        result.drift.push(`branch_protection_drifted:${branch}:${keys}`);
+  // 3. Branch protections (single `branch_protection` + additional `branch_protections` rules)
+  const desiredBps = mergeByKey(
+    spec.branch_protection ? [spec.branch_protection] : [],
+    spec.branch_protections ?? [],
+    (bp) => bp.rule_name ?? bp.branch_name ?? defaultBranch
+  );
+  if (desiredBps.length > 0) {
+    const existingBps = (await api(baseUrl, token, "GET", `${rp}/branch_protections`)) ?? [];
+    for (const bpSpec of desiredBps) {
+      const ruleName = bpSpec.rule_name ?? bpSpec.branch_name ?? defaultBranch;
+      const bpPayload = {
+        ...bpSpec,
+        branch_name: bpSpec.branch_name ?? ruleName,
+        rule_name: ruleName,
+      };
+      const existingBp =
+        existingBps.find((bp) => bp.rule_name === ruleName || bp.branch_name === ruleName) ?? null;
+      if (existingBp === null) {
+        result.drift.push(`branch_protection_missing:${ruleName}`);
         if (mode === "reconcile") {
-          await api(baseUrl, token, "PATCH", bpPath, bpPayload);
-          result.actions.push(`updated_branch_protection:${branch}:${keys}`);
+          await api(baseUrl, token, "POST", `${rp}/branch_protections`, bpPayload);
+          result.actions.push(`created_branch_protection:${ruleName}`);
+        }
+      } else {
+        const driftedKeys = Object.entries(bpSpec)
+          .filter(([k, want]) => {
+            if (k === "branch_name" || k === "rule_name") return false;
+            return Array.isArray(want) ? !listsEqual(existingBp[k], want) : existingBp[k] !== want;
+          })
+          .map(([k]) => k)
+          .sort();
+        if (driftedKeys.length > 0) {
+          const keys = driftedKeys.join(",");
+          result.drift.push(`branch_protection_drifted:${ruleName}:${keys}`);
+          if (mode === "reconcile") {
+            const bpPath = `${rp}/branch_protections/${encodeURIComponent(ruleName)}`;
+            await api(baseUrl, token, "PATCH", bpPath, bpPayload);
+            result.actions.push(`updated_branch_protection:${ruleName}:${keys}`);
+          }
+        }
+      }
+    }
+  }
+
+  // 4. Tag protections (enforce release, hotfix, and workshop revision tag immutability)
+  const desiredTps = spec.tag_protections ?? [];
+  if (desiredTps.length > 0) {
+    const existingTps = (await api(baseUrl, token, "GET", `${rp}/tag_protections`)) ?? [];
+    for (const tpSpec of desiredTps) {
+      const pattern = tpSpec.name_pattern;
+      if (!pattern) continue;
+      const tpPayload = {
+        name_pattern: pattern,
+        whitelist_usernames: tpSpec.whitelist_usernames ?? [],
+        whitelist_teams: tpSpec.whitelist_teams ?? [],
+      };
+      const existingTp = existingTps.find((tp) => tp.name_pattern === pattern) ?? null;
+      if (existingTp === null) {
+        result.drift.push(`tag_protection_missing:${pattern}`);
+        if (mode === "reconcile") {
+          await api(baseUrl, token, "POST", `${rp}/tag_protections`, tpPayload);
+          result.actions.push(`created_tag_protection:${pattern}`);
+        }
+      } else {
+        const driftedKeys = ["whitelist_usernames", "whitelist_teams"].filter(
+          (k) => !listsEqual(existingTp[k], tpPayload[k])
+        );
+        if (driftedKeys.length > 0) {
+          const keys = driftedKeys.join(",");
+          result.drift.push(`tag_protection_drifted:${pattern}:${keys}`);
+          if (mode === "reconcile") {
+            await api(baseUrl, token, "PATCH", `${rp}/tag_protections/${existingTp.id}`, tpPayload);
+            result.actions.push(`updated_tag_protection:${pattern}:${keys}`);
+          }
         }
       }
     }

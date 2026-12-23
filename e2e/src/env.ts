@@ -50,6 +50,12 @@ export interface RepoSpec {
   default_branch: string;
   files: Record<string, string>;
   branch_protection: { branch_name: string; required_approvals: number };
+  branch_protections?: Array<{ rule_name?: string; branch_name?: string; required_approvals: number }>;
+  tag_protections?: Array<{
+    name_pattern: string;
+    whitelist_usernames?: string[];
+    whitelist_teams?: string[];
+  }>;
 }
 
 export function loadRepoSpec(name: string): RepoSpec {
