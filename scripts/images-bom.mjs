@@ -88,19 +88,20 @@ function buildBom(manifest, releaseTag, owner) {
   const sha = gitSha();
 
   const entries = manifest.images.map((img) => {
-    const ghcrTag = `${rel}${img.ghcr_tag_suffix || ''}`;
-    const ghcrRef = `ghcr.io/${ghcrOwner}/${img.ghcr_repo}:${ghcrTag}@${img.digest}`;
+    const ghcrPath = `ghcr.io/${ghcrOwner}/foundry/${img.upstream_repo}`;
+    const ghcrTag = img.upstream_tag === 'latest' ? rel : img.upstream_tag;
+    const ghcrRef = `${ghcrPath}:${ghcrTag}@${img.digest}`;
     return {
       name: img.name,
       role: img.role,
       policy: 'retag-only',
       upstream_ref: img.pinned_ref,
       digest: img.digest,
-      ghcr_tag_ref: `ghcr.io/${ghcrOwner}/${img.ghcr_repo}:${ghcrTag}`,
+      ghcr_tag_ref: `${ghcrPath}:${ghcrTag}`,
       ghcr_pinned_ref: ghcrRef,
       kustomize_override: {
-        name: img.upstream.split(':')[0],
-        newName: `ghcr.io/${ghcrOwner}/${img.ghcr_repo}`,
+        name: img.upstream_repo,
+        newName: ghcrPath,
         digest: img.digest,
       },
     };
