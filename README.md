@@ -38,13 +38,17 @@ docker compose -f compose/compose.yaml ps
 curl -fsS http://127.0.0.1:3000/api/v1/version
 ```
 
-Open <http://127.0.0.1:3000> in your browser to see the Forgejo web UI.
+Open <http://127.0.0.1:3000> in your browser to see the Forgejo web UI:
+
+![Forgejo landing screen after docker compose up](docs/assets/readme/forgejo-home-public.png)
 
 For full service details, ports, volumes, optional registry mirror (`--profile mirror`), and local-development security defaults, see [`docs/docker-compose.services.md`](docs/docker-compose.services.md).
 
 ### 3. Provision users, runner, and sample workflows
 
-Registration is disabled by default in `compose.yaml`. To create the local admin and bot accounts, register the Actions runner, create the `foundry` S3 bucket, and seed sample repositories and workflows, follow [`docs/quickstart.md`](docs/quickstart.md) (starting with `./compose/bootstrap.mjs`, which requires Node.js >= 22).
+Registration is disabled by default in `compose.yaml`. To create the local admin and bot accounts, register the Actions runner, create the `foundry` S3 bucket, and seed sample repositories and workflows, follow [`docs/quickstart.md`](docs/quickstart.md) (starting with `./compose/bootstrap.mjs`, which requires Node.js >= 22):
+
+![Forgejo dashboard after bootstrap with seeded repositories](docs/assets/readme/forgejo-home.png)
 
 ### 4. Stop or reset
 
