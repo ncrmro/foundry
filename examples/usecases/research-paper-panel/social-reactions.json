@@ -1,0 +1,31 @@
+{
+  "source_issue": "org/research#47",
+  "artifact_id": "RQ-0047",
+  "shares": {
+    "hacker_news": {
+      "title": "Running AI agent evals inside Forgejo Actions with uncompressed ATIF traces in RustFS and DuckDB",
+      "subtext": "Show HN: self-hosted Compose stack, zero custom orchestrator, schema-validated map-reduce workflows."
+    },
+    "reddit": {
+      "subreddit": "r/selfhosted",
+      "title": "I replaced bespoke eval scripts with Forgejo Actions + RustFS + DuckDB — here is what broke and what worked"
+    }
+  },
+  "persona_reactions": [
+    {
+      "persona": "hn-skeptic",
+      "wave1_title_only": "Another AI wrapper? Why drag Forgejo and S3 into something a 40-line bash loop can do? Also, uncompressed JSON in S3 sounds wasteful.",
+      "wave2_full_paper": "Fair—the ZFS + DuckDB httpfs tradeoff makes sense and the fail-closed matrix reducer actually caught expired tokens. Keep the n=1 pilot disclaimer prominent so nobody mistakes a harness test for a benchmark."
+    },
+    {
+      "persona": "systems-researcher",
+      "wave1_title_only": "Interesting architecture, but does the runner parse tool calls and token usage honestly, or is it grading synthetic text?",
+      "wave2_full_paper": "Good to see parsed tool arguments and NULL-preserving usage in DuckDB. Next step should add multi-turn tool execution (mock 204 response) and n>=10 trials."
+    },
+    {
+      "persona": "oss-maintainer",
+      "wave1_title_only": "Is this tied to GitHub Actions or Kubernetes, or can a contributor actually boot it locally?",
+      "wave2_full_paper": "Docker Compose + nektos/act offline validation keeps the contributor bar low; deferring agent-mutated workflows to docs/experiments is the right call."
+    }
+  ]
+}

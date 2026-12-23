@@ -1,0 +1,53 @@
+name: Research Paper Persona Panel (Title-Only -> Full-Paper -> FAQ & Social)
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_issue:
+        description: "Cross-repo research issue ref (<owner>/<repo>#<N>)"
+        type: string
+        required: true
+        default: "org/research#47"
+      paper_path:
+        description: "Repo-scoped relative path to the research paper or brief"
+        type: string
+        required: true
+        default: "examples/usecases/research-paper-panel/faq.md"
+      personas:
+        description: "JSON array of 1-8 persona slugs"
+        type: string
+        required: true
+        default: '["hn-skeptic","systems-researcher","oss-maintainer"]'
+
+jobs:
+  wave1_title_only:
+    name: "Wave 1: Title-Only Reaction Panel (HN / Reddit)"
+    uses: ./.forgejo/workflows/map-reduce.yaml
+    with:
+      use_case: persona-review
+      target: ${{ inputs.paper_path }}
+      items: ${{ inputs.personas }}
+
+  wave2_full_paper:
+    name: "Wave 2: Full-Paper Review Panel"
+    needs: [wave1_title_only]
+    uses: ./.forgejo/workflows/map-reduce.yaml
+    with:
+      use_case: persona-review
+      target: ${{ inputs.paper_path }}
+      items: ${{ inputs.personas }}
+
+  emit_faq_and_social:
+    name: "Reduce Objections into FAQ & HN/Reddit Share Pack"
+    needs: [wave1_title_only, wave2_full_paper]
+    runs-on: self-hosted
+    steps:
+      - shell: sh
+        env:
+          SOURCE_ISSUE: ${{ inputs.source_issue }}
+          W1_VERDICT: ${{ needs.wave1_title_only.outputs.verdict }}
+          W2_VERDICT: ${{ needs.wave2_full_paper.outputs.verdict }}
+        run: |
+          set -eu
+          echo "Research paper panel complete for ${SOURCE_ISSUE}: wave1=${W1_VERDICT}, wave2=${W2_VERDICT}"
+          echo "Outputs: faq.md + social-reactions.json (HN + Reddit before/after persona reactions)"

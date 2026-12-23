@@ -13,6 +13,7 @@ import { pathToFileURL } from "node:url";
 import { validateMapReducePayload } from "./validate-map-reduce.mjs";
 
 const REPO_RE = /^[a-zA-Z0-9._-]+\/[a-zA-Z0-9._-]+$/;
+const SOURCE_ISSUE_RE = /^[a-zA-Z0-9._-]+\/[a-zA-Z0-9._-]+#[0-9]+$/;
 const ARTIFACT_ID_RE = /^[A-Z]{2,4}-[0-9]{3,}$/;
 const MKT_ID_RE = /^MKT-[0-9]{3,}$/;
 const EV_ID_RE = /^EV-[0-9]{4,}$/;
@@ -24,6 +25,7 @@ const RUBRIC_ID_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/;
 const ALLOWED_ROOT_KEYS = new Set([
   "schema_version",
   "source_artifact",
+  "source_issue",
   "campaign_id",
   "eval_id",
   "wave",
@@ -68,6 +70,9 @@ export function validatePersonaPanelPayload(doc) {
     }
   }
 
+  if (doc.source_issue !== undefined && (typeof doc.source_issue !== "string" || !SOURCE_ISSUE_RE.test(doc.source_issue))) {
+    errors.push(`source_issue must match <owner>/<repo>#<N> (got ${JSON.stringify(doc.source_issue)})`);
+  }
   if (doc.campaign_id !== undefined && (typeof doc.campaign_id !== "string" || !MKT_ID_RE.test(doc.campaign_id))) {
     errors.push(`campaign_id must match MKT-NNN+ (got ${JSON.stringify(doc.campaign_id)})`);
   }

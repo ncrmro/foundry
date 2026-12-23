@@ -1,0 +1,49 @@
+name: Persona Generator (Product Issue -> Personas -> Map-Reduce)
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_issue:
+        description: "Cross-repo product issue ref (<owner>/<repo>#<N>)"
+        type: string
+        required: true
+        default: "org/product#27"
+      target:
+        description: "Repo-scoped target spec or preview path to review"
+        type: string
+        required: true
+        default: "examples/usecases/persona-panel-review/staged-render-v2.svg"
+
+jobs:
+  generate_personas:
+    name: "Generate Contrasting Personas from Product Issue"
+    runs-on: self-hosted
+    outputs:
+      personas_json: ${{ steps.gen.outputs.personas_json }}
+    steps:
+      - id: gen
+        shell: sh
+        env:
+          SOURCE_ISSUE: ${{ inputs.source_issue }}
+        run: |
+          set -eu
+          case "$SOURCE_ISSUE" in
+            */*#*) ;;
+            *)
+              echo "ERROR: source_issue must match <owner>/<repo>#<N> (got: $SOURCE_ISSUE)" >&2
+              exit 1
+              ;;
+          esac
+          # Emits deterministic slug array for downstream map-reduce matrix fan-out
+          PERSONAS='["skeptical-buyer","design-critic","principal-engineer","privacy-auditor"]'
+          echo "personas_json=${PERSONAS}" >> "$GITHUB_OUTPUT"
+          echo "Generated personas for ${SOURCE_ISSUE}: ${PERSONAS}"
+
+  review_panel:
+    name: "Run Persona Panel via Reusable Map-Reduce"
+    needs: [generate_personas]
+    uses: ./.forgejo/workflows/map-reduce.yaml
+    with:
+      use_case: persona-review
+      target: ${{ inputs.target }}
+      items: ${{ needs.generate_personas.outputs.personas_json }}

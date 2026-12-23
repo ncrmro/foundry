@@ -49,6 +49,11 @@
         }
       }
     },
+    "source_issue": {
+      "type": "string",
+      "pattern": "^[a-zA-Z0-9._-]+/[a-zA-Z0-9._-]+#[0-9]+$",
+      "description": "Standardized cross-repo issue reference (<owner>/<repo>#<N>), e.g. org/product#27 or org/research#193."
+    },
     "campaign_id": {
       "type": "string",
       "pattern": "^MKT-[0-9]{3,}$",

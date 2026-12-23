@@ -1,0 +1,22 @@
+{
+  "source_issue": "org/product#27",
+  "artifact_id": "PRD-0027",
+  "personas": [
+    {
+      "slug": "skeptical-buyer",
+      "role": "Self-hosted home-lab operator skeptical of vendor lock-in and marketing claims"
+    },
+    {
+      "slug": "design-critic",
+      "role": "Industrial and UI designer focused on silhouette, legibility, and quiet chrome"
+    },
+    {
+      "slug": "principal-engineer",
+      "role": "Systems engineer auditing failure modes, security boundaries, and maintenance cost"
+    },
+    {
+      "slug": "privacy-auditor",
+      "role": "Security reviewer checking telemetry boundaries, public buckets, and secret hygiene"
+    }
+  ]
+}

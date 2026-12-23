@@ -17,6 +17,8 @@ const MAP_REDUCE_TEMPLATE = path.join(REPO_ROOT, "docs", "runbooks", "k8s", "bas
 const USE_CASE_SLUGS = [
   "deep-research",
   "persona-panel-review",
+  "persona-generator",
+  "research-paper-panel",
   "cots-multi-harness-eval",
   "cots-eval-to-panel-gate",
 ] as const;
@@ -78,15 +80,18 @@ test.describe("Self-Contained Use-Case Folders Injection", () => {
       expect(fs.existsSync(path.join(dir, "README.md")), `${slug}/README.md`).toBe(true);
       expect(fs.existsSync(path.join(dir, "workflow.yaml")), `${slug}/workflow.yaml`).toBe(true);
 
-      const dag = JSON.parse(fs.readFileSync(path.join(dir, "dag.json"), "utf-8"));
-      expect(validateDagV1(dag), `${slug}/dag.json`).toEqual([]);
+      const dagPath = path.join(dir, "dag.json");
+      if (fs.existsSync(dagPath)) {
+        const dag = JSON.parse(fs.readFileSync(dagPath, "utf-8"));
+        expect(validateDagV1(dag), `${slug}/dag.json`).toEqual([]);
+      }
 
       const payloadPath = path.join(dir, "payload.json");
       if (fs.existsSync(payloadPath)) {
         const payload = JSON.parse(fs.readFileSync(payloadPath, "utf-8"));
         expect(validateMapReducePayload(payload), `${slug}/payload.json`).toEqual([]);
       }
-      for (const wfFile of fs.readdirSync(dir).filter((f) => /^wave\d+-dispatch\.json$/.test(f))) {
+      for (const wfFile of fs.readdirSync(dir).filter((f) => /^wave\d+.*\.json$/.test(f))) {
         const panelDoc = JSON.parse(fs.readFileSync(path.join(dir, wfFile), "utf-8"));
         expect(validatePersonaPanelPayload(panelDoc), `${slug}/${wfFile}`).toEqual([]);
       }
