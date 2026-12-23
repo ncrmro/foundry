@@ -166,7 +166,7 @@
       position: absolute;
       top: 0;
       left: 0;
-      width: 112px;
+      width: 100%;
       pointer-events: none;
       overflow: visible;
     }
@@ -174,21 +174,21 @@
       position: relative;
       display: flex;
       flex-direction: column;
-      gap: 4px;
+      gap: 6px;
     }
     .metro-node-btn {
       width: 100%;
       text-align: left;
       display: grid;
-      grid-template-columns: 112px minmax(0, 1fr);
+      grid-template-columns: 54px minmax(0, 1fr);
       align-items: center;
       gap: 8px;
-      padding: 7px 10px 7px 0;
+      padding: 8px 10px 8px 0;
       border: 1px solid transparent;
       border-radius: 6px;
       background: transparent;
       color: var(--fg);
-      min-height: 48px;
+      min-height: 52px;
     }
     .metro-node-btn:hover { background: rgba(28, 34, 46, 0.8); border-color: var(--brd); }
     .metro-node-btn.selected {
@@ -466,17 +466,16 @@
       document.getElementById("run-tag").textContent = `${meta.run_tag} · ${meta.commit_sha || "local"}`;
       const harEntries = har?.log?.entries || [];
 
-      // Distinct horizontal lanes: Leader (16), Plan/Reduce (38), and 3 separate orange parallel lanes (60, 80, 100)
+      // Spine lanes in the sidebar: Leader (16), Plan/Reduce (38).
+      // The 3 parallel orange map workers flow OUT to the right edge from point 2 (Plan) into the 3-column canvas and flow back IN to point 4 (Reduce).
       const NODE_X = {
         "leader-dispatch": 16,
         "child-plan": 38,
-        "map-mcp": 60,
-        "map-tea": 80,
-        "map-fj": 100,
         "child-analyze": 38,
         "leader-synthesize": 16,
       };
       const TRACK_COLOR = { leader: "#a371f7", child: "#39c5cf", map: "#f0883e" };
+      const SIDEBAR_NODE_IDS = ["leader-dispatch", "child-plan", "child-analyze", "leader-synthesize"];
 
       const nodes = [
         {
@@ -565,16 +564,10 @@
         },
       ];
 
-      // Explicit parallel DAG edges: Plan (2) fans out to all 3 orange workers in parallel, and all 3 fan back into Reduce (4)
+      // Spine edges in the sidebar (orange 3-way fan-out flows out to the right edge from 2. Child Plan and returns to 4. Reduce & Analyze)
       const edges = [
         { from: "leader-dispatch", to: "child-plan", color: TRACK_COLOR.child, dashed: false },
         { from: "leader-dispatch", to: "leader-synthesize", color: TRACK_COLOR.leader, dashed: true },
-        { from: "child-plan", to: "map-mcp", color: TRACK_COLOR.map, dashed: false },
-        { from: "child-plan", to: "map-tea", color: TRACK_COLOR.map, dashed: false },
-        { from: "child-plan", to: "map-fj", color: TRACK_COLOR.map, dashed: false },
-        { from: "map-mcp", to: "child-analyze", color: TRACK_COLOR.map, dashed: false },
-        { from: "map-tea", to: "child-analyze", color: TRACK_COLOR.map, dashed: false },
-        { from: "map-fj", to: "child-analyze", color: TRACK_COLOR.map, dashed: false },
         { from: "child-analyze", to: "leader-synthesize", color: TRACK_COLOR.leader, dashed: false },
       ];
 
@@ -590,18 +583,22 @@
         const btns = [...rowsEl.querySelectorAll(".metro-node-btn")];
         if (!btns.length) return;
         const posById = new Map();
-        btns.forEach((btn, i) => {
-          const n = nodes[i];
-          posById.set(n.id, {
-            x: NODE_X[n.id] ?? 38,
+        btns.forEach((btn) => {
+          const id = btn.dataset.nodeId;
+          const n = nodes.find((x) => x.id === id);
+          if (!n) return;
+          posById.set(id, {
+            x: NODE_X[id] ?? 38,
             y: btn.offsetTop + btn.offsetHeight / 2,
             track: n.track,
-            selected: n.id === selectedId,
+            selected: id === selectedId,
           });
         });
+        const totalW = rowsEl.offsetWidth || 340;
         const totalH = rowsEl.offsetHeight + 14;
+        svgEl.setAttribute("width", String(totalW));
         svgEl.setAttribute("height", String(totalH));
-        svgEl.setAttribute("viewBox", `0 0 112 ${totalH}`);
+        svgEl.setAttribute("viewBox", `0 0 ${totalW} ${totalH}`);
 
         let paths = "";
         for (const e of edges) {
@@ -612,15 +609,34 @@
           if (a.x === b.x) {
             paths += `<line x1="${a.x}" y1="${a.y}" x2="${b.x}" y2="${b.y}" stroke="${e.color}" stroke-width="2"${dash} />`;
           } else if (b.x > a.x) {
-            // Fan-out right from Plan (x=38) into 3 dedicated parallel lanes (60, 80, 100) with horizontal tangents (zero crossings)
             paths += `<path data-edge="${e.from}->${e.to}" d="M ${a.x} ${a.y} C ${b.x} ${a.y}, ${b.x} ${a.y}, ${b.x} ${b.y}" fill="none" stroke="${e.color}" stroke-width="2"${dash} />`;
           } else {
-            // Fan-in left from 3 dedicated parallel lanes back into Reduce (x=38) / Leader (x=16)
             paths += `<path data-edge="${e.from}->${e.to}" d="M ${a.x} ${a.y} C ${a.x} ${b.y}, ${a.x} ${b.y}, ${b.x} ${b.y}" fill="none" stroke="${e.color}" stroke-width="2"${dash} />`;
           }
         }
-        for (const n of nodes) {
-          const p = posById.get(n.id);
+
+        // 3 orange parallel fan-out streams flowing OUT to the right edge from point 2 (Plan) -> 3 columns on the right, and returning into point 4 (Reduce)
+        const planPt = posById.get("child-plan");
+        const reducePt = posById.get("child-analyze");
+        if (planPt && reducePt) {
+          const rightEdge = totalW + 8;
+          const mapOffsets = [
+            { id: "map-mcp", dy: -6 },
+            { id: "map-tea", dy: 0 },
+            { id: "map-fj", dy: 6 },
+          ];
+          for (const m of mapOffsets) {
+            const outY = planPt.y + 18 + m.dy;
+            const inY = reducePt.y - 18 + m.dy;
+            const midX = planPt.x + 28;
+            paths += `<path data-edge="child-plan->${m.id}" d="M ${planPt.x} ${planPt.y} C ${midX} ${planPt.y}, ${midX} ${outY}, ${rightEdge} ${outY}" fill="none" stroke="${TRACK_COLOR.map}" stroke-width="1.8" stroke-opacity="0.82" />`;
+            paths += `<path data-edge="${m.id}->child-analyze" d="M ${rightEdge} ${inY} C ${midX} ${inY}, ${midX} ${reducePt.y}, ${reducePt.x} ${reducePt.y}" fill="none" stroke="${TRACK_COLOR.map}" stroke-width="1.8" stroke-opacity="0.82" />`;
+          }
+        }
+
+        for (const id of SIDEBAR_NODE_IDS) {
+          const p = posById.get(id);
+          if (!p) continue;
           const color = TRACK_COLOR[p.track];
           const r = p.selected ? 6 : 4.5;
           paths += `<circle cx="${p.x}" cy="${p.y}" r="${r}" fill="${p.selected ? color : "#141922"}" stroke="${color}" stroke-width="2" />`;
@@ -630,7 +646,8 @@
 
       function renderSidebar() {
         rowsEl.innerHTML = "";
-        for (const n of nodes) {
+        const sidebarNodes = nodes.filter((n) => SIDEBAR_NODE_IDS.includes(n.id));
+        for (const n of sidebarNodes) {
           const btn = document.createElement("button");
           btn.type = "button";
           btn.className = `metro-node-btn${n.id === selectedId ? " selected" : ""}`;
@@ -649,6 +666,20 @@
             renderAll();
           });
           rowsEl.appendChild(btn);
+
+          // Add breathing space between 2. Child Plan and 4. Reduce & Analyze for the 3 rightward orange fan-out/fan-in streams
+          if (n.id === "child-plan") {
+            const gap = document.createElement("div");
+            gap.style.height = "38px";
+            gap.style.display = "flex";
+            gap.style.alignItems = "center";
+            gap.style.paddingLeft = "64px";
+            gap.style.fontFamily = "var(--mono)";
+            gap.style.fontSize = "10px";
+            gap.style.color = "var(--trk-map)";
+            gap.textContent = "3× parallel map →";
+            rowsEl.appendChild(gap);
+          }
         }
         requestAnimationFrame(drawMetroRail);
       }

@@ -309,10 +309,10 @@ test.describe("Leader Agent -> Child 3-Step Map-Reduce Analysis Workflow Chain",
         if (msg.type() === "error") consoleErrors.push(msg.text());
       });
 
-      // Desktop 1440x900: verify Metro-DAG sidebar (7 nodes), 3-column agent board on leader step, Overview hero image, Session Chat & Tools, HAR Network, and ATIF JSON tabs
+      // Desktop 1440x900: verify 4-node spine sidebar (3 orange streams flow out right from 2. Child Plan into the 3-column canvas), live iframe, Reduce section, and tabs
       await page.setViewportSize({ width: 1440, height: 900 });
       await page.goto(walkthroughUrl, { waitUntil: "networkidle" });
-      await expect(page.locator("#metro-rows .metro-node-btn")).toHaveCount(7);
+      await expect(page.locator("#metro-rows .metro-node-btn")).toHaveCount(4);
       await expect(page.locator(".consensus-grid .agent-col")).toHaveCount(3);
       await expect(page.locator('.consensus-grid .agent-col[data-cell="mcp"]')).toContainText("cell=mcp");
       await expect(page.locator('.consensus-grid .agent-col[data-cell="tea"]')).toContainText("cell=tea");
