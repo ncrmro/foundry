@@ -903,6 +903,13 @@ curl -sS -D - -o /dev/null "${FORGEJO_URL}/v2/" | grep -iE '^(HTTP/|Www-Authenti
 
 # 2. Authenticate with Forgejo admin/bot token and verify catalog/push access
 echo "${FORGEJO_TOKEN}" | docker login 127.0.0.1:3000 -u foundry-admin --password-stdin
+
+# 3. Run the live compression + SigV4 presigned-URL benchmark against local RustFS
+pnpm bench:cache
+
+# 4. (Optional) Start the local pull-through OCI mirror (docker.io -> RustFS `foundry-mirror`)
+docker compose -f deploy/compose/compose.yaml --profile mirror up -d
+curl -sS -D - -o /dev/null http://127.0.0.1:5000/v2/ | grep -iE '^(HTTP/|Docker-Distribution-Api-Version:)'
 ```
 
 In downstream Kubernetes overlays, configure Forgejo to isolate OCI/package blobs into `foundry-registry`:
@@ -929,17 +936,19 @@ env:
 
 > **Do not use `type=gha` on Forgejo Actions:** BuildKit `>= v0.20` / Buildx `>= v0.21` require GitHub's Cache Service v2 (`ACTIONS_RESULTS_URL` + Twirp SAS), which Forgejo's runner cache server does not implement. Use `type=s3` (RustFS `foundry-cache`) or `type=registry` (Forgejo OCI `foundry-registry`) with a `docker-container` or `kubernetes` builder.
 
-**Option 1 — Direct RustFS S3 Buildx Cache (`type=s3`, recommended for multi-node K8s runners):**
+**Option 1 — Direct RustFS S3 Buildx Cache (`type=s3`, Foundry default — pre-exported in `.local/dev-auth.env`):**
 
 ```bash
+source .local/dev-auth.env
+
 # One-time builder setup (required: default `docker` driver does not support `type=s3`)
 docker buildx create --name foundry-builder --driver docker-container --use
 
 # Build with zstd-compressed max-mode cache stored in RustFS `foundry-cache/buildx/`
 docker buildx build \
   --builder foundry-builder \
-  --cache-from "type=s3,region=us-east-1,bucket=${RUSTFS_CACHE_BUCKET:-foundry-cache},prefix=buildx,name=my-service,endpoint_url=${RUSTFS_ENDPOINT:-http://127.0.0.1:9000},use_path_style=true,access_key_id=${RUSTFS_ACCESS_KEY:-foundry},secret_access_key=${RUSTFS_SECRET_KEY:-foundry-dev-secret}" \
-  --cache-to   "type=s3,region=us-east-1,bucket=${RUSTFS_CACHE_BUCKET:-foundry-cache},prefix=buildx,name=my-service,endpoint_url=${RUSTFS_ENDPOINT:-http://127.0.0.1:9000},use_path_style=true,access_key_id=${RUSTFS_ACCESS_KEY:-foundry},secret_access_key=${RUSTFS_SECRET_KEY:-foundry-dev-secret},mode=max,compression=zstd" \
+  --cache-from "${BUILDX_CACHE_FROM},name=my-service" \
+  --cache-to   "${BUILDX_CACHE_TO},name=my-service" \
   --output "type=image,name=127.0.0.1:3000/foundry-admin/my-service:latest,push=true,compression=zstd,oci-mediatypes=true,force-compression=true" \
   .
 ```
