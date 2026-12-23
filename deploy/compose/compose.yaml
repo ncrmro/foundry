@@ -51,14 +51,16 @@ services:
       FORGEJO__storage__MINIO_ENDPOINT: rustfs:9000
       FORGEJO__storage__MINIO_ACCESS_KEY_ID: ${RUSTFS_ACCESS_KEY:-foundry}
       FORGEJO__storage__MINIO_SECRET_ACCESS_KEY: ${RUSTFS_SECRET_KEY:-foundry-dev-secret}
-      FORGEJO__storage__MINIO_BUCKET: foundry
+      FORGEJO__storage__MINIO_BUCKET: ${RUSTFS_BUCKET:-foundry}
+      FORGEJO__storage__MINIO_BASE_PATH: forgejo/
       FORGEJO__storage__MINIO_USE_SSL: "false"
       FORGEJO__packages__ENABLED: "true"
       FORGEJO__storage.packages__STORAGE_TYPE: minio
       FORGEJO__storage.packages__MINIO_ENDPOINT: rustfs:9000
       FORGEJO__storage.packages__MINIO_ACCESS_KEY_ID: ${RUSTFS_ACCESS_KEY:-foundry}
       FORGEJO__storage.packages__MINIO_SECRET_ACCESS_KEY: ${RUSTFS_SECRET_KEY:-foundry-dev-secret}
-      FORGEJO__storage.packages__MINIO_BUCKET: ${RUSTFS_REGISTRY_BUCKET:-foundry-registry}
+      FORGEJO__storage.packages__MINIO_BUCKET: ${RUSTFS_BUCKET:-foundry}
+      FORGEJO__storage.packages__MINIO_BASE_PATH: forgejo/packages/
       FORGEJO__storage.packages__MINIO_USE_SSL: "false"
       FORGEJO__storage.packages__SERVE_DIRECT: ${FORGEJO_PACKAGES_SERVE_DIRECT:-false}
     ports:

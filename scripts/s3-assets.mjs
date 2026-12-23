@@ -97,12 +97,23 @@ export async function s3Request({
   });
 }
 
-export async function ensureBucket({ endpoint, accessKey, secretKey, bucket, publicRead = false }) {
+export async function ensureBucket({
+  endpoint,
+  accessKey,
+  secretKey,
+  bucket,
+  publicRead = false,
+  publicReadPrefix = "",
+}) {
   const res = await s3Request({ endpoint, accessKey, secretKey, method: "PUT", pathname: `/${bucket}` });
   if (!res.ok && res.status !== 409) {
     throw new Error(`RustFS create bucket ${bucket} failed (${res.status}): ${await res.text()}`);
   }
-  if (publicRead) {
+  const cleanReadPrefix = String(publicReadPrefix ?? "").replace(/^\/+|\/+$/g, "");
+  if (publicRead || cleanReadPrefix) {
+    const resource = cleanReadPrefix
+      ? `arn:aws:s3:::${bucket}/${cleanReadPrefix}/*`
+      : `arn:aws:s3:::${bucket}/*`;
     const policy = JSON.stringify({
       Version: "2012-10-17",
       Statement: [
@@ -110,7 +121,7 @@ export async function ensureBucket({ endpoint, accessKey, secretKey, bucket, pub
           Effect: "Allow",
           Principal: "*",
           Action: ["s3:GetObject"],
-          Resource: [`arn:aws:s3:::${bucket}/*`],
+          Resource: [resource],
         },
       ],
     });
@@ -187,12 +198,25 @@ export async function uploadDir({
   };
 }
 
-export function resolvePagesPrefix({ prefix, owner, repo, kind, ref }) {
-  if (prefix) return prefix.replace(/^\/+|\/+$/g, "");
+export function resolvePagesPrefix({
+  prefix,
+  owner,
+  repo,
+  kind,
+  ref,
+  pagesBasePrefix = process.env.RUSTFS_PAGES_PREFIX ?? "pages",
+}) {
   const clean = (v) => String(v ?? "").trim().replace(/^\/+|\/+$/g, "");
+  const base = clean(pagesBasePrefix);
+  const withBase = (rel) => {
+    const r = clean(rel);
+    if (!base) return r;
+    return r === base || r.startsWith(`${base}/`) ? r : `${base}/${r}`;
+  };
+  if (prefix) return withBase(prefix);
   if (kind === "tmp") {
     const slug = clean(ref) || `scratch-${Date.now()}`;
-    return `tmp/${slug}`;
+    return withBase(`tmp/${slug}`);
   }
   const o = clean(owner);
   const r = clean(repo);
@@ -200,12 +224,12 @@ export function resolvePagesPrefix({ prefix, owner, repo, kind, ref }) {
     throw new Error("Either <prefix>, --kind tmp --ref <slug>, or --owner <owner> --repo <repo> is required.");
   }
   const k = clean(kind) || "site";
-  if (k === "site") return `${o}/${r}/site`;
+  if (k === "site") return withBase(`${o}/${r}/site`);
   const id = clean(ref);
   if (!id) throw new Error(`--ref is required for --kind ${k} (e.g. branch name, PR number, or run ID).`);
-  if (k === "branch") return `${o}/${r}/branch/${id}`;
-  if (k === "pr") return `${o}/${r}/pr/${id}`;
-  if (k === "runs") return `${o}/${r}/runs/${id}`;
+  if (k === "branch") return withBase(`${o}/${r}/branch/${id}`);
+  if (k === "pr") return withBase(`${o}/${r}/pr/${id}`);
+  if (k === "runs") return withBase(`${o}/${r}/runs/${id}`);
   throw new Error(`Unsupported --kind "${k}" (expected: site | branch | pr | runs | tmp).`);
 }
 
@@ -242,8 +266,15 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   const endpoint = process.env.RUSTFS_ENDPOINT ?? "http://127.0.0.1:9000";
   const accessKey = process.env.RUSTFS_ACCESS_KEY ?? "foundry";
   const secretKey = process.env.RUSTFS_SECRET_KEY ?? "foundry-dev-secret";
-  const bucket = process.env.RUSTFS_ASSETS_BUCKET ?? "foundry-pages";
-  await ensureBucket({ endpoint, accessKey, secretKey, bucket, publicRead: true });
+  const bucket = process.env.RUSTFS_ASSETS_BUCKET ?? process.env.RUSTFS_BUCKET ?? "foundry";
+  const pagesBasePrefix = process.env.RUSTFS_PAGES_PREFIX ?? "pages";
+  await ensureBucket({
+    endpoint,
+    accessKey,
+    secretKey,
+    bucket,
+    publicReadPrefix: pagesBasePrefix,
+  });
   const res = await uploadDir({ endpoint, accessKey, secretKey, bucket, prefix, localDir });
   console.log(
     `Uploaded ${res.count} files (${res.rawBytes}B raw -> ${res.wireBytes}B wire, mode=${res.compressText}, ${res.durationMs}ms) -> ${res.url}`

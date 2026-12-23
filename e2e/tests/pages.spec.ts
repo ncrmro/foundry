@@ -3,18 +3,24 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { expect, test } from "@playwright/test";
-import { ensureBucket, resolvePagesPrefix, uploadDir } from "../../scripts/s3-assets.mjs";
+import {
+  ensureBucket,
+  resolvePagesPrefix,
+  s3Request,
+  uploadDir,
+} from "../../scripts/s3-assets.mjs";
 
 const RUSTFS_ENDPOINT = (process.env.RUSTFS_ENDPOINT ?? "http://127.0.0.1:9000").replace(/\/$/, "");
 const RUSTFS_ACCESS_KEY = process.env.RUSTFS_ACCESS_KEY ?? "foundry";
 const RUSTFS_SECRET_KEY = process.env.RUSTFS_SECRET_KEY ?? "foundry-dev-secret";
-const RUSTFS_BUCKET = process.env.RUSTFS_ASSETS_BUCKET ?? "foundry-pages";
+const RUSTFS_BUCKET = process.env.RUSTFS_BUCKET ?? process.env.RUSTFS_ASSETS_BUCKET ?? "foundry";
+const RUSTFS_PAGES_PREFIX = (process.env.RUSTFS_PAGES_PREFIX ?? "pages").replace(/^\/+|\/+$/g, "");
 const PAGES_BASE_URL = (
-  process.env.PAGES_BASE_URL ?? `${RUSTFS_ENDPOINT}/${RUSTFS_BUCKET}`
+  process.env.PAGES_BASE_URL ?? `${RUSTFS_ENDPOINT}/${RUSTFS_BUCKET}/${RUSTFS_PAGES_PREFIX}`
 ).replace(/\/$/, "");
 
-test.describe("Foundry Pages on RustFS (site / pr / tmp + anonymous access & iframe embed)", () => {
-  test("publishes raw HTML to site, pr, and tmp prefixes, denies bucket listing, and embeds in iframe", async ({
+test.describe("Foundry Pages on Single RustFS Bucket (foundry/pages/* prefix isolation + iframe)", () => {
+  test("publishes raw HTML to foundry/pages/{site,pr,tmp}, isolates private prefixes, and embeds in iframe", async ({
     page,
   }, testInfo) => {
     const suffix = crypto.randomBytes(3).toString("hex");
@@ -23,15 +29,33 @@ test.describe("Foundry Pages on RustFS (site / pr / tmp + anonymous access & ifr
       accessKey: RUSTFS_ACCESS_KEY,
       secretKey: RUSTFS_SECRET_KEY,
       bucket: RUSTFS_BUCKET,
-      publicRead: true,
+      publicReadPrefix: RUSTFS_PAGES_PREFIX,
     });
+
+    // Seed a private object outside `pages/` in the SAME bucket to prove prefix-scoped isolation
+    const privateKey = `forgejo/private-sentinel-${suffix}.txt`;
+    const putPrivate = await s3Request({
+      endpoint: RUSTFS_ENDPOINT,
+      accessKey: RUSTFS_ACCESS_KEY,
+      secretKey: RUSTFS_SECRET_KEY,
+      method: "PUT",
+      pathname: `/${RUSTFS_BUCKET}/${privateKey}`,
+      body: "private-forgejo-object",
+      contentType: "text/plain",
+    });
+    expect(putPrivate.status).toBe(200);
 
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "foundry-pages-e2e-"));
     try {
       const variants = [
         {
           label: "site",
-          prefix: resolvePagesPrefix({ owner: "foundry-admin", repo: "wiki", kind: "site" }),
+          prefix: resolvePagesPrefix({
+            owner: "foundry-admin",
+            repo: "wiki",
+            kind: "site",
+            pagesBasePrefix: RUSTFS_PAGES_PREFIX,
+          }),
           heading: `Foundry Wiki Site (${suffix})`,
         },
         {
@@ -41,12 +65,17 @@ test.describe("Foundry Pages on RustFS (site / pr / tmp + anonymous access & ifr
             repo: "research",
             kind: "pr",
             ref: `e2e-${suffix}`,
+            pagesBasePrefix: RUSTFS_PAGES_PREFIX,
           }),
           heading: `PR Preview e2e-${suffix}`,
         },
         {
           label: "tmp",
-          prefix: resolvePagesPrefix({ kind: "tmp", ref: `scratch-${suffix}` }),
+          prefix: resolvePagesPrefix({
+            kind: "tmp",
+            ref: `scratch-${suffix}`,
+            pagesBasePrefix: RUSTFS_PAGES_PREFIX,
+          }),
           heading: `Quick Temp Page (${suffix})`,
         },
       ];
@@ -79,20 +108,26 @@ test.describe("Foundry Pages on RustFS (site / pr / tmp + anonymous access & ifr
         expect(res.count).toBe(2);
         expect(res.compressText).toBe("none");
         expect(res.rawBytes).toBe(res.wireBytes);
+
+        // Strip leading `pages/` when constructing the ingress-facing URL (`PAGES_BASE_URL` already points at `/foundry/pages`)
+        const relFromPages = v.prefix.replace(new RegExp(`^${RUSTFS_PAGES_PREFIX}/`), "");
         publishedUrls.push({
           label: v.label,
-          url: `${PAGES_BASE_URL}/${v.prefix}/index.html`,
+          url: `${PAGES_BASE_URL}/${relFromPages}/index.html`,
           heading: v.heading,
         });
       }
 
-      // 1. Verify anonymous bucket listing is denied (s3:GetObject only, no s3:ListBucket)
-      await test.step("verify.bucket-list-denied", async () => {
+      // 1. Verify anonymous bucket listing AND private prefix reads are denied (403)
+      await test.step("verify.single-bucket-isolation", async () => {
         const listResp = await fetch(`${RUSTFS_ENDPOINT}/${RUSTFS_BUCKET}/`);
         expect(listResp.status).toBe(403);
+
+        const privResp = await fetch(`${RUSTFS_ENDPOINT}/${RUSTFS_BUCKET}/${privateKey}`);
+        expect(privResp.status).toBe(403);
       });
 
-      // 2. Load each published page directly in Chromium (HTTP 200, text/html, zero console errors)
+      // 2. Load each published page directly in Chromium (HTTP 200, text/html, raw no-compression, zero console errors)
       const consoleErrors: string[] = [];
       page.on("pageerror", (err) => consoleErrors.push(err.message));
       page.on("console", (msg) => {
@@ -109,7 +144,7 @@ test.describe("Foundry Pages on RustFS (site / pr / tmp + anonymous access & ifr
         });
       }
 
-      // 3. Verify iframe embedding works (as used by wiki/portal embedding foundry-pages)
+      // 3. Verify iframe embedding works (portal/wiki embedding foundry/pages/*)
       await test.step("verify.iframe-embed", async () => {
         const target = publishedUrls[0];
         await page.setContent(

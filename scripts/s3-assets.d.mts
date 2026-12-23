@@ -17,6 +17,7 @@ export function ensureBucket(opts: {
   secretKey: string;
   bucket: string;
   publicRead?: boolean;
+  publicReadPrefix?: string;
 }): Promise<void>;
 
 export function resolvePagesPrefix(opts: {
@@ -25,6 +26,7 @@ export function resolvePagesPrefix(opts: {
   repo?: string;
   kind?: "site" | "branch" | "pr" | "runs" | "tmp";
   ref?: string;
+  pagesBasePrefix?: string;
 }): string;
 
 export function uploadDir(opts: {

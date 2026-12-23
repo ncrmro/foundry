@@ -71,17 +71,19 @@ Real `zfs list -o compression,recordsize,compressratio,used,logicalused` measure
 
 ---
 
-## 2.5. `foundry-pages` Prefix Layout (Pages Separate from Actions + Quick Temp Space)
+## 2.5. Single-Bucket `foundry` + `pages/*` Ingress Routing (No Separate Pages Bucket)
 
-Foundry defaults to **no zipping and no app-layer text compression (`ASSET_COMPRESS_TEXT=none`)** in favor of ZFS `zstd` at rest and Envoy Gateway `zstd`/`br`/`gzip` on the wire. Publishing raw files with explicit MIME types directly to **`foundry-pages`** via [scripts/s3-assets.mjs](../scripts/s3-assets.mjs) keeps static pages separate from Forgejo's private Actions storage (`foundry`), serves browsers/iframes directly through Envoy Gateway, and keeps HAR/ATIF JSON directly queryable by DuckDB `httpfs`.
+Foundry defaults to **one RustFS bucket (`foundry`)** with **no zipping and no app-layer text compression (`ASSET_COMPRESS_TEXT=none`)** in favor of ZFS `zstd` at rest and Envoy Gateway `zstd`/`br`/`gzip` on the wire. Instead of maintaining a separate `foundry-pages` bucket or standalone Pages RustFS instance, the Pages ingress (`HTTPRoute` + downstream OIDC/SSO `SecurityPolicy` + `BackendTrafficPolicy` compression) rewrites `https://pages.foundry.example.internal/<path>` directly to `rustfs:9000/foundry/pages/<path>`.
 
-| Prefix in `foundry-pages` | CLI (`pnpm assets:publish`) | Envoy URL | ILM / Retention |
+The bucket policy grants `s3:GetObject` **strictly on `arn:aws:s3:::foundry/pages/*`** — denying anonymous `s3:ListBucket` and keeping `forgejo/`, `forgejo/packages/`, `cache/`, and `lake/` completely private (verified live in [e2e/tests/pages.spec.ts](../e2e/tests/pages.spec.ts)).
+
+| Prefix in Single Bucket `foundry` | CLI (`pnpm assets:publish`) | Envoy + OIDC Pages URL | ILM / Retention |
 | --- | --- | --- | --- |
-| `<owner>/<repo>/site/` | `--owner <o> --repo <r> --kind site <dir>` | `https://pages.foundry.example.internal/<o>/<r>/` | Durable (main / release publish) |
-| `<owner>/<repo>/branch/<name>/` | `--owner <o> --repo <r> --kind branch --ref <name> <dir>` | `https://pages.foundry.example.internal/<o>/<r>/branch/<name>/` | Ephemeral (`14d` ILM expiry) |
-| `<owner>/<repo>/pr/<num>/` | `--owner <o> --repo <r> --kind pr --ref <num> <dir>` | `https://pages.foundry.example.internal/<o>/<r>/pr/<num>/` | Ephemeral (`14d` ILM expiry or PR close) |
-| `<owner>/<repo>/runs/<run_id>/` | `--owner <o> --repo <r> --kind runs --ref <id> <dir>` | `https://pages.foundry.example.internal/<o>/<r>/runs/<id>/` | Evidence (`14d` NVMe → cold HDD) |
-| `tmp/<slug>/` | `--kind tmp --ref <slug> <dir>` | `https://pages.foundry.example.internal/tmp/<slug>/` | Quick scratch/demo space (`7d` ILM expiry, outside any repo/PR) |
+| `pages/<owner>/<repo>/site/` | `--owner <o> --repo <r> --kind site <dir>` | `https://pages.foundry.example.internal/<o>/<r>/site/` | Durable (main / release publish) |
+| `pages/<owner>/<repo>/branch/<name>/` | `--owner <o> --repo <r> --kind branch --ref <name> <dir>` | `https://pages.foundry.example.internal/<o>/<r>/branch/<name>/` | Ephemeral (`14d` ILM expiry) |
+| `pages/<owner>/<repo>/pr/<num>/` | `--owner <o> --repo <r> --kind pr --ref <num> <dir>` | `https://pages.foundry.example.internal/<o>/<r>/pr/<num>/` | Ephemeral (`14d` ILM expiry or PR close) |
+| `pages/<owner>/<repo>/runs/<run_id>/` | `--owner <o> --repo <r> --kind runs --ref <id> <dir>` | `https://pages.foundry.example.internal/<o>/<r>/runs/<id>/` | Evidence (`14d` NVMe → cold HDD) |
+| `pages/tmp/<slug>/` | `--kind tmp --ref <slug> <dir>` | `https://pages.foundry.example.internal/tmp/<slug>/` | Quick scratch/demo space (`7d` ILM expiry, outside any repo/PR) |
 
 ---
 
