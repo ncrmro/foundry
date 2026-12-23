@@ -7,7 +7,7 @@ Declarative Forgejo + Actions stack, portable LCD workflows (`ATIF-v1.8` / `eval
 - [CONTRIBUTING.md](CONTRIBUTING.md) — Human contributor guide, local verification gates, and conventions (mirrors the auto-read agent contract in [AGENTS.md](AGENTS.md))
 - [docs/rfc-2119-requirements.md](docs/rfc-2119-requirements.md) — Core RFC 2119 requirements contract
 - [docs/action-platforms.md](docs/action-platforms.md) — Portable Lowest-Common-Denominator (LCD) Actions architecture & platform matrix
-- [docs/usecases/](docs/usecases/README.md) — Standalone monotonic `USC-NNNN` use-case specifications
+- [docs/usecases/](docs/usecases/) — Standalone monotonic `USC-NNNN` use-case specifications
 - [docs/runbook.md](docs/runbook.md) — Grafana/Mimir OTEL queries, Keystone-agnostic Envoy AI Gateway / Codex / Kueue manifests, A/B measurement protocol, and DuckDB `httpfs` RustFS queries
 - [docs/storage.md](docs/storage.md) — Single-bucket RustFS, ZFS compression ratios, Envoy edge compression, and OpenZFS 2.4 Fast Dedup guidance
 - [docs/ci-limits.md](docs/ci-limits.md) — Runner right-sizing matrix and CI resource budgets

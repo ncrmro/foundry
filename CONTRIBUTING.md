@@ -15,7 +15,7 @@ Welcome to Foundry — a narrow, host-agnostic reference distribution for self-h
 Every new capability must be documented before merging:
 1. Assign the next monotonic zero-padded identifier (`USC-0012`, `USC-0013`, … — never renumber or reuse an ID).
 2. Create `docs/usecases/USC-NNNN-<slug>.md` headed `# USC-NNNN: <Title>` covering the trigger/flow, storage & security boundaries, and operational value.
-3. Register the new `USC-NNNN` entry in [`docs/usecases/README.md`](docs/usecases/README.md) and the Use Cases table in [`README.md`](README.md).
+3. Register the new `USC-NNNN` entry in the Use Cases table in [`README.md`](README.md).
 4. Record significant engineering milestones or benchmark results as timestamped notes under [`docs/changelog/`](docs/changelog/).
 
 ## 3. Local Verification Gates
