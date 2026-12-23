@@ -64,3 +64,29 @@ docker buildx build \
 ### B. Standardized LCD Actions Catalog for Foundry
 - **Already standardized in Foundry:** `research-dag.yaml`, `code-reaper.yaml`, `adversarial-prompt-review.yaml`, `workshop-release.yaml`, `marketing-release.yaml`, and `.github/workflows/release.yml` (moving `alpha` + `git-cliff` Release PR).
 - **Next 4 to standardize across all fleet repos:** `pages-publish.yaml` (`ubuntu-slim` → `foundry/pages/*`), `buildx-oci.yaml` (`type=s3` → `foundry/cache/buildx`), `nix-build-and-cache.yaml` (`foundry/cache/nix`), and `repos-audit.yaml` (`ubuntu-slim` drift check).
+
+---
+
+## 4. Disk Write Reduction & Single-Asset DAG Reuse (NVMe TBW Protection)
+
+Minimizing total bytes written to NVMe (TBW) is a primary Foundry design metric alongside CPU and RAM:
+
+| Write-Amplification Source | Pre-Foundry Pattern | Post-Foundry Pattern | Disk Write Reduction |
+| --- | --- | --- | --- |
+| **Multi-stage DAG LFS / artifact handoff** | Each stage re-zips, re-uploads, and re-extracts the same screenshot/LFS bundle across `k` stages (`k = 5–6`) | **Write once** to `foundry/pages/<owner>/<repo>/runs/<id>/`; pass only a `~120 B` `{ url, sha256 }` pointer through all downstream stages (B4, B6, PR comment, DuckDB) | **`~5×–6×` fewer writes (`−80%` to `−83%`)** per multi-stage DAG |
+| **Playwright HAR capture** | Embedded Base64 response bodies (`4.7 MB`/HAR, `24.0 MB`/suite) + zip archive | `recordHar: { mode: "minimal", content: "omit" }` + raw upload (`ASSET_COMPRESS_TEXT=none`) | **`78×` fewer HAR bytes written** (`4.7 MB → 60 KB`) |
+| **PostgreSQL on ZFS** | Default `128K` `recordsize` rewriting full 128 KiB blocks for 8 KiB DB pages | Dedicated `postgres-data` PVC at **`recordsize=8K`**, `lz4` | **Up to `16×` lower ZFS write amplification** on WAL/page updates |
+| **Cache churn & ZFS snapshots** | Ephemeral caches on snapshot-backed PVCs pinning deleted blocks | **`-nosnap`** ZFS datasets (`recordsize=1M`, `compression=off`) for `cache/` + `mirror/` | Zero snapshot CoW retention on expired Buildx/Nix/OCI blobs |
+| **Cluster container pulls** | Every node independently writes pulled upstream layers | **Spegel P2P** + `registry:3.0.0` pull-through mirror | Eliminates redundant WAN/mirror re-writes across sibling nodes |
+
+**Target PromQL Metrics (Track Before vs. After Cutover):**
+```promql
+# 1. Daily NVMe bytes written per host/device (TBW burn rate)
+sum by (instance, device) (increase(node_disk_written_bytes_total{device=~"nvme.*"}[24h]))
+
+# 2. Daily CI runner + RustFS container filesystem writes
+sum by (namespace, pod) (increase(container_fs_writes_bytes_total{namespace=~"forgejo|forgejo-action-runners|foundry"}[24h]))
+
+# 3. Single-asset DAG write-amplification target: <= 1.2x canonical asset bytes across all stages
+```
+
