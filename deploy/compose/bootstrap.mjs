@@ -198,7 +198,7 @@ async function main() {
     `export ASSET_COMPRESS_TEXT="none"`,
     `export BUILDX_CACHE_DRIVER="s3"`,
     `export BUILDX_CACHE_FROM="type=s3,region=us-east-1,bucket=foundry,prefix=cache/buildx,endpoint_url=${rustfsEndpoint},use_path_style=true,access_key_id=${rustfsAccessKey},secret_access_key=${rustfsSecretKey}"`,
-    `export BUILDX_CACHE_TO="type=s3,region=us-east-1,bucket=foundry,prefix=cache/buildx,endpoint_url=${rustfsEndpoint},use_path_style=true,access_key_id=${rustfsAccessKey},secret_access_key=${rustfsSecretKey},mode=max,compression=zstd"`,
+    `export BUILDX_CACHE_TO="type=s3,region=us-east-1,bucket=foundry,prefix=cache/buildx,endpoint_url=${rustfsEndpoint},use_path_style=true,access_key_id=${rustfsAccessKey},secret_access_key=${rustfsSecretKey},mode=max,compression=uncompressed"`,
   ];
 
   for (const user of identities.users) {
