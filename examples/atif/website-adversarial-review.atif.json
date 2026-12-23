@@ -1,0 +1,63 @@
+{
+  "schema_version": "ATIF-v1.8",
+  "session_id": "b4-website-adversarial-review-v0.1.0-oracle",
+  "agent": {
+    "name": "foundry-adversarial-reviewer",
+    "version": "0.1.0",
+    "model_name": "oracle"
+  },
+  "steps": [
+    {
+      "step_id": 1,
+      "timestamp": "2026-12-23T01:15:00Z",
+      "source": "user",
+      "message": "Adversarially review frozen website release v0.1.0 using canonical pointer-only screenshot assets (zero Base64 duplication). Return strict JSON {verdict, blocking_findings[]}."
+    },
+    {
+      "step_id": 2,
+      "timestamp": "2026-12-23T01:15:01Z",
+      "source": "agent",
+      "model_name": "oracle",
+      "message": "{\"verdict\":\"REQUEST_CHANGES\",\"blocking_findings\":[{\"category\":\"overflow\",\"evidence\":\"390px mobile viewport overflows horizontally (scrollWidth=520 > innerWidth=390)\"}]}",
+      "metrics": {
+        "prompt_tokens": 210,
+        "completion_tokens": 42
+      }
+    },
+    {
+      "step_id": 3,
+      "timestamp": "2026-12-23T01:15:01Z",
+      "source": "system",
+      "message": "Oracle PASS (B4-website-adversarial-review): clean FPR=0.0, seeded-defect TPR=1.0, canonical asset pointer reused with zero copy"
+    }
+  ],
+  "final_metrics": {
+    "total_prompt_tokens": 210,
+    "total_completion_tokens": 42,
+    "total_cost_usd": 0,
+    "total_steps": 3
+  },
+  "extra": {
+    "benchmark": "B4-website-adversarial-review",
+    "release_tag": "v0.1.0",
+    "canonical_assets": [
+      {
+        "variant": "clean",
+        "viewport": "1280x800",
+        "url": "http://127.0.0.1:9000/foundry-pages/b4/v0.1.0/assets/clean-desktop.png",
+        "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+        "storage_copies": 1
+      },
+      {
+        "variant": "seeded-defect",
+        "viewport": "390x844",
+        "url": "http://127.0.0.1:9000/foundry-pages/b4/v0.1.0/assets/seeded-defect-mobile.png",
+        "sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+        "storage_copies": 1
+      }
+    ],
+    "defect_recall_tpr": 1,
+    "clean_false_positive_rate": 0,
+    "schema_valid": true
+  }
+}

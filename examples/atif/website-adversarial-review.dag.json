@@ -1,0 +1,35 @@
+{
+  "schema": "eval-dag-v1",
+  "v": 1,
+  "eval_id": "B4-website-adversarial-review-v0.1.0",
+  "issue": "foundry-admin/wiki#1",
+  "data_boundary": "self-hosted-only",
+  "stages": [
+    {
+      "id": "release.pin",
+      "run": "website-adversarial-review.eval.spec.ts#pin",
+      "artifact": "s3://foundry-pages/b4/v0.1.0/release-pin.json",
+      "emits": "tag=v0.1.0,asset_dedup=sha256-pointer",
+      "depends_on": []
+    },
+    {
+      "id": "capture.browser",
+      "run": "website-adversarial-review.eval.spec.ts#capture",
+      "artifact": "s3://foundry-pages/b4/v0.1.0/assets/clean-desktop.png",
+      "emits": "variants=[clean,seeded-defect],pointer_only=true,har_content=omit",
+      "depends_on": ["release.pin"]
+    },
+    {
+      "id": "review.oracle",
+      "run": "website-adversarial-review.eval.spec.ts#review[oracle]",
+      "artifact": "s3://foundry-pages/b4/v0.1.0/reviews/oracle.atif.json",
+      "depends_on": ["capture.browser"]
+    },
+    {
+      "id": "grade.discriminability",
+      "run": "website-adversarial-review.eval.spec.ts#grade",
+      "artifact": "s3://foundry-pages/b4/v0.1.0/scorecard.json",
+      "depends_on": ["review.oracle"]
+    }
+  ]
+}
