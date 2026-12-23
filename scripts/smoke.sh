@@ -12,11 +12,11 @@ REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$REPO_ROOT"
 
 echo "==> 1. Tearing down local Compose volumes for clean cold start..."
-docker compose -f deploy/compose/compose.yaml down -v --remove-orphans
+docker compose -f compose/compose.yaml down -v --remove-orphans
 rm -f .local/dev-auth.env .local/storage-state.json
 
 echo "==> 2. Bootstrapping fresh stack..."
-./deploy/compose/bootstrap.mjs
+./compose/bootstrap.mjs
 # shellcheck disable=SC1091
 source .local/dev-auth.env
 

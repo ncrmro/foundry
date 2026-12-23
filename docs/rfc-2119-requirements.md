@@ -4,7 +4,7 @@ The key words **MUST**, **MUST NOT**, **SHOULD**, and **MAY** in this document a
 
 ## Stack & Authentication
 
-1. **Idempotent Bootstrap:** `deploy/compose/bootstrap.mjs` **MUST** converge a working Forgejo instance, rootless Actions runner, and reconciled repositories in one idempotent command, storing local credentials only in a gitignored `0600` file.
+1. **Idempotent Bootstrap:** `compose/bootstrap.mjs` **MUST** converge a working Forgejo instance, rootless Actions runner, and reconciled repositories in one idempotent command, storing local credentials only in a gitignored `0600` file.
 2. **No Reverse-Proxy Auth Bypass:** Forgejo **MUST** enforce standard password/token authentication across both Compose and Kubernetes (Playwright uses `storageState` password login) so Actions runner workloads **MUST NOT** have any unauthenticated admin path.
 
 ## Declarative Reconciler
@@ -12,7 +12,7 @@ The key words **MUST**, **MUST NOT**, **SHOULD**, and **MAY** in this document a
 3. **Single Source of Truth:** `config/repos.json` (symlinked to `deploy/k8s/base/files/repos.json`) **MUST** be the sole declaration of managed repositories, files (including `CODEOWNERS` and issue templates), and branch protection—consumed without drift by Compose, Kubernetes, and E2E.
 4. **Idempotency & Non-Destructiveness:** `--mode reconcile` **MUST** converge declared state with zero writes on a second pass and **MUST NOT** delete undeclared repositories or overwrite unmanaged files.
 5. **Read-Only Audit Contract:** `--mode audit` **MUST NOT** mutate state and **MUST** exit `0` when in sync, `2` on drift, and `1` on operational error.
-6. **Zero-Dependency Runtime:** `scripts/reconcile-repos.mjs` and `deploy/compose/bootstrap.mjs` **MUST** use only the Node.js standard library.
+6. **Zero-Dependency Runtime:** `scripts/reconcile-repos.mjs` and `compose/bootstrap.mjs` **MUST** use only the Node.js standard library.
 
 ## E2E & Evidence
 

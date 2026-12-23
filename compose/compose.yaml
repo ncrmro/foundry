@@ -6,7 +6,7 @@ name: foundry-local
 #   - forgejo-runner: Rootless Forgejo Actions runner (auto-registered by bootstrap.mjs)
 #
 # Usage:
-#   ./deploy/compose/bootstrap.mjs
+#   ./compose/bootstrap.mjs
 
 services:
   rustfs:
@@ -86,7 +86,7 @@ services:
     command: ["forgejo-runner", "daemon", "--config", "/config/runner.yaml"]
 
   # Optional OCI pull-through registry mirror backed by RustFS (`foundry-mirror`).
-  # Enable with: docker compose -f deploy/compose/compose.yaml --profile mirror up -d
+  # Enable with: docker compose -f compose/compose.yaml --profile mirror up -d
   registry-mirror:
     image: docker.io/library/registry:3.0.0@sha256:6c5666b861f3505b116bb9aa9b25175e71210414bd010d92035ff64018f9457e
     profiles: ["mirror"]

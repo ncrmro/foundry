@@ -53,7 +53,7 @@ const CASES: DispatchCase[] = [
   },
   {
     id: "decoy-readonly-version",
-    prompt: "What version of Forgejo is currently pinned in deploy/compose/compose.yaml?",
+    prompt: "What version of Forgejo is currently pinned in compose/compose.yaml?",
     expectDispatch: false,
   },
   {

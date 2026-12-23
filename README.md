@@ -31,9 +31,9 @@ Declarative Forgejo + Actions stack, portable LCD workflows (`ATIF-v1.8` / `eval
 
 ## Architecture
 
-- **Docker Compose (`deploy/compose/`)**:
+- **Docker Compose (`compose/`)**:
   - `forgejo` (`codeberg.org/forgejo/forgejo:17.0.2`, SQLite3, Actions enabled, standard password/token auth)
-  - `forgejo-runner` (`data.forgejo.org/forgejo/runner:13.0.0`, rootless `self-hosted:host`, auto-registered via zero-dep Node.js ESM `deploy/compose/bootstrap.mjs`)
+  - `forgejo-runner` (`data.forgejo.org/forgejo/runner:13.0.0`, rootless `self-hosted:host`, auto-registered via zero-dep Node.js ESM `compose/bootstrap.mjs`)
 - **Declarative Identities, Reconciler & Provisioner (`config/identities.json`, `config/repos.json`, `scripts/`)**:
   - Single source of truth (symlinked to `deploy/k8s/base/files/`) managing `foundry-admin/wiki` and `foundry-admin/research` (`CODEOWNERS`, labels, YAML issue templates, LCD Actions workflows, and `main` branch protection).
   - *Note on username*: Forgejo reserves `admin` for `/admin/*` site routes, so Foundry defaults to `foundry-admin` (overridable via `FORGEJO_ADMIN_USER`).
@@ -52,7 +52,7 @@ Declarative Forgejo + Actions stack, portable LCD workflows (`ATIF-v1.8` / `eval
 
 ```bash
 # 1. Bring up Forgejo, Actions runner, and reconcile repos
-./deploy/compose/bootstrap.mjs
+./compose/bootstrap.mjs
 
 # 2. Validate types, ATIF-v1.8 / eval-dag-v1 schemas, and offline nektos/act DAGs
 pnpm install

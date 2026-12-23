@@ -15,7 +15,7 @@ import { fileURLToPath } from 'node:url';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const MANIFEST_PATH = join(ROOT, 'deploy/images.json');
-const SCAN_DIRS = ['deploy', 'examples'];
+const SCAN_DIRS = ['deploy', 'compose', 'examples'];
 
 function parseArgs(argv) {
   const opts = { check: false, bom: false, mirror: false, attest: false, dryRun: false, release: null, owner: null, out: null };

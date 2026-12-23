@@ -4,7 +4,7 @@
   "version": "0.1.0",
   "packageManager": "pnpm@12.28.0",
   "scripts": {
-    "bootstrap": "node deploy/compose/bootstrap.mjs",
+    "bootstrap": "node compose/bootstrap.mjs",
     "assets:publish": "node scripts/s3-assets.mjs",
     "assets:port": "node scripts/port-run-assets.mjs",
     "bench:cache": "node scripts/bench-cache-compression.mjs",

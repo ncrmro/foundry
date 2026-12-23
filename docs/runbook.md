@@ -908,7 +908,7 @@ echo "${FORGEJO_TOKEN}" | docker login 127.0.0.1:3000 -u foundry-admin --passwor
 pnpm bench:cache
 
 # 4. (Optional) Start the local pull-through OCI mirror (docker.io -> RustFS `foundry-mirror`)
-docker compose -f deploy/compose/compose.yaml --profile mirror up -d
+docker compose -f compose/compose.yaml --profile mirror up -d
 curl -sS -D - -o /dev/null http://127.0.0.1:5000/v2/ | grep -iE '^(HTTP/|Docker-Distribution-Api-Version:)'
 ```
 

@@ -137,12 +137,12 @@ A live `curl` probe against an Envoy-fronted Forgejo HTML page (`76,854 B`) acro
 ### A. 3-Layer OCI Stack (Zero Storage Sprawl)
 1. **Node-to-Node P2P (Spegel DaemonSet):** Shares warm container layers between sibling Kubernetes nodes over cluster LAN/VPN with zero RustFS traffic.
    - *Containerd `2.4.1` regression rule:* Configure `snapshotter = "zfs"`, retained compressed content, and registry mirror paths under the v4 `io.containerd.cri.v1.images` table (legacy v2 CRI tables can silently fall back to `overlayfs`).
-2. **Pull-Through Mirror (`registry:3.0.0` → `foundry-mirror`):** Proxies `docker.io`, `ghcr.io`, `quay.io`, `gcr.io`, and `registry.k8s.io` into RustFS (`5d` hot → `120d` cold expiry). Locally enabled via `docker compose -f deploy/compose/compose.yaml --profile mirror up -d`.
+2. **Pull-Through Mirror (`registry:3.0.0` → `foundry-mirror`):** Proxies `docker.io`, `ghcr.io`, `quay.io`, `gcr.io`, and `registry.k8s.io` into RustFS (`5d` hot → `120d` cold expiry). Locally enabled via `docker compose -f compose/compose.yaml --profile mirror up -d`.
 3. **First-Party Registry (Forgejo OCI → `foundry-registry`):** Isolates org packages and release images from Git/LFS (`foundry`).
 
 ### B. Why `type=gha` Breaks on Forgejo Actions & Why `type=s3` Is the Default
 - **v1 sunset vs. Twirp v2 mismatch:** BuildKit `>= v0.20` / Buildx `>= v0.21` (`docker/build-push-action@v6+`) require GitHub's Cache Service v2 (`ACTIONS_RESULTS_URL` + Twirp SAS). Forgejo's runner cache server implements legacy v1 (`ACTIONS_CACHE_URL`) and stores blobs on runner-local disk (`0%` hit rate across ephemeral K8s runner pods).
-- **Foundry default:** `deploy/compose/bootstrap.mjs` exports `BUILDX_CACHE_DRIVER=s3`, `BUILDX_CACHE_FROM`, and `BUILDX_CACHE_TO` targeting `foundry/cache/buildx` (`use_path_style=true,mode=max,compression=uncompressed` — zero client compression CPU on LAN/cluster writes, letting ZFS `zstd` compress transparently on RustFS; opt into `compression=zstd` only for WAN builders). Use `type=registry` (`foundry/forgejo/packages/`) only when a job cannot hold S3 credentials and must authenticate solely via `FORGEJO_TOKEN`. Both require `driver: docker-container` or `kubernetes`.
+- **Foundry default:** `compose/bootstrap.mjs` exports `BUILDX_CACHE_DRIVER=s3`, `BUILDX_CACHE_FROM`, and `BUILDX_CACHE_TO` targeting `foundry/cache/buildx` (`use_path_style=true,mode=max,compression=uncompressed` — zero client compression CPU on LAN/cluster writes, letting ZFS `zstd` compress transparently on RustFS; opt into `compression=zstd` only for WAN builders). Use `type=registry` (`foundry/forgejo/packages/`) only when a job cannot hold S3 credentials and must authenticate solely via `FORGEJO_TOKEN`. Both require `driver: docker-container` or `kubernetes`.
 
 ---
 

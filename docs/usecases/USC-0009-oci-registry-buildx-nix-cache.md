@@ -8,7 +8,7 @@ Rather than running disconnected image caches, Foundry consolidates OCI distribu
 
 1. **Layer 1 — Node-to-Node P2P Cache (Spegel DaemonSet):** Shares already-pulled image layers directly between sibling Kubernetes nodes over cluster LAN/VPN with zero RustFS I/O.
    - *Empirical containerd 2.4.1 note:* When running containerd with ZFS snapshotters + Spegel, configure `snapshotter = "zfs"`, retained compressed content, and registry mirror paths explicitly under the v4 `io.containerd.cri.v1.images` plugin table (legacy v2 CRI tables can silently fall back to `overlayfs` on upgrade). Verified bidirectionally in a 2-node anonymized study (`140 B`–`2.21 MB` layers, SHA-256 matched, peer-request counter `1 → 6` on fresh pod pulls).
-2. **Layer 2 — Multi-Upstream Pull-Through Mirror (`registry:3.0.0` → `foundry-mirror`):** One shared `config.yml` (`storage.redirect.disable: true`, `proxy.ttl: 0`) + per-container env overrides proxying all 5 major upstreams (`docker.io :5000`, `ghcr.io :5001`, `quay.io :5002`, `gcr.io :5003`, `registry.k8s.io :5004`) into RustFS. Locally enabled via `docker compose -f deploy/compose/compose.yaml --profile mirror up -d`.
+2. **Layer 2 — Multi-Upstream Pull-Through Mirror (`registry:3.0.0` → `foundry-mirror`):** One shared `config.yml` (`storage.redirect.disable: true`, `proxy.ttl: 0`) + per-container env overrides proxying all 5 major upstreams (`docker.io :5000`, `ghcr.io :5001`, `quay.io :5002`, `gcr.io :5003`, `registry.k8s.io :5004`) into RustFS. Locally enabled via `docker compose -f compose/compose.yaml --profile mirror up -d`.
 3. **Layer 3 — First-Party Forgejo OCI Registry (`foundry-registry`):** Forgejo `17.0.2` stores first-party images and packages in `FORGEJO__storage.packages__MINIO_BUCKET=foundry-registry`, isolated from Git/LFS (`foundry`) and DuckDB Parquet (`foundry-lake`).
 
 ### B. Compression & Presigned-URL Evaluation (ZFS-In + Envoy-Out vs. Pre-Compressed Direct)
@@ -50,7 +50,7 @@ Workflows ported from GitHub Actions that use `cache-from: type=gha` / `cache-to
 2. **Runner-Local Disk Coupling:** `forgejo-runner`'s built-in cache persists blobs to local `runner_data`, yielding 0% hit rate across ephemeral Kubernetes runner pods.
 3. **Opaque 10 GB Ceiling:** No per-repo lifecycle control or S3 observability.
 
-**Foundry Default (`type=s3` in Compose & K8s):** `deploy/compose/bootstrap.mjs` exports `BUILDX_CACHE_DRIVER=s3`, `BUILDX_CACHE_FROM`, and `BUILDX_CACHE_TO` pointing at `foundry-cache/buildx` (`use_path_style=true,mode=max,compression=zstd`). Fall back to `type=registry` (`foundry-registry`) only when a workflow cannot receive S3 credentials and must authenticate strictly via `FORGEJO_TOKEN`. Both require `driver: docker-container` or `kubernetes`.
+**Foundry Default (`type=s3` in Compose & K8s):** `compose/bootstrap.mjs` exports `BUILDX_CACHE_DRIVER=s3`, `BUILDX_CACHE_FROM`, and `BUILDX_CACHE_TO` pointing at `foundry-cache/buildx` (`use_path_style=true,mode=max,compression=zstd`). Fall back to `type=registry` (`foundry-registry`) only when a workflow cannot receive S3 credentials and must authenticate strictly via `FORGEJO_TOKEN`. Both require `driver: docker-container` or `kubernetes`.
 
 ### E. Nix Binary Cache & Attic Evolution (Anonymized Production Eval)
 
