@@ -40,10 +40,21 @@ GROUP BY 1, 2
 ORDER BY 1, 2;
 ```
 
-## Example DAG & Playwright Verification
+## Example DAG, S3 Layout & Playwright Proof
+
+Every eval is anchored to a monotonic Forgejo issue (`#N` → `EV-NNNN`, per [`USC-0012`](USC-0012-monotonic-artifact-prefixes.md)) and writes to an append-only RustFS layout:
+
+```text
+s3://foundry/pages/<owner>/<repo>/evals/EV-NNNN/
+├── runs/<wave>/<model>/{baseline,skill}/atif.json   # uncompressed ATIF-v1.8 per wave
+├── snapshots/EV-NNNN.parquet                        # DuckDB (eval_id, wave, model) ablation-lift grain
+└── index.html                                       # self-contained S3 eval review proof
+```
 
 - **Example DAG for Foundry's own skills:** [`examples/atif/foundry-skill-ablation.dag.json`](../../examples/atif/foundry-skill-ablation.dag.json)
-- **End-to-end Playwright verification:** [`e2e/tests/skill-ablation-models.eval.spec.ts`](../../e2e/tests/skill-ablation-models.eval.spec.ts) — commits an initial model roster (`model-a`, `model-b`) to Forgejo, runs the skill ablation, appends a newly released model (`model-c`) in a follow-up commit, re-runs the eval, and verifies all ATIF artifacts in RustFS directly with DuckDB.
+- **End-to-end Playwright proof:** [`e2e/tests/skill-ablation-models.eval.spec.ts`](../../e2e/tests/skill-ablation-models.eval.spec.ts) — mints `EV-NNNN`, runs Wave 1 + Wave 2 across models, computes the `(eval_id, wave, model)` DuckDB ablation-lift feature table into `snapshots/EV-NNNN.parquet`, publishes `index.html` to RustFS, and verifies the rendered proof in Playwright:
+
+![Published S3 EV-NNNN skill ablation proof rendered in Playwright](../assets/readme/eval-ablation-proof.png)
 
 ## Storage & Security Boundaries
 

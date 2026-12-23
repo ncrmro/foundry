@@ -51,6 +51,16 @@ interface DuckDbAblationRow {
   avg_tokens: number;
 }
 
+interface DuckDbGrainFeatureRow {
+  eval_id: string;
+  wave: number;
+  model: string;
+  baseline_pass_rate: number;
+  skill_pass_rate: number;
+  ablation_lift_pp: number;
+  token_delta: number;
+}
+
 async function createTrackingIssue(opts: {
   baseUrl: string;
   token: string;
@@ -221,9 +231,24 @@ function renderEvalReviewHtml(opts: {
   issueUrl: string;
   skillName: string;
   parquetKey: string;
+  grainRows: DuckDbGrainFeatureRow[];
   rows: DuckDbAblationRow[];
   generatedAt: string;
 }): string {
+  const grainTableRows = opts.grainRows
+    .map(
+      (g) => `
+      <tr>
+        <td><code>${g.eval_id}</code></td>
+        <td>Wave ${g.wave}</td>
+        <td><code>${g.model}</code></td>
+        <td>${Math.round(g.baseline_pass_rate * 100)}%</td>
+        <td>${Math.round(g.skill_pass_rate * 100)}%</td>
+        <td><span class="badge ${g.ablation_lift_pp > 0 ? "skill" : "baseline"}">${g.ablation_lift_pp >= 0 ? "+" : ""}${g.ablation_lift_pp} pp</span></td>
+        <td>${g.token_delta >= 0 ? "+" : ""}${Math.round(g.token_delta)}</td>
+      </tr>`
+    )
+    .join("");
   const tableRows = opts.rows
     .map(
       (r) => `
@@ -242,26 +267,35 @@ function renderEvalReviewHtml(opts: {
   <meta charset="utf-8" />
   <title>${opts.evalId} — Foundry Skill Ablation Review</title>
   <style>
-    body { font-family: system-ui, -apple-system, sans-serif; max-width: 880px; margin: 2rem auto; padding: 0 1rem; color: #18181b; }
+    body { font-family: system-ui, -apple-system, sans-serif; max-width: 920px; margin: 2rem auto; padding: 0 1.25rem; color: #18181b; background: #fff; }
     h1 { font-size: 1.5rem; margin-bottom: 0.25rem; }
-    .meta { color: #52525b; font-size: 0.9rem; margin-bottom: 1.5rem; }
-    table { width: 100%; border-collapse: collapse; margin-top: 1rem; }
-    th, td { text-align: left; padding: 0.6rem 0.75rem; border-bottom: 1px solid #e4e4e7; }
-    th { background: #fafafa; font-size: 0.85rem; text-transform: uppercase; letter-spacing: 0.03em; }
+    h2 { font-size: 1.05rem; margin-top: 1.75rem; margin-bottom: 0.5rem; color: #27272a; }
+    .meta { color: #52525b; font-size: 0.9rem; margin-bottom: 1.25rem; line-height: 1.5; }
+    table { width: 100%; border-collapse: collapse; margin-top: 0.5rem; }
+    th, td { text-align: left; padding: 0.55rem 0.7rem; border-bottom: 1px solid #e4e4e7; font-size: 0.92rem; }
+    th { background: #fafafa; font-size: 0.8rem; text-transform: uppercase; letter-spacing: 0.03em; }
     .badge { padding: 0.15rem 0.5rem; border-radius: 999px; font-size: 0.8rem; font-weight: 600; }
     .badge.skill { background: #dcfce7; color: #166534; }
     .badge.baseline { background: #f4f4f5; color: #3f3f46; }
   </style>
 </head>
 <body>
-  <h1>${opts.evalId}: Foundry Skill Ablation Review</h1>
+  <h1>${opts.evalId}: Foundry Skill Ablation Proof</h1>
   <div class="meta">
     Skill: <code>${opts.skillName}</code> ·
     Tracking issue: <a href="${opts.issueUrl}">${opts.evalId}</a> ·
-    DuckDB Snapshot: <code>s3://${RUSTFS_BUCKET}/${opts.parquetKey}</code> ·
+    DuckDB Feature Snapshot: <code>s3://${RUSTFS_BUCKET}/${opts.parquetKey}</code> ·
     Generated: ${opts.generatedAt}
   </div>
-  <table>
+  <h2>DuckDB Feature Grain: <code>(eval_id, wave, model)</code> — Ablation Lift</h2>
+  <table id="grain-features">
+    <thead>
+      <tr><th>Eval ID</th><th>Wave</th><th>Model</th><th>Baseline</th><th>Skill</th><th>Ablation Lift</th><th>Token Delta</th></tr>
+    </thead>
+    <tbody>${grainTableRows}</tbody>
+  </table>
+  <h2>Per-Arm Summary (from RustFS ATIF-v1.8)</h2>
+  <table id="arm-summary">
     <thead>
       <tr><th>Model</th><th>Arm</th><th>Trials</th><th>Pass Rate</th><th>Avg Tokens</th></tr>
     </thead>
@@ -434,7 +468,53 @@ test.describe("USC-0015: Automated Skill Ablation & Publishable S3 Eval Review T
 
     expect(rows).toHaveLength(allModelIds.length * 2);
 
-    // Materialize Parquet snapshot and upload to RustFS EV-NNNN/snapshots/EV-NNNN.parquet
+    // Compute DuckDB feature table at the (eval_id, wave, model) grain showing ablation lift
+    const grainQuery = `
+      WITH base AS (
+        SELECT
+          extra->>'$.eval_id' AS eval_id,
+          CAST(extra->>'$.model_wave' AS INT) AS wave,
+          agent->>'$.model_name' AS model,
+          extra->>'$.ablation_arm' AS arm,
+          CASE WHEN CAST(extra->>'$.oracle_passed' AS BOOLEAN) THEN 1.0 ELSE 0.0 END AS passed,
+          CAST(final_metrics->>'$.total_prompt_tokens' AS DOUBLE)
+            + CAST(final_metrics->>'$.total_completion_tokens' AS DOUBLE) AS tokens
+        FROM read_json(
+          '${s3Glob}',
+          format = 'auto',
+          columns = {agent: 'JSON', final_metrics: 'JSON', extra: 'JSON'}
+        )
+      )
+      SELECT
+        eval_id,
+        wave,
+        model,
+        AVG(CASE WHEN arm = 'baseline' THEN passed END) AS baseline_pass_rate,
+        AVG(CASE WHEN arm = 'skill' THEN passed END) AS skill_pass_rate,
+        ROUND((AVG(CASE WHEN arm = 'skill' THEN passed END) - AVG(CASE WHEN arm = 'baseline' THEN passed END)) * 100.0, 1) AS ablation_lift_pp,
+        ROUND(AVG(CASE WHEN arm = 'skill' THEN tokens END) - AVG(CASE WHEN arm = 'baseline' THEN tokens END), 0) AS token_delta
+      FROM base
+      GROUP BY 1, 2, 3
+      ORDER BY 2, 3;
+    `;
+    const rawGrainLines = execFileSync(
+      "duckdb",
+      ["-jsonlines", "-c", `.read ${sqlInit}`, "-c", grainQuery],
+      { encoding: "utf-8" }
+    );
+    const grainRows = rawGrainLines
+      .trim()
+      .split(/\r?\n/)
+      .filter((line) => line.trim().startsWith("{"))
+      .map((line) => JSON.parse(line) as Record<string, unknown>)
+      .filter((obj) => typeof obj.eval_id === "string" && typeof obj.model === "string") as unknown as DuckDbGrainFeatureRow[];
+
+    expect(grainRows).toHaveLength(allModelIds.length);
+    for (const g of grainRows) {
+      expect(g.ablation_lift_pp).toBeGreaterThanOrEqual(0);
+    }
+
+    // Materialize grain-feature Parquet snapshot and upload to RustFS EV-NNNN/snapshots/EV-NNNN.parquet
     const tmpParquet = path.join(os.tmpdir(), `${evalId}-${runId}.parquet`);
     const parquetKey = `${evalS3Base}/snapshots/${evalId}.parquet`;
     try {
@@ -444,7 +524,7 @@ test.describe("USC-0015: Automated Skill Ablation & Publishable S3 Eval Review T
           "-c",
           `.read ${sqlInit}`,
           "-c",
-          `COPY (${query.replace(/;\s*$/, "")}) TO '${tmpParquet}' (FORMAT PARQUET);`,
+          `COPY (${grainQuery.replace(/;\s*$/, "")}) TO '${tmpParquet}' (FORMAT PARQUET);`,
         ],
         { encoding: "utf-8" }
       );
@@ -463,12 +543,13 @@ test.describe("USC-0015: Automated Skill Ablation & Publishable S3 Eval Review T
       if (fs.existsSync(tmpParquet)) fs.unlinkSync(tmpParquet);
     }
 
-    // 5. Publish self-contained S3 HTML eval review template for human inspection
+    // 5. Publish self-contained S3 HTML eval review proof for human inspection
     const reviewHtml = renderEvalReviewHtml({
       evalId,
       issueUrl: issue.html_url,
       skillName,
       parquetKey,
+      grainRows,
       rows,
       generatedAt: new Date().toISOString(),
     });
@@ -484,16 +565,21 @@ test.describe("USC-0015: Automated Skill Ablation & Publishable S3 Eval Review T
     });
     expect(putHtml.status).toBeLessThan(300);
 
-    // 6. Verify the published S3 eval review template renders cleanly in Playwright
+    // 6. Verify the published S3 eval review proof renders cleanly in Playwright & capture proof snapshot
     void fj;
     const reviewUrl = `${RUSTFS_ENDPOINT}/${RUSTFS_BUCKET}/${reviewKey}`;
     const res = await page.goto(reviewUrl, { waitUntil: "domcontentloaded" });
     expect(res?.status()).toBe(200);
     await expect(page.locator("h1")).toContainText(evalId);
+    await expect(page.locator("#grain-features")).toContainText("+100 pp");
     for (const modelId of allModelIds) {
-      await expect(page.locator("table")).toContainText(modelId);
+      await expect(page.locator("#grain-features")).toContainText(modelId);
+      await expect(page.locator("#arm-summary")).toContainText(modelId);
     }
-    await expect(page.locator("table")).toContainText("baseline");
-    await expect(page.locator("table")).toContainText("skill");
+    if (process.env.CAPTURE_PROOF_SCREENSHOT === "1") {
+      const proofPath = path.join(REPO_ROOT, "docs", "assets", "readme", "eval-ablation-proof.png");
+      fs.mkdirSync(path.dirname(proofPath), { recursive: true });
+      await page.screenshot({ path: proofPath, fullPage: true });
+    }
   });
 });
