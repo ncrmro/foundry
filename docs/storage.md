@@ -65,6 +65,24 @@ Real `zfs list -o compression,recordsize,compressratio,used,logicalused` measure
 
 **Takeaway:** Uncompressed text, code, Nix stores, and unpacked container rootfses achieve **`2.0×–2.4×`** transparent savings on ZFS `zstd`, whereas pre-compressed binary/OCI/model PVCs achieve **`1.00×`** — confirming that `foundry-registry`, `foundry-mirror`, and `foundry-cache` should use **`1M` records + `compression=off` (or `lz4` early-abort) on `-nosnap` datasets**.
 
+### C. OpenZFS `2.4+` Fast Dedup Guidance
+- **Leave `dedup=off` on `foundry-registry`, `foundry-mirror`, `foundry-cache`, and `postgres-data`:** OCI layers and Nix NARs are already SHA-256 content-addressed at the application layer (and compressed `zstd` streams shift block boundaries on tiny edits, yielding `~1.00×–1.05×`), while random `8K` Postgres writes thrash the DDT.
+- **Only optional candidate:** `foundry-pages` / `foundry-lake` if storing repeated uncompressed evidence bundles (`1.50×–1.67×` simulated at `1M`/`128K` on repeated Playwright outputs) with `feature@fast_dedup` and a bounded `dedup_table_quota` — though canonical SHA-256 asset pointers and DuckLake incremental Parquet achieve higher deduplication with zero DDT RAM overhead.
+
+---
+
+## 2.5. `foundry-pages` Prefix Layout (Pages Separate from Actions + Quick Temp Space)
+
+Foundry defaults to **no zipping and no app-layer text compression (`ASSET_COMPRESS_TEXT=none`)** in favor of ZFS `zstd` at rest and Envoy Gateway `zstd`/`br`/`gzip` on the wire. Publishing raw files with explicit MIME types directly to **`foundry-pages`** via [scripts/s3-assets.mjs](../scripts/s3-assets.mjs) keeps static pages separate from Forgejo's private Actions storage (`foundry`), serves browsers/iframes directly through Envoy Gateway, and keeps HAR/ATIF JSON directly queryable by DuckDB `httpfs`.
+
+| Prefix in `foundry-pages` | CLI (`pnpm assets:publish`) | Envoy URL | ILM / Retention |
+| --- | --- | --- | --- |
+| `<owner>/<repo>/site/` | `--owner <o> --repo <r> --kind site <dir>` | `https://pages.foundry.example.internal/<o>/<r>/` | Durable (main / release publish) |
+| `<owner>/<repo>/branch/<name>/` | `--owner <o> --repo <r> --kind branch --ref <name> <dir>` | `https://pages.foundry.example.internal/<o>/<r>/branch/<name>/` | Ephemeral (`14d` ILM expiry) |
+| `<owner>/<repo>/pr/<num>/` | `--owner <o> --repo <r> --kind pr --ref <num> <dir>` | `https://pages.foundry.example.internal/<o>/<r>/pr/<num>/` | Ephemeral (`14d` ILM expiry or PR close) |
+| `<owner>/<repo>/runs/<run_id>/` | `--owner <o> --repo <r> --kind runs --ref <id> <dir>` | `https://pages.foundry.example.internal/<o>/<r>/runs/<id>/` | Evidence (`14d` NVMe → cold HDD) |
+| `tmp/<slug>/` | `--kind tmp --ref <slug> <dir>` | `https://pages.foundry.example.internal/tmp/<slug>/` | Quick scratch/demo space (`7d` ILM expiry, outside any repo/PR) |
+
 ---
 
 ## 3. Compression & Delivery Path Evaluation (Measured Data)

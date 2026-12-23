@@ -187,12 +187,58 @@ export async function uploadDir({
   };
 }
 
+export function resolvePagesPrefix({ prefix, owner, repo, kind, ref }) {
+  if (prefix) return prefix.replace(/^\/+|\/+$/g, "");
+  const clean = (v) => String(v ?? "").trim().replace(/^\/+|\/+$/g, "");
+  if (kind === "tmp") {
+    const slug = clean(ref) || `scratch-${Date.now()}`;
+    return `tmp/${slug}`;
+  }
+  const o = clean(owner);
+  const r = clean(repo);
+  if (!o || !r) {
+    throw new Error("Either <prefix>, --kind tmp --ref <slug>, or --owner <owner> --repo <repo> is required.");
+  }
+  const k = clean(kind) || "site";
+  if (k === "site") return `${o}/${r}/site`;
+  const id = clean(ref);
+  if (!id) throw new Error(`--ref is required for --kind ${k} (e.g. branch name, PR number, or run ID).`);
+  if (k === "branch") return `${o}/${r}/branch/${id}`;
+  if (k === "pr") return `${o}/${r}/pr/${id}`;
+  if (k === "runs") return `${o}/${r}/runs/${id}`;
+  throw new Error(`Unsupported --kind "${k}" (expected: site | branch | pr | runs | tmp).`);
+}
+
 if (import.meta.url === `file://${process.argv[1]}`) {
-  const [prefix, localDir] = process.argv.slice(2);
-  if (!prefix || !localDir) {
-    console.error("Usage: node scripts/s3-assets.mjs <prefix> <local-dir>");
+  const args = process.argv.slice(2);
+  const flags = {};
+  const positionals = [];
+  for (let i = 0; i < args.length; i++) {
+    if (args[i] === "--") continue;
+    if (args[i].startsWith("--") && i + 1 < args.length) {
+      flags[args[i].slice(2)] = args[++i];
+    } else {
+      positionals.push(args[i]);
+    }
+  }
+  const localDir = flags.dir ?? (flags.kind || flags.owner ? positionals[0] : positionals[1]);
+  const rawPrefix = flags.prefix ?? (flags.kind || flags.owner ? undefined : positionals[0]);
+  if (!localDir || (!rawPrefix && !flags.kind && !flags.owner)) {
+    console.error(
+      "Usage:\n" +
+        "  node scripts/s3-assets.mjs <prefix> <local-dir>\n" +
+        "  node scripts/s3-assets.mjs --owner <owner> --repo <repo> --kind site|branch|pr|runs [--ref <id>] <local-dir>\n" +
+        "  node scripts/s3-assets.mjs --kind tmp --ref <slug> <local-dir>"
+    );
     process.exit(1);
   }
+  const prefix = resolvePagesPrefix({
+    prefix: rawPrefix,
+    owner: flags.owner,
+    repo: flags.repo,
+    kind: flags.kind,
+    ref: flags.ref,
+  });
   const endpoint = process.env.RUSTFS_ENDPOINT ?? "http://127.0.0.1:9000";
   const accessKey = process.env.RUSTFS_ACCESS_KEY ?? "foundry";
   const secretKey = process.env.RUSTFS_SECRET_KEY ?? "foundry-dev-secret";
