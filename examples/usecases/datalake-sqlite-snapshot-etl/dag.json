@@ -1,0 +1,27 @@
+{
+  "schema": "eval-dag-v1",
+  "v": 1,
+  "eval_id": "ETL-forgejo-sqlite-snapshot",
+  "issue": "foundry-admin/data-lake#13",
+  "data_boundary": "local-only",
+  "stages": [
+    {
+      "id": "snapshot.backup-db",
+      "run": "workflow.yaml#backup",
+      "artifact": "/tmp/forgejo-snap.db",
+      "depends_on": []
+    },
+    {
+      "id": "export.silver-parquet",
+      "run": "workflow.yaml#export",
+      "artifact": "lake/silver/forgejo/action_run.parquet",
+      "depends_on": ["snapshot.backup-db"]
+    },
+    {
+      "id": "verify.counts",
+      "run": "workflow.yaml#verify",
+      "artifact": "pages/foundry-admin/data-lake/runs/sqlite-snapshot-atif.json",
+      "depends_on": ["export.silver-parquet"]
+    }
+  ]
+}

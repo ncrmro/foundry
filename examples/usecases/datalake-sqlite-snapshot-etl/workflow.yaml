@@ -1,0 +1,31 @@
+name: Data-Lake Forgejo SQLite Snapshot ETL
+
+on:
+  schedule:
+    - cron: "0 3 * * *"
+  workflow_dispatch:
+    inputs:
+      snapshot_path:
+        description: "Path to consistent read-only Forgejo SQLite/libSQL snapshot"
+        type: string
+        default: "/tmp/forgejo-snap.db"
+      dry_run:
+        description: "Skip S3 write when testing locally"
+        type: string
+        default: "true"
+
+jobs:
+  snapshot_etl:
+    runs-on: self-hosted
+    steps:
+      - shell: sh
+        env:
+          SNAPSHOT_PATH: ${{ inputs.snapshot_path || '/tmp/forgejo-snap.db' }}
+          DRY_RUN: ${{ inputs.dry_run || 'true' }}
+        run: |
+          set -eu
+          echo "Forgejo SQLite/libSQL snapshot ETL (snapshot=${SNAPSHOT_PATH}, dry_run=${DRY_RUN})"
+          if [ "$DRY_RUN" != "true" ]; then
+            duckdb -c ".read docs/runbooks/duckdb/evals/00_init.sql" \
+                   -c ".read examples/usecases/datalake-sqlite-snapshot-etl/snapshot.sql"
+          fi

@@ -56,6 +56,7 @@ Heavy feature builds and rollups run on a `schedule` (cron) into fast Gold Parqu
 2. **Parameterized query execution (`query.execute`):** Accepts a read-only SQL template or named query + parameters (`date_from`, `date_to`, `group_by`, `limit`) via `payload_json`, runs DuckDB over the fast Gold Parquet partitions, and writes bounded JSON/CSV results + an `ATIF-v1.8` trace.
 
 - **Example DAG:** [`examples/atif/etl-parameterized-query.dag.json`](../../examples/atif/etl-parameterized-query.dag.json) (validated by `pnpm validate:atif`).
+- **Forgejo SQLite / libSQL Snapshot ETL:** To query live Forgejo operational state (`action_run`, `repository`, `issue`) alongside RustFS ATIF traces without locking Forgejo's database, the scheduled ETL job takes a consistent online snapshot of Forgejo's SQLite/libSQL database (`sqlite3 /data/gitea/forgejo.db ".backup /tmp/forgejo-snap.db"` or K8s PVC/ZFS snapshot), attaches it read-only in DuckDB (`ATTACH '/tmp/forgejo-snap.db' AS fj (TYPE SQLITE, READ_ONLY)`), and writes Hive-partitioned Parquet tables (`action_run`, `repository`, `issue`) to `s3://foundry/lake/silver/forgejo/dt=YYYY-MM-DD/`. See [`examples/usecases/datalake-sqlite-snapshot-etl/`](../../examples/usecases/datalake-sqlite-snapshot-etl/README.md).
 
 ## 6. Operational Value
 
