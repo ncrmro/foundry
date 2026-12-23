@@ -1,6 +1,6 @@
 {
   "schema_version": "ATIF-v1.8",
-  "session_id": "map-reduce-45-1-qwen3-4b-baseline",
+  "session_id": "map-reduce-48-1-qwen3-4b-baseline",
   "agent": {
     "name": "foundry-actions-map-reduce",
     "version": "0.1.0",
@@ -9,16 +9,16 @@
   "steps": [
     {
       "step_id": 1,
-      "timestamp": "2026-12-23T18:50:59Z",
+      "timestamp": "2026-12-23T19:22:15Z",
       "source": "user",
       "message": "Run a deep-research study comparing uncompressed JSON on ZFS + RustFS vs. gzip-compressed blobs in S3 for DuckDB, and link me to the run."
     },
     {
       "step_id": 2,
-      "timestamp": "2026-12-23T18:50:59Z",
+      "timestamp": "2026-12-23T19:22:15Z",
       "source": "agent",
       "model_name": "qwen3-4b",
-      "message": "Called tool forgejo_dispatch_workflow(owner='foundry-admin', repo='research', workflow='deep-research.yaml').",
+      "message": "(tool-call only — no assistant text emitted)",
       "tool_calls": [
         {
           "tool_call_id": "call_1",
@@ -31,26 +31,26 @@
         }
       ],
       "metrics": {
-        "prompt_tokens": 282,
-        "completion_tokens": 745,
+        "prompt_tokens": 266,
+        "completion_tokens": 475,
         "cost_usd": 0
       }
     },
     {
       "step_id": 3,
-      "timestamp": "2026-12-23T18:50:59Z",
+      "timestamp": "2026-12-23T19:22:15Z",
       "source": "system",
-      "message": "Action cell qwen3-4b (baseline): recall_score=0.5 hits=2/4 duration_ms=8000"
+      "message": "Action cell qwen3-4b (baseline): recall_score=0.5 hits=2/4 duration_ms=6000"
     }
   ],
   "final_metrics": {
-    "total_prompt_tokens": 282,
-    "total_completion_tokens": 745,
+    "total_prompt_tokens": 266,
+    "total_completion_tokens": 475,
     "total_cost_usd": 0,
     "total_steps": 3
   },
   "extra": {
-    "eval_id": "EV-0036",
+    "eval_id": "EV-0038",
     "benchmark": "foundry-skill-ablation",
     "ablation_arm": "baseline",
     "skill": "skills/workflow-dispatch/SKILL.md",
@@ -58,10 +58,11 @@
     "model_tier": "local",
     "recall_score": 0.5,
     "oracle_passed": false,
-    "duration_ms": 8000,
+    "duration_ms": 6000,
+    "usage_reported": true,
     "tools_called": [
       "forgejo_dispatch_workflow"
     ],
-    "attempt_key": "45-1"
+    "attempt_key": "48-1"
   }
 }

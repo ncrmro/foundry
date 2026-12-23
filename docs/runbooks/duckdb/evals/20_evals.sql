@@ -80,19 +80,25 @@ CREATE OR REPLACE MACRO ablation_lift(atif_glob) AS TABLE (
   WITH base AS (
     SELECT
       COALESCE(extra->>'$.eval_id', 'EV-0000')                                          AS eval_id,
-      COALESCE(CAST(extra->>'$.model_wave' AS INT), 1)                                  AS wave,
+      COALESCE(TRY_CAST(extra->>'$.model_wave' AS INT), 1)                              AS wave,
       COALESCE(agent->>'$.model_name', 'unknown')                                       AS model,
       COALESCE(extra->>'$.model_tier', 'local')                                         AS tier,
       COALESCE(extra->>'$.ablation_arm', 'baseline')                                    AS arm,
       COALESCE(
-        CAST(extra->>'$.recall_score' AS DOUBLE),
-        CASE WHEN CAST(extra->>'$.oracle_passed' AS BOOLEAN) THEN 1.0 ELSE 0.0 END
+        TRY_CAST(extra->>'$.recall_score' AS DOUBLE),
+        CASE WHEN TRY_CAST(extra->>'$.oracle_passed' AS BOOLEAN) THEN 1.0 ELSE 0.0 END
       )                                                                                 AS score,
       steps[2]->>'$.message'                                                            AS transcript,
-      COALESCE(CAST(final_metrics->>'$.total_prompt_tokens' AS DOUBLE), 0)
-        + COALESCE(CAST(final_metrics->>'$.total_completion_tokens' AS DOUBLE), 0)      AS tokens,
-      COALESCE(CAST(final_metrics->>'$.total_cost_usd' AS DOUBLE), 0)                   AS cost_usd,
-      COALESCE(CAST(extra->>'$.duration_ms' AS DOUBLE), 0)                              AS duration_ms,
+      CASE
+        WHEN TRY_CAST(extra->>'$.usage_reported' AS BOOLEAN) IS FALSE THEN NULL
+        ELSE TRY_CAST(final_metrics->>'$.total_prompt_tokens' AS DOUBLE)
+             + TRY_CAST(final_metrics->>'$.total_completion_tokens' AS DOUBLE)
+      END                                                                               AS tokens,
+      CASE
+        WHEN TRY_CAST(extra->>'$.usage_reported' AS BOOLEAN) IS FALSE THEN NULL
+        ELSE TRY_CAST(final_metrics->>'$.total_cost_usd' AS DOUBLE)
+      END                                                                               AS cost_usd,
+      TRY_CAST(extra->>'$.duration_ms' AS DOUBLE)                                       AS duration_ms,
       COALESCE(extra->'$.tools_called', CAST('[]' AS JSON))                             AS tools_called
     FROM read_json(
       atif_glob,
@@ -115,7 +121,10 @@ CREATE OR REPLACE MACRO ablation_lift(atif_glob) AS TABLE (
     ROUND(AVG(CASE WHEN arm = 'skill' THEN cost_usd END), 6)                            AS skill_cost_usd,
     ROUND(AVG(CASE WHEN arm = 'baseline' THEN duration_ms END), 0)                      AS baseline_duration_ms,
     ROUND(AVG(CASE WHEN arm = 'skill' THEN duration_ms END), 0)                         AS skill_duration_ms,
-    COUNT(CASE WHEN arm = 'skill' THEN 1 END)::INT                                      AS trials,
+    LEAST(
+      COUNT(CASE WHEN arm = 'baseline' THEN 1 END),
+      COUNT(CASE WHEN arm = 'skill' THEN 1 END)
+    )::INT                                                                              AS trials,
     ANY_VALUE(CASE WHEN arm = 'baseline' THEN tools_called END)                         AS baseline_tools,
     ANY_VALUE(CASE WHEN arm = 'skill' THEN tools_called END)                            AS skill_tools,
     ANY_VALUE(CASE WHEN arm = 'baseline' THEN transcript END)                           AS baseline_transcript,

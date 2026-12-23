@@ -394,22 +394,26 @@ test.describe("USC-0015 + USC-0017: UI-Orchestrated Map-Reduce Skill Ablation DA
         : [];
     const useLive = liveModels.length > 0;
 
-    await setRepoSecret({
-      baseUrl: auth.url,
-      token: auth.token,
-      owner: wiki.owner,
-      repo: wiki.name,
-      name: "AI_GATEWAY_URL",
-      value: useLive ? process.env.AI_GATEWAY_URL : undefined,
-    });
-    await setRepoSecret({
-      baseUrl: auth.url,
-      token: auth.token,
-      owner: wiki.owner,
-      repo: wiki.name,
-      name: "AI_GATEWAY_TOKEN",
-      value: useLive ? process.env.AI_GATEWAY_TOKEN : undefined,
-    });
+    if (useLive) {
+      await setRepoSecret({
+        baseUrl: auth.url,
+        token: auth.token,
+        owner: wiki.owner,
+        repo: wiki.name,
+        name: "AI_GATEWAY_URL",
+        value: process.env.AI_GATEWAY_URL,
+      });
+      await setRepoSecret({
+        baseUrl: auth.url,
+        token: auth.token,
+        owner: wiki.owner,
+        repo: wiki.name,
+        name: "AI_GATEWAY_TOKEN",
+        value: process.env.AI_GATEWAY_TOKEN,
+      });
+    }
+
+    try {
 
     const wave1Models = useLive ? liveModels.map((m) => m.id) : ["model-a", "model-b"];
     const wave2Models =
@@ -644,6 +648,34 @@ test.describe("USC-0015 + USC-0017: UI-Orchestrated Map-Reduce Skill Ablation DA
       const proofPath = path.join(REPO_ROOT, "docs", "assets", "readme", "eval-ablation-proof.png");
       fs.mkdirSync(path.dirname(proofPath), { recursive: true });
       await page.locator("#report-root").screenshot({ path: proofPath });
+    }
+
+    // 8. Verify zero horizontal overflow on 390px mobile viewport
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.waitForTimeout(200);
+    const mobileOverflow = await page.evaluate(
+      () => document.documentElement.scrollWidth - document.documentElement.clientWidth
+    );
+    expect(mobileOverflow).toBeLessThanOrEqual(2);
+    } finally {
+      if (useLive) {
+        await setRepoSecret({
+          baseUrl: auth.url,
+          token: auth.token,
+          owner: wiki.owner,
+          repo: wiki.name,
+          name: "AI_GATEWAY_URL",
+          value: undefined,
+        });
+        await setRepoSecret({
+          baseUrl: auth.url,
+          token: auth.token,
+          owner: wiki.owner,
+          repo: wiki.name,
+          name: "AI_GATEWAY_TOKEN",
+          value: undefined,
+        });
+      }
     }
   });
 });

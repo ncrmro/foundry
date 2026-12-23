@@ -12,28 +12,31 @@
     body {
       font-family: system-ui, -apple-system, sans-serif;
       margin: 0;
-      padding: 1.5rem;
+      padding: 0;
       color: #18181b;
       background: #fff;
+      overflow-x: hidden;
     }
     #report-root {
-      max-width: 1200px;
+      max-width: 1120px;
       margin: 0 auto;
+      padding: 24px;
     }
     .header {
       display: flex;
       justify-content: space-between;
       align-items: baseline;
-      gap: 1rem;
+      flex-wrap: wrap;
+      gap: 0.6rem;
       margin-bottom: 0.35rem;
     }
     h1 {
-      font-size: 1.35rem;
+      font-size: 1.3rem;
       margin: 0;
       letter-spacing: -0.01em;
     }
     .mode-pill {
-      font-size: 0.78rem;
+      font-size: 0.76rem;
       font-weight: 600;
       padding: 0.22rem 0.65rem;
       border-radius: 999px;
@@ -49,8 +52,9 @@
     }
     .subtitle {
       color: #52525b;
-      font-size: 0.92rem;
-      margin: 0 0 1rem;
+      font-size: 0.9rem;
+      margin: 0 0 0.95rem;
+      line-height: 1.45;
     }
     .prompt-box {
       background: #fafafa;
@@ -61,7 +65,7 @@
       margin-bottom: 1rem;
     }
     .prompt-label {
-      font-size: 0.74rem;
+      font-size: 0.72rem;
       text-transform: uppercase;
       letter-spacing: 0.04em;
       color: #52525b;
@@ -69,29 +73,32 @@
       margin-bottom: 0.2rem;
     }
     #recall-question {
-      font-size: 0.95rem;
+      font-size: 0.94rem;
       line-height: 1.4;
     }
     .chart-card {
       background: #fafafa;
       border: 1px solid #e4e4e7;
       border-radius: 8px;
-      padding: 0.85rem 1rem 0.6rem;
+      padding: 0.85rem 1rem 0.65rem;
       margin-bottom: 1rem;
+      overflow: hidden;
     }
     .chart-head {
       display: flex;
       justify-content: space-between;
       align-items: baseline;
+      flex-wrap: wrap;
+      gap: 0.4rem;
       margin-bottom: 0.45rem;
     }
     .chart-meta {
-      font-size: 0.76rem;
+      font-size: 0.75rem;
       color: #71717a;
     }
     #vega-chart {
       width: 100%;
-      min-height: 180px;
+      min-height: 160px;
     }
     .transcript-grid {
       display: grid;
@@ -107,6 +114,7 @@
       display: flex;
       flex-direction: column;
       gap: 0.5rem;
+      min-width: 0;
     }
     .arm-head {
       display: flex;
@@ -118,8 +126,8 @@
     .arm-metrics {
       display: flex;
       flex-wrap: wrap;
-      gap: 0.65rem;
-      font-size: 0.76rem;
+      gap: 0.55rem;
+      font-size: 0.75rem;
       color: #52525b;
       font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
     }
@@ -130,17 +138,18 @@
       gap: 0.35rem;
       padding-top: 0.35rem;
       border-top: 1px dashed #e4e4e7;
-      font-size: 0.76rem;
+      font-size: 0.75rem;
       color: #52525b;
     }
     .tool-chip {
       font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-      font-size: 0.74rem;
-      padding: 0.12rem 0.48rem;
+      font-size: 0.72rem;
+      padding: 0.12rem 0.45rem;
       border-radius: 4px;
       background: #eff6ff;
       color: #1d4ed8;
       border: 1px solid #bfdbfe;
+      word-break: break-all;
     }
     .tool-chip.none {
       background: #f4f4f5;
@@ -148,9 +157,9 @@
       border-color: #e4e4e7;
     }
     .badge {
-      padding: 0.16rem 0.55rem;
+      padding: 0.15rem 0.5rem;
       border-radius: 999px;
-      font-size: 0.76rem;
+      font-size: 0.74rem;
       font-weight: 600;
       white-space: nowrap;
     }
@@ -161,7 +170,7 @@
     .badge.local { background: #e0f2fe; color: #075985; }
     .transcript {
       font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-      font-size: 0.8rem;
+      font-size: 0.79rem;
       line-height: 1.44;
       white-space: pre-wrap;
       word-break: break-word;
@@ -175,30 +184,34 @@
       margin: 0 0 0.45rem;
       color: #27272a;
     }
+    .table-wrap {
+      width: 100%;
+      overflow-x: auto;
+      -webkit-overflow-scrolling: touch;
+      border: 1px solid #e4e4e7;
+      border-radius: 8px;
+    }
     table {
       width: 100%;
       border-collapse: collapse;
-      border: 1px solid #e4e4e7;
-      border-radius: 8px;
-      overflow: hidden;
     }
     th, td {
       text-align: left;
-      padding: 0.5rem 0.6rem;
+      padding: 0.5rem 0.55rem;
       border-bottom: 1px solid #e4e4e7;
-      font-size: 0.84rem;
+      font-size: 0.82rem;
       white-space: nowrap;
     }
     th {
       background: #fafafa;
-      font-size: 0.72rem;
+      font-size: 0.7rem;
       text-transform: uppercase;
       letter-spacing: 0.03em;
       color: #52525b;
     }
     td.mono {
       font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-      font-size: 0.8rem;
+      font-size: 0.78rem;
     }
     tbody tr { cursor: pointer; }
     tbody tr:hover { background: #f4f4f5; }
@@ -207,12 +220,17 @@
       margin-top: 0.85rem;
       padding-top: 0.6rem;
       border-top: 1px solid #e4e4e7;
-      font-size: 0.78rem;
+      font-size: 0.76rem;
       color: #71717a;
       display: flex;
       justify-content: space-between;
       flex-wrap: wrap;
       gap: 0.5rem;
+    }
+    @media (max-width: 720px) {
+      #report-root { padding: 14px; }
+      h1 { font-size: 1.12rem; }
+      .transcript-grid { grid-template-columns: 1fr; }
     }
   </style>
 </head>
@@ -231,8 +249,8 @@
 
     <section class="chart-card" aria-label="Skill ablation Vega-Lite chart">
       <div class="chart-head">
-        <h2>Recall Lift by Model (Local vs. Frontier)</h2>
-        <span class="chart-meta">Vega-Lite v5 · Ground-truth Action ATIF-v1.8</span>
+        <h2>Baseline vs. With-Skill Recall Score (%)</h2>
+        <span class="chart-meta">Vega-Lite v5 · Dumbbell comparison · n=1 pilot per model</span>
       </div>
       <div id="vega-chart"></div>
     </section>
@@ -260,22 +278,26 @@
 
     <section>
       <h2 id="table-heading">Model Waves (DuckDB over RustFS ATIF traces)</h2>
-      <table id="grain-features">
-        <thead>
-          <tr>
-            <th>Tier</th>
-            <th>Model</th>
-            <th>Without Skill</th>
-            <th>With Skill</th>
-            <th>Lift</th>
-            <th>Tokens (Δ)</th>
-            <th>Cost</th>
-            <th>Time</th>
-            <th>Tools</th>
-          </tr>
-        </thead>
-        <tbody id="grain-body"></tbody>
-      </table>
+      <div class="table-wrap">
+        <table id="grain-features">
+          <thead>
+            <tr>
+              <th>Wave</th>
+              <th>Tier</th>
+              <th>Model</th>
+              <th>Without</th>
+              <th>With Skill</th>
+              <th>Lift</th>
+              <th>Tokens (Δ)</th>
+              <th>Cost</th>
+              <th>Time (Skill)</th>
+              <th>Tools</th>
+              <th>n</th>
+            </tr>
+          </thead>
+          <tbody id="grain-body"></tbody>
+        </table>
+      </div>
     </section>
 
     <footer class="footer">
@@ -309,15 +331,22 @@
       return [];
     }
 
+    function fmtNum(v) {
+      if (v === null || v === undefined || Number.isNaN(Number(v))) return "n/a";
+      return String(Math.round(Number(v)));
+    }
+
     function fmtCost(v) {
-      const n = Number(v || 0);
+      if (v === null || v === undefined || Number.isNaN(Number(v))) return "n/a";
+      const n = Number(v);
       if (n <= 0) return "$0.00";
       return "$" + n.toFixed(4);
     }
 
     function fmtTime(ms) {
-      const n = Number(ms || 0);
-      if (n <= 0) return "—";
+      if (ms === null || ms === undefined || Number.isNaN(Number(ms))) return "n/a";
+      const n = Number(ms);
+      if (n <= 0) return "n/a";
       return n >= 1000 ? (n / 1000).toFixed(1) + "s" : Math.round(n) + "ms";
     }
 
@@ -334,53 +363,61 @@
 
     function renderVegaChart(rows) {
       const chartEl = document.getElementById("vega-chart");
-      const values = [];
+      const ruleValues = [];
+      const pointValues = [];
       rows.forEach((r) => {
         const tierLabel = (r.tier || "local") === "frontier" ? "Frontier" : "Local";
-        const label = r.model + " (" + tierLabel + ")";
-        values.push({
+        const label = "W" + (r.wave || 1) + " · " + r.model + " (" + tierLabel + ")";
+        const b = Math.round(Number(r.baseline_score || 0) * 100);
+        const s = Math.round(Number(r.skill_score || 0) * 100);
+        ruleValues.push({ model: label, baseline_pct: b, skill_pct: s });
+        pointValues.push({
           model: label,
-          tier: tierLabel,
           arm: "Without Skill",
-          recall_pct: Math.round(Number(r.baseline_score || 0) * 100),
-          tokens: Number(r.baseline_tokens || 0),
-          cost_usd: Number(r.baseline_cost_usd || 0),
-          duration_s: Number(r.baseline_duration_ms || 0) / 1000,
+          recall_pct: b,
+          tokens: fmtNum(r.baseline_tokens),
+          cost: fmtCost(r.baseline_cost_usd),
+          time: fmtTime(r.baseline_duration_ms),
         });
-        values.push({
+        pointValues.push({
           model: label,
-          tier: tierLabel,
           arm: "With Foundry Skill",
-          recall_pct: Math.round(Number(r.skill_score || 0) * 100),
-          tokens: Number(r.skill_tokens || 0),
-          cost_usd: Number(r.skill_cost_usd || 0),
-          duration_s: Number(r.skill_duration_ms || 0) / 1000,
+          recall_pct: s,
+          tokens: fmtNum(r.skill_tokens),
+          cost: fmtCost(r.skill_cost_usd),
+          time: fmtTime(r.skill_duration_ms),
         });
       });
 
       const spec = {
         $schema: "https://vega.github.io/schema/vega-lite/v5.json",
+        width: "container",
+        height: Math.max(150, rows.length * 40),
         background: "transparent",
-        resolve: { scale: { color: "independent" } },
         config: {
           view: { stroke: null },
           axis: { labelFontSize: 12, titleFontSize: 11, gridColor: "#e4e4e7" },
           legend: { orient: "top", title: null, labelFontSize: 12 },
         },
-        hconcat: [
+        layer: [
           {
-            title: { text: "Recall Score: Without vs. With Skill (%)", fontSize: 12, anchor: "start", color: "#27272a" },
-            width: 560,
-            height: Math.max(170, rows.length * 46),
-            data: { values },
-            mark: { type: "bar", cornerRadiusEnd: 4 },
+            data: { values: ruleValues },
+            mark: { type: "rule", strokeWidth: 3, color: "#cbd5e1" },
             encoding: {
               y: { field: "model", type: "nominal", title: null, sort: null },
-              yOffset: { field: "arm", sort: ["Without Skill", "With Foundry Skill"] },
+              x: { field: "baseline_pct", type: "quantitative", scale: { domain: [0, 100] } },
+              x2: { field: "skill_pct" },
+            },
+          },
+          {
+            data: { values: pointValues },
+            mark: { type: "point", filled: true, size: 130, opacity: 0.95 },
+            encoding: {
+              y: { field: "model", type: "nominal", title: null, sort: null },
               x: {
                 field: "recall_pct",
                 type: "quantitative",
-                title: "Recall (%)",
+                title: "Recall Score (%)",
                 scale: { domain: [0, 100] },
               },
               color: {
@@ -388,7 +425,7 @@
                 type: "nominal",
                 scale: {
                   domain: ["Without Skill", "With Foundry Skill"],
-                  range: ["#94a3b8", "#16a34a"],
+                  range: ["#64748b", "#16a34a"],
                 },
               },
               tooltip: [
@@ -396,33 +433,8 @@
                 { field: "arm", title: "Arm" },
                 { field: "recall_pct", title: "Recall (%)" },
                 { field: "tokens", title: "Tokens" },
-                { field: "cost_usd", title: "Cost (USD)", format: "$.4f" },
-                { field: "duration_s", title: "Latency (s)", format: ".1f" },
-              ],
-            },
-          },
-          {
-            title: { text: "With-Skill Latency (s) & Tier", fontSize: 12, anchor: "start", color: "#27272a" },
-            width: 310,
-            height: Math.max(170, rows.length * 46),
-            data: { values: values.filter((v) => v.arm === "With Foundry Skill") },
-            mark: { type: "bar", cornerRadiusEnd: 4 },
-            encoding: {
-              y: { field: "model", type: "nominal", title: null, sort: null, axis: { labels: false } },
-              x: { field: "duration_s", type: "quantitative", title: "Latency (seconds)" },
-              color: {
-                field: "tier",
-                type: "nominal",
-                scale: {
-                  domain: ["Local", "Frontier"],
-                  range: ["#0284c7", "#7c3aed"],
-                },
-              },
-              tooltip: [
-                { field: "model", title: "Model" },
-                { field: "tier", title: "Tier" },
-                { field: "duration_s", title: "Latency (s)", format: ".1f" },
-                { field: "cost_usd", title: "Cost (USD)", format: "$.4f" },
+                { field: "cost", title: "Cost" },
+                { field: "time", title: "Latency" },
               ],
             },
           },
@@ -451,17 +463,17 @@
       document.getElementById("skill-score").textContent =
         Math.round(Number(g.skill_score || 0) * 100) + "%";
       document.getElementById("baseline-metrics").textContent =
-        "tokens: " + Math.round(Number(g.baseline_tokens || 0)) +
+        "tokens: " + fmtNum(g.baseline_tokens) +
         " · cost: " + fmtCost(g.baseline_cost_usd) +
         " · time: " + fmtTime(g.baseline_duration_ms);
       document.getElementById("skill-metrics").textContent =
-        "tokens: " + Math.round(Number(g.skill_tokens || 0)) +
+        "tokens: " + fmtNum(g.skill_tokens) +
         " · cost: " + fmtCost(g.skill_cost_usd) +
         " · time: " + fmtTime(g.skill_duration_ms);
       document.getElementById("baseline-transcript").textContent =
-        g.baseline_transcript || "(empty)";
+        g.baseline_transcript || "(tool-call only — no assistant text emitted)";
       document.getElementById("skill-transcript").textContent =
-        g.skill_transcript || "(empty)";
+        g.skill_transcript || "(tool-call only — no assistant text emitted)";
       renderToolList("baseline-tools", parseTools(g.baseline_tools));
       renderToolList("skill-tools", parseTools(g.skill_tools));
     }
@@ -480,8 +492,8 @@
         const isLive = meta.mode === "live";
         const pill = document.getElementById("mode-pill");
         pill.textContent = isLive
-          ? (meta.eval_id || "Eval") + " · Live gateway run"
-          : (meta.eval_id || "Sample") + " · Sample fixture (scripted)";
+          ? (meta.eval_id || "Eval") + " · Live gateway pilot"
+          : (meta.eval_id || "Sample") + " · Sample fixture";
         pill.classList.toggle("live", isLive);
 
         document.getElementById("report-title").textContent =
@@ -500,6 +512,8 @@
           const tr = document.createElement("tr");
           tr.addEventListener("click", () => selectRow(idx));
 
+          tr.appendChild(el("td", "W" + (g.wave || 1), "mono"));
+
           const tier = (g.tier || "local") === "frontier" ? "frontier" : "local";
           const tdTier = document.createElement("td");
           tdTier.appendChild(el("span", tier, "badge " + tier));
@@ -516,22 +530,31 @@
           );
           tr.appendChild(tdLift);
 
-          const tokDelta = Math.round(Number(g.token_delta || 0));
-          const skillTok = Math.round(Number(g.skill_tokens || 0));
-          tr.appendChild(
-            el("td", skillTok + " (" + (tokDelta >= 0 ? "+" : "") + tokDelta + ")", "mono")
-          );
+          const hasTok = g.skill_tokens !== null && g.skill_tokens !== undefined;
+          const tokStr = hasTok
+            ? Math.round(Number(g.skill_tokens)) +
+              " (" +
+              (Number(g.token_delta || 0) >= 0 ? "+" : "") +
+              Math.round(Number(g.token_delta || 0)) +
+              ")"
+            : "n/a";
+          tr.appendChild(el("td", tokStr, "mono"));
 
-          const totalCost = Number(g.baseline_cost_usd || 0) + Number(g.skill_cost_usd || 0);
+          const hasCost =
+            (g.baseline_cost_usd !== null && g.baseline_cost_usd !== undefined) ||
+            (g.skill_cost_usd !== null && g.skill_cost_usd !== undefined);
+          const totalCost = hasCost
+            ? Number(g.baseline_cost_usd || 0) + Number(g.skill_cost_usd || 0)
+            : null;
           tr.appendChild(el("td", fmtCost(totalCost), "mono"));
 
-          const totalTime = Number(g.baseline_duration_ms || 0) + Number(g.skill_duration_ms || 0);
-          tr.appendChild(el("td", fmtTime(totalTime), "mono"));
+          tr.appendChild(el("td", fmtTime(g.skill_duration_ms), "mono"));
 
           const tools = Array.from(
             new Set([...parseTools(g.baseline_tools), ...parseTools(g.skill_tools)])
           );
           tr.appendChild(el("td", tools.length ? tools.join(", ") : "—", "mono"));
+          tr.appendChild(el("td", String(g.trials || 1), "mono"));
 
           tbody.appendChild(tr);
         });

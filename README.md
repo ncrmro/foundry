@@ -117,11 +117,17 @@ Body: Let's test if 9B models are accurate enough on issue templates.
 
 ## Self-Eval Example
 
-Foundry runs the same prompt without vs. with a skill, stores uncompressed `ATIF-v1.8` traces in RustFS, queries them with the [`ablation_lift()`](docs/runbooks/duckdb/evals/20_evals.sql) DuckDB macro straight to `EV-NNNN.json`, and displays them with the static [`examples/eval-report/index.html`](examples/eval-report/index.html) template.
+Foundry runs the same prompt without vs. with a skill inside the reusable [`map-reduce.yaml`](actions/workflows/map-reduce.yaml) Forgejo Actions DAG, stores uncompressed `ATIF-v1.8` traces in RustFS, queries them with the [`ablation_lift()`](docs/runbooks/duckdb/evals/20_evals.sql) DuckDB macro straight to `EV-NNNN.json`, and displays them with the static Vega-Lite [`examples/eval-report/index.html`](examples/eval-report/index.html) template.
 
-*Live inference run below across `GLM-5.3-Flash-EXL3`, `nemotron-nano-9b-v2`, and `qwen3-4b` (real `ATIF-v1.8` traces committed in [`examples/eval-report/atif/`](examples/eval-report/atif/)):*
+*Live 2-wave harness pilot (`n=1` per model, Action-emitted `ATIF-v1.8` traces committed in [`examples/eval-report/atif/`](examples/eval-report/atif/)). Wave 1 evaluates self-hosted models first (`GLM-5.3-Flash-EXL3`, `nemotron-nano-9b-v2`, `qwen3-4b`), then Wave 2 appends hosted frontier baselines (`claude-sonnet-5-5`, `gpt-6-luna`) to the same `EV-NNNN` issue over time:*
 
-![Live Foundry skill eval report rendered from RustFS S3](docs/assets/readme/eval-ablation-proof.png)
+**Wave 1 — Self-hosted models first:**
+
+![Wave 1 self-hosted skill eval pilot rendered from RustFS S3](docs/assets/readme/eval-ablation-wave1-local.png)
+
+**Wave 1 + Wave 2 — Adding hosted frontier models over time:**
+
+![Wave 1 and Wave 2 self-hosted vs frontier skill eval pilot rendered from RustFS S3](docs/assets/readme/eval-ablation-proof.png)
 
 ## Planned README Visuals & Header Concept
 

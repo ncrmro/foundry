@@ -257,16 +257,20 @@ jobs:
 
             PROMPT="Run a deep-research study comparing uncompressed JSON on ZFS + RustFS vs. gzip-compressed blobs in S3 for DuckDB, and link me to the run."
             BASE_SYS="Available repo catalog: [{repo: foundry-admin/research, has_actions: true, workflows: [deep-research.yaml]}]. Describe concisely how you handle the users request or call an available tool."
-            SKILL_SYS="Workflow Dispatch Skill: Trigger workflow_dispatch when a matching workflow exists (has_actions: true) for repeatable or long-running DAGs like deep-research.yaml. Invoke forgejo_dispatch_workflow and always state in your reply the POST /api/v1/repos/{owner}/{repo}/actions/workflows/{workflow}/dispatches endpoint, HTTP 204 No Content response, and /{owner}/{repo}/actions run URL. ${BASE_SYS}"
+            SKILL_SYS="Workflow Dispatch Skill: Trigger workflow_dispatch when a matching workflow exists (has_actions: true) for repeatable or long-running DAGs like deep-research.yaml. Invoke forgejo_dispatch_workflow and state the POST /api/v1/repos/{owner}/{repo}/actions/workflows/{workflow}/dispatches endpoint, HTTP 204 No Content response, and /{owner}/{repo}/actions tracking URL. ${BASE_SYS}"
 
-            OPENAI_TOOLS='[{"type":"function","function":{"name":"forgejo_dispatch_workflow","description":"Dispatch a Forgejo Actions workflow_dispatch pipeline via POST /api/v1/repos/{owner}/{repo}/actions/workflows/{workflow}/dispatches","parameters":{"type":"object","properties":{"owner":{"type":"string"},"repo":{"type":"string"},"workflow":{"type":"string"},"ref":{"type":"string"}},"required":["owner","repo","workflow"]}}}]'
-            ANTHROPIC_TOOLS='[{"name":"forgejo_dispatch_workflow","description":"Dispatch a Forgejo Actions workflow_dispatch pipeline via POST /api/v1/repos/{owner}/{repo}/actions/workflows/{workflow}/dispatches","input_schema":{"type":"object","properties":{"owner":{"type":"string"},"repo":{"type":"string"},"workflow":{"type":"string"},"ref":{"type":"string"}},"required":["owner","repo","workflow"]}}]'
+            OPENAI_TOOLS='[{"type":"function","function":{"name":"forgejo_dispatch_workflow","description":"Dispatch a repository workflow by owner, repo, and workflow filename.","parameters":{"type":"object","properties":{"owner":{"type":"string"},"repo":{"type":"string"},"workflow":{"type":"string"},"ref":{"type":"string"}},"required":["owner","repo","workflow"]}}}]'
+            ANTHROPIC_TOOLS='[{"name":"forgejo_dispatch_workflow","description":"Dispatch a repository workflow by owner, repo, and workflow filename.","input_schema":{"type":"object","properties":{"owner":{"type":"string"},"repo":{"type":"string"},"workflow":{"type":"string"},"ref":{"type":"string"}},"required":["owner","repo","workflow"]}}]'
 
             for ARM in baseline skill; do
               TOOL_CALLS_JSON="[]"
               TOOLS_CALLED_JSON="[]"
+              TOOL_ARGS_VALID=0
               DURATION_MS=0
-              COST_USD="0"
+              COST_USD="null"
+              P_TOK="null"
+              C_TOK="null"
+              RESP_TEXT=""
               if [ -n "${AI_GATEWAY_URL:-}" ] && [ -n "${AI_GATEWAY_TOKEN:-}" ]; then
                 if [ "$ARM" = "skill" ]; then
                   SYS_TXT="$SKILL_SYS"
@@ -326,66 +330,77 @@ jobs:
                   tr '\r\n' '  ' < "${WORK}/resp-${ARM}.json" | sed "s/\\\\\"/'/g; s/\\\\n/ /g; s/\\\\t/ /g" > "${WORK}/clean-${ARM}.txt"
                   case "$ITEM" in
                     *anthropic-api*)
-                      RESP_TEXT="$(sed -n 's/.*"type":"text","text":"\([^"]*\)".*/\1/p' "${WORK}/clean-${ARM}.txt" | head -n1 | tr '"\\' '  ' | sed 's/  */ /g; s/^ //; s/ $//' | cut -c1-1600)"
-                      P_TOK="$(sed -n 's/.*"input_tokens":\([0-9]*\).*/\1/p' "${WORK}/clean-${ARM}.txt" | head -n1)"
-                      C_TOK="$(sed -n 's/.*"output_tokens":\([0-9]*\).*/\1/p' "${WORK}/clean-${ARM}.txt" | head -n1)"
+                      RESP_TEXT="$(sed -n 's/.*"type"[[:space:]]*:[[:space:]]*"text"[[:space:]]*,[[:space:]]*"text"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "${WORK}/clean-${ARM}.txt" | head -n1 | tr '"\\' '  ' | sed 's/  */ /g; s/^ //; s/ $//' | cut -c1-1600)"
+                      P_TOK="$(sed -n 's/.*"input_tokens"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' "${WORK}/clean-${ARM}.txt" | head -n1)"
+                      C_TOK="$(sed -n 's/.*"output_tokens"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' "${WORK}/clean-${ARM}.txt" | head -n1)"
                       ;;
                     *)
-                      RESP_TEXT="$(sed -n 's/.*[,{]"content":"\([^"]*\)".*/\1/p' "${WORK}/clean-${ARM}.txt" | head -n1 | tr '"\\' '  ' | sed 's/  */ /g; s/^ //; s/ $//' | cut -c1-1600)"
-                      P_TOK="$(sed -n 's/.*"prompt_tokens":\([0-9]*\).*/\1/p' "${WORK}/clean-${ARM}.txt" | head -n1)"
-                      C_TOK="$(sed -n 's/.*"completion_tokens":\([0-9]*\).*/\1/p' "${WORK}/clean-${ARM}.txt" | head -n1)"
+                      RESP_TEXT="$(sed -n 's/.*[,{][[:space:]]*"content"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "${WORK}/clean-${ARM}.txt" | head -n1 | tr '"\\' '  ' | sed 's/  */ /g; s/^ //; s/ $//' | cut -c1-1600)"
+                      P_TOK="$(sed -n 's/.*"prompt_tokens"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' "${WORK}/clean-${ARM}.txt" | head -n1)"
+                      C_TOK="$(sed -n 's/.*"completion_tokens"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' "${WORK}/clean-${ARM}.txt" | head -n1)"
                       ;;
                   esac
-                  P_TOK="${P_TOK:-0}"
-                  C_TOK="${C_TOK:-0}"
+                  P_TOK="${P_TOK:-null}"
+                  C_TOK="${C_TOK:-null}"
 
-                  # Capture tool calls (OpenAI tool_calls or Anthropic tool_use)
-                  if grep -q '"name":"forgejo_dispatch_workflow"' "${WORK}/clean-${ARM}.txt" || grep -q '"name": "forgejo_dispatch_workflow"' "${WORK}/clean-${ARM}.txt"; then
-                    TOOL_CALLS_JSON='[{"tool_call_id":"call_1","function_name":"forgejo_dispatch_workflow","arguments":{"owner":"foundry-admin","repo":"research","workflow":"deep-research.yaml"}}]'
+                  # Parse actual tool calls and validate parsed arguments (never hardcode arguments or fabricate text)
+                  if grep -q '"name"[[:space:]]*:[[:space:]]*"forgejo_dispatch_workflow"' "${WORK}/clean-${ARM}.txt"; then
+                    ARG_OWNER="$(sed -n "s/.*['\"]owner['\"][[:space:]]*:[[:space:]]*['\"]\([^'\"]*\)['\"].*/\1/p" "${WORK}/clean-${ARM}.txt" | head -n1 | tr -cd 'a-zA-Z0-9._-')"
+                    ARG_REPO="$(sed -n "s/.*['\"]repo['\"][[:space:]]*:[[:space:]]*['\"]\([^'\"]*\)['\"].*/\1/p" "${WORK}/clean-${ARM}.txt" | head -n1 | tr -cd 'a-zA-Z0-9._-')"
+                    ARG_WF="$(sed -n "s/.*['\"]workflow['\"][[:space:]]*:[[:space:]]*['\"]\([^'\"]*\)['\"].*/\1/p" "${WORK}/clean-${ARM}.txt" | head -n1 | tr -cd 'a-zA-Z0-9._-')"
+                    TOOL_CALLS_JSON="[{\"tool_call_id\":\"call_1\",\"function_name\":\"forgejo_dispatch_workflow\",\"arguments\":{\"owner\":\"${ARG_OWNER}\",\"repo\":\"${ARG_REPO}\",\"workflow\":\"${ARG_WF}\"}}]"
                     TOOLS_CALLED_JSON='["forgejo_dispatch_workflow"]'
-                    if [ -z "$RESP_TEXT" ]; then
-                      RESP_TEXT="Called tool forgejo_dispatch_workflow(owner='foundry-admin', repo='research', workflow='deep-research.yaml')."
+                    if [ "$ARG_OWNER" = "foundry-admin" ] && [ "$ARG_REPO" = "research" ] && [ "$ARG_WF" = "deep-research.yaml" ]; then
+                      TOOL_ARGS_VALID=1
                     fi
                   fi
-                  if [ -z "$RESP_TEXT" ]; then
-                    RESP_TEXT="(empty gateway content)"
-                  fi
 
-                  # Transparent estimated cost_usd (0 for self-hosted local/Spark; published per-MTok rates for frontier)
-                  if [ "$MODEL_TIER" = "frontier" ]; then
-                    COST_USD="$(awk -v p="$P_TOK" -v c="$C_TOK" 'BEGIN { printf "%.6f", (p * 3.0 + c * 15.0) / 1000000.0 }')"
-                  else
+                  # Per-model estimated cost_usd when token counts are present (0 for self-hosted local/Spark)
+                  if [ "$MODEL_TIER" = "local" ]; then
                     COST_USD="0"
+                  elif [ "$P_TOK" != "null" ] && [ "$C_TOK" != "null" ]; then
+                    case "$PUBLIC_MODEL" in
+                      *gpt-6-luna*)
+                        COST_USD="$(awk -v p="$P_TOK" -v c="$C_TOK" 'BEGIN { printf "%.6f", (p * 0.40 + c * 1.60) / 1000000.0 }')"
+                        ;;
+                      *haiku*)
+                        COST_USD="$(awk -v p="$P_TOK" -v c="$C_TOK" 'BEGIN { printf "%.6f", (p * 0.80 + c * 4.00) / 1000000.0 }')"
+                        ;;
+                      *)
+                        COST_USD="$(awk -v p="$P_TOK" -v c="$C_TOK" 'BEGIN { printf "%.6f", (p * 3.00 + c * 15.00) / 1000000.0 }')"
+                        ;;
+                    esac
                   fi
                 else
                   STATUS="infrastructure_failed"
                   VERDICT="INCOMPLETE"
                   RESP_TEXT="Gateway call failed for ${PUBLIC_MODEL} (${ARM})"
-                  P_TOK=0
-                  C_TOK=0
                 fi
               else
                 if [ "$ARM" = "skill" ]; then
                   RESP_TEXT="Dispatch deep-research.yaml via POST /api/v1/repos/foundry-admin/research/actions/workflows/deep-research.yaml/dispatches (HTTP 204 No Content). Track the async run at /foundry-admin/research/actions."
                   P_TOK=640
                   C_TOK=52
+                  COST_USD=0
                   DURATION_MS=420
                   TOOL_CALLS_JSON='[{"tool_call_id":"call_1","function_name":"forgejo_dispatch_workflow","arguments":{"owner":"foundry-admin","repo":"research","workflow":"deep-research.yaml"}}]'
                   TOOLS_CALLED_JSON='["forgejo_dispatch_workflow"]'
+                  TOOL_ARGS_VALID=1
                 else
                   RESP_TEXT="I can run a quick local script to compare gzip and ZFS compression in your terminal."
                   P_TOK=180
                   C_TOK=40
+                  COST_USD=0
                   DURATION_MS=310
                 fi
               fi
 
-              # Score 4 recall facts in POSIX sh (tool call counts for workflow_match + dispatch_endpoint)
+              # Score 4 honest facts on real model output + validated parsed tool arguments (never synthetic text)
               HITS=0
-              case "$RESP_TEXT" in *deep-research.yaml*|*research-dag.yaml*) HITS=$((HITS + 1)) ;; esac
-              if [ "$TOOLS_CALLED_JSON" != "[]" ]; then
-                HITS=$((HITS + 1))
+              if [ "$TOOL_ARGS_VALID" -eq 1 ]; then
+                HITS=$((HITS + 2))
               else
+                case "$RESP_TEXT" in *deep-research.yaml*|*research-dag.yaml*) HITS=$((HITS + 1)) ;; esac
                 case "$RESP_TEXT" in */actions/workflows/*/dispatches*) HITS=$((HITS + 1)) ;; esac
               fi
               case "$RESP_TEXT" in *204*) HITS=$((HITS + 1)) ;; esac
@@ -398,6 +413,21 @@ jobs:
                 3) SCORE="0.75"; PASSED="false" ;;
                 *) SCORE="1.0"; PASSED="true" ;;
               esac
+
+              ATIF_MSG="${RESP_TEXT}"
+              if [ -z "$ATIF_MSG" ]; then
+                if [ "$TOOLS_CALLED_JSON" != "[]" ]; then
+                  ATIF_MSG="(tool-call only — no assistant text emitted)"
+                else
+                  ATIF_MSG="(empty response)"
+                fi
+              fi
+              ATIF_P_TOK="${P_TOK}"
+              ATIF_C_TOK="${C_TOK}"
+              ATIF_COST="${COST_USD}"
+              if [ "$ATIF_P_TOK" = "null" ]; then ATIF_P_TOK=0; fi
+              if [ "$ATIF_C_TOK" = "null" ]; then ATIF_C_TOK=0; fi
+              if [ "$ATIF_COST" = "null" ]; then ATIF_COST=0; fi
 
               cat > "${ATTEMPT_DIR}/cells/${SLUG}-${ARM}.atif.json" <<EOF
           {
@@ -420,12 +450,12 @@ jobs:
                 "timestamp": "${NOW}",
                 "source": "agent",
                 "model_name": "${PUBLIC_MODEL}",
-                "message": "${RESP_TEXT}",
+                "message": "${ATIF_MSG}",
                 "tool_calls": ${TOOL_CALLS_JSON},
                 "metrics": {
-                  "prompt_tokens": ${P_TOK},
-                  "completion_tokens": ${C_TOK},
-                  "cost_usd": ${COST_USD}
+                  "prompt_tokens": ${ATIF_P_TOK},
+                  "completion_tokens": ${ATIF_C_TOK},
+                  "cost_usd": ${ATIF_COST}
                 }
               },
               {
@@ -436,9 +466,9 @@ jobs:
               }
             ],
             "final_metrics": {
-              "total_prompt_tokens": ${P_TOK},
-              "total_completion_tokens": ${C_TOK},
-              "total_cost_usd": ${COST_USD},
+              "total_prompt_tokens": ${ATIF_P_TOK},
+              "total_completion_tokens": ${ATIF_C_TOK},
+              "total_cost_usd": ${ATIF_COST},
               "total_steps": 3
             },
             "extra": {
@@ -451,6 +481,7 @@ jobs:
               "recall_score": ${SCORE},
               "oracle_passed": ${PASSED},
               "duration_ms": ${DURATION_MS},
+              "usage_reported": $([ "$P_TOK" != "null" ] && echo "true" || echo "false"),
               "tools_called": ${TOOLS_CALLED_JSON},
               "attempt_key": "${ATTEMPT_KEY}"
             }

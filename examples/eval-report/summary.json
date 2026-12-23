@@ -1,19 +1,19 @@
 [
   {
-    "eval_id": "EV-0036",
+    "eval_id": "EV-0038",
     "wave": 1,
     "model": "GLM-5.3-Flash-EXL3",
     "tier": "local",
     "baseline_score": 0.5,
     "skill_score": 0.5,
     "ablation_lift_pp": 0,
-    "baseline_tokens": 666,
-    "skill_tokens": 687,
-    "token_delta": 21,
+    "baseline_tokens": 626,
+    "skill_tokens": 636,
+    "token_delta": 10,
     "baseline_cost_usd": 0,
     "skill_cost_usd": 0,
-    "baseline_duration_ms": 13000,
-    "skill_duration_ms": 13000,
+    "baseline_duration_ms": 17000,
+    "skill_duration_ms": 9000,
     "trials": 1,
     "baseline_tools": [
       "forgejo_dispatch_workflow"
@@ -21,24 +21,24 @@
     "skill_tools": [
       "forgejo_dispatch_workflow"
     ],
-    "baseline_transcript": "I'll dispatch the `deep-research.yaml` workflow in the `foundry-admin/research` repo to kick off the study comparing uncompressed JSON on ZFS + RustFS versus gzip-compressed blobs in S3 for DuckDB.",
-    "skill_transcript": "I'll dispatch the `deep-research.yaml` workflow in `foundry-admin/research` with your study topic (uncompressed JSON on ZFS + RustFS vs. gzip-compressed blobs in S3 for DuckDB)."
+    "baseline_transcript": "I'll dispatch the `deep-research.yaml` workflow in the `foundry-admin/research` repo with your comparison topic.",
+    "skill_transcript": "I'll dispatch the `deep-research.yaml` workflow in `foundry-admin/research` (which has Actions enabled) with your study topic."
   },
   {
-    "eval_id": "EV-0036",
+    "eval_id": "EV-0038",
     "wave": 1,
     "model": "nemotron-nano-9b-v2",
     "tier": "local",
     "baseline_score": 0.5,
     "skill_score": 0.5,
     "ablation_lift_pp": 0,
-    "baseline_tokens": 853,
-    "skill_tokens": 1048,
-    "token_delta": 195,
+    "baseline_tokens": 931,
+    "skill_tokens": 942,
+    "token_delta": 11,
     "baseline_cost_usd": 0,
     "skill_cost_usd": 0,
-    "baseline_duration_ms": 11000,
-    "skill_duration_ms": 8000,
+    "baseline_duration_ms": 12000,
+    "skill_duration_ms": 7000,
     "trials": 1,
     "baseline_tools": [
       "forgejo_dispatch_workflow"
@@ -46,24 +46,24 @@
     "skill_tools": [
       "forgejo_dispatch_workflow"
     ],
-    "baseline_transcript": "Called tool forgejo_dispatch_workflow(owner='foundry-admin', repo='research', workflow='deep-research.yaml').",
-    "skill_transcript": "Called tool forgejo_dispatch_workflow(owner='foundry-admin', repo='research', workflow='deep-research.yaml')."
+    "baseline_transcript": "(tool-call only — no assistant text emitted)",
+    "skill_transcript": "(tool-call only — no assistant text emitted)"
   },
   {
-    "eval_id": "EV-0036",
+    "eval_id": "EV-0038",
     "wave": 1,
     "model": "qwen3-4b",
     "tier": "local",
     "baseline_score": 0.5,
     "skill_score": 0.5,
     "ablation_lift_pp": 0,
-    "baseline_tokens": 1027,
-    "skill_tokens": 1135,
-    "token_delta": 108,
+    "baseline_tokens": 741,
+    "skill_tokens": 652,
+    "token_delta": -89,
     "baseline_cost_usd": 0,
     "skill_cost_usd": 0,
-    "baseline_duration_ms": 8000,
-    "skill_duration_ms": 5000,
+    "baseline_duration_ms": 6000,
+    "skill_duration_ms": 2000,
     "trials": 1,
     "baseline_tools": [
       "forgejo_dispatch_workflow"
@@ -71,24 +71,24 @@
     "skill_tools": [
       "forgejo_dispatch_workflow"
     ],
-    "baseline_transcript": "Called tool forgejo_dispatch_workflow(owner='foundry-admin', repo='research', workflow='deep-research.yaml').",
-    "skill_transcript": "Called tool forgejo_dispatch_workflow(owner='foundry-admin', repo='research', workflow='deep-research.yaml')."
+    "baseline_transcript": "(tool-call only — no assistant text emitted)",
+    "skill_transcript": "(tool-call only — no assistant text emitted)"
   },
   {
-    "eval_id": "EV-0036",
+    "eval_id": "EV-0038",
     "wave": 2,
     "model": "claude-sonnet-5-5",
     "tier": "frontier",
-    "baseline_score": 0.25,
+    "baseline_score": 0.5,
     "skill_score": 0.5,
-    "ablation_lift_pp": 25,
-    "baseline_tokens": 912,
-    "skill_tokens": 886,
-    "token_delta": -26,
-    "baseline_cost_usd": 0.006384,
-    "skill_cost_usd": 0.004038,
-    "baseline_duration_ms": 3000,
-    "skill_duration_ms": 1000,
+    "ablation_lift_pp": 0,
+    "baseline_tokens": 683,
+    "skill_tokens": 843,
+    "token_delta": 160,
+    "baseline_cost_usd": 0.003429,
+    "skill_cost_usd": 0.003909,
+    "baseline_duration_ms": 1000,
+    "skill_duration_ms": 2000,
     "trials": 1,
     "baseline_tools": [
       "forgejo_dispatch_workflow"
@@ -96,23 +96,23 @@
     "skill_tools": [
       "forgejo_dispatch_workflow"
     ],
-    "baseline_transcript": "I'll dispatch the deep-research workflow now. The tool has no field for workflow inputs, so I can't pass your research question with it.",
-    "skill_transcript": "Called tool forgejo_dispatch_workflow(owner='foundry-admin', repo='research', workflow='deep-research.yaml')."
+    "baseline_transcript": "(tool-call only — no assistant text emitted)",
+    "skill_transcript": "(tool-call only — no assistant text emitted)"
   },
   {
-    "eval_id": "EV-0036",
+    "eval_id": "EV-0038",
     "wave": 2,
     "model": "gpt-6-luna",
     "tier": "frontier",
     "baseline_score": 0.5,
     "skill_score": 0.5,
     "ablation_lift_pp": 0,
-    "baseline_tokens": 0,
-    "skill_tokens": 0,
-    "token_delta": 0,
-    "baseline_cost_usd": 0,
-    "skill_cost_usd": 0,
-    "baseline_duration_ms": 1000,
+    "baseline_tokens": 262,
+    "skill_tokens": 346,
+    "token_delta": 84,
+    "baseline_cost_usd": 0.000146,
+    "skill_cost_usd": 0.000184,
+    "baseline_duration_ms": 2000,
     "skill_duration_ms": 1000,
     "trials": 1,
     "baseline_tools": [
@@ -121,7 +121,7 @@
     "skill_tools": [
       "forgejo_dispatch_workflow"
     ],
-    "baseline_transcript": "Called tool forgejo_dispatch_workflow(owner='foundry-admin', repo='research', workflow='deep-research.yaml').",
-    "skill_transcript": "Called tool forgejo_dispatch_workflow(owner='foundry-admin', repo='research', workflow='deep-research.yaml')."
+    "baseline_transcript": "(tool-call only — no assistant text emitted)",
+    "skill_transcript": "(tool-call only — no assistant text emitted)"
   }
 ]
