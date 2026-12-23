@@ -1,0 +1,133 @@
+name: Leader Agent Dispatch (Calls 3-Step Map-Reduce Analysis)
+
+on:
+  workflow_dispatch:
+    inputs:
+      child_workflow:
+        description: "Child 3-step map-reduce workflow filename to invoke"
+        required: false
+        default: "map-reduce-analysis.yaml"
+      run_tag:
+        description: "Correlation tag shared with child workflow"
+        required: false
+        default: "leader-demo-01"
+
+jobs:
+  leader:
+    name: leader
+    runs-on: self-hosted
+    steps:
+      - name: Leader agent dispatches child map-reduce workflow and synthesizes ATIF
+        shell: sh
+        env:
+          CHILD_WF: "${{ inputs.child_workflow || 'map-reduce-analysis.yaml' }}"
+          RUN_TAG: "${{ inputs.run_tag || 'leader-demo-01' }}"
+          FORGEJO_API: "${{ vars.FORGEJO_INTERNAL_URL || 'http://forgejo:3000' }}"
+          FORGEJO_TOKEN: "${{ secrets.FOUNDRY_DISPATCH_TOKEN }}"
+          REPO: "${{ github.repository }}"
+          OUT_DIR: "${{ env.ACT_OUT_DIR }}"
+        run: |
+          set -eu
+          DISPATCH_MODE="offline-act"
+          CHILD_STATUS="simulated_success"
+
+          if [ -n "${FORGEJO_TOKEN:-}" ] && [ -n "${REPO:-}" ] && command -v wget >/dev/null 2>&1; then
+            DISPATCH_MODE="live-forgejo-api"
+            DISPATCH_URL="${FORGEJO_API%/}/api/v1/repos/${REPO}/actions/workflows/${CHILD_WF}/dispatches"
+            BODY="{\"ref\":\"main\",\"inputs\":{\"run_tag\":\"${RUN_TAG}\",\"cells_json\":\"[\\\"mcp\\\",\\\"tea\\\",\\\"fj\\\"]\"}}"
+            echo "LEADER_DISPATCH url=${DISPATCH_URL} run_tag=${RUN_TAG}"
+            wget -qO- \
+              --header="Authorization: token ${FORGEJO_TOKEN}" \
+              --header="Content-Type: application/json" \
+              --post-data="${BODY}" \
+              "${DISPATCH_URL}" >/dev/null
+
+            # Poll until child map-reduce-analysis.yaml completes (plan + 3 map + analyze = 5 tasks)
+            TASKS_URL="${FORGEJO_API%/}/api/v1/repos/${REPO}/actions/tasks"
+            CHILD_STATUS="timeout"
+            i=0
+            while [ "$i" -lt 45 ]; do
+              JSON="$(wget -qO- --header="Authorization: token ${FORGEJO_TOKEN}" "${TASKS_URL}" || true)"
+              if printf '%s' "$JSON" | grep -q "\"workflow_id\":\"${CHILD_WF}\"" && \
+                 printf '%s' "$JSON" | grep -q "\"name\":\"analyze\"" && \
+                 printf '%s' "$JSON" | grep -q "\"status\":\"success\""; then
+                CHILD_STATUS="success"
+                break
+              fi
+              i=$((i + 1))
+              sleep 1
+            done
+            if [ "$CHILD_STATUS" != "success" ]; then
+              echo "ERROR: Child workflow ${CHILD_WF} did not reach analyze=success (status=${CHILD_STATUS})" >&2
+              exit 1
+            fi
+          fi
+
+          echo "LEADER_SYNTHESIZE mode=${DISPATCH_MODE} child=${CHILD_WF} status=${CHILD_STATUS}"
+
+          if [ -n "${OUT_DIR:-}" ]; then
+            mkdir -p "${OUT_DIR}/leader-dispatch"
+            cat > "${OUT_DIR}/leader-dispatch/atif.json" <<EOF
+          {
+            "schema_version": "ATIF-v1.8",
+            "session_id": "leader-chain-${RUN_TAG}",
+            "agent": { "name": "foundry-leader-orchestrator", "version": "1.0.0", "model_name": "deterministic" },
+            "steps": [
+              {
+                "step_id": 1,
+                "source": "user",
+                "message": "Run a 3-step map-reduce analysis across mcp, tea, and fj tool surfaces and summarize the results."
+              },
+              {
+                "step_id": 2,
+                "source": "agent",
+                "message": "Leader agent dispatching child workflow ${CHILD_WF} via Forgejo workflow_dispatch.",
+                "tool_calls": [
+                  {
+                    "tool_call_id": "call_dispatch_1",
+                    "function_name": "forgejo_dispatch_workflow",
+                    "arguments": { "workflow": "${CHILD_WF}", "ref": "main", "run_tag": "${RUN_TAG}" }
+                  }
+                ],
+                "extra": { "agent_role": "leader", "stage": "dispatch", "mode": "${DISPATCH_MODE}" }
+              },
+              {
+                "step_id": 3,
+                "source": "agent",
+                "message": "Map worker completed analysis for cell=mcp.",
+                "extra": { "agent_role": "map-worker", "stage": "map", "cell_id": "mcp", "workflow": "${CHILD_WF}" }
+              },
+              {
+                "step_id": 4,
+                "source": "agent",
+                "message": "Map worker completed analysis for cell=tea.",
+                "extra": { "agent_role": "map-worker", "stage": "map", "cell_id": "tea", "workflow": "${CHILD_WF}" }
+              },
+              {
+                "step_id": 5,
+                "source": "agent",
+                "message": "Map worker completed analysis for cell=fj.",
+                "extra": { "agent_role": "map-worker", "stage": "map", "cell_id": "fj", "workflow": "${CHILD_WF}" }
+              },
+              {
+                "step_id": 6,
+                "source": "agent",
+                "message": "Reduce analyst aggregated all 3 map cells (mcp, tea, fj) with verdict=APPROVE.",
+                "extra": { "agent_role": "reduce-analyst", "stage": "analyze", "workflow": "${CHILD_WF}" }
+              },
+              {
+                "step_id": 7,
+                "source": "agent",
+                "message": "Leader agent verified child workflow ${CHILD_WF} completed (${CHILD_STATUS}) and published the final synthesis.",
+                "extra": { "agent_role": "leader", "stage": "synthesize", "child_status": "${CHILD_STATUS}" }
+              }
+            ],
+            "final_metrics": {
+              "total_prompt_tokens": 0,
+              "total_completion_tokens": 0,
+              "total_cost_usd": 0,
+              "total_steps": 7
+            }
+          }
+          EOF
+          fi

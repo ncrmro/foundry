@@ -32,4 +32,6 @@ configMapGenerator:
       - buildx-oci.yaml=files/buildx-oci.yaml
       - nix-build-and-cache.yaml=files/nix-build-and-cache.yaml
       - agent-intake.yaml=files/agent-intake.yaml
+      - leader-dispatch.yaml=files/leader-dispatch.yaml
+      - map-reduce-analysis.yaml=files/map-reduce-analysis.yaml
       - repos-audit.yaml=files/repos-audit.yaml

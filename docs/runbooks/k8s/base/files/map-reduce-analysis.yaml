@@ -1,0 +1,66 @@
+name: Map-Reduce Analysis (3-Step Child Workflow)
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_tag:
+        description: "Correlation tag from the leader workflow"
+        required: false
+        default: "local-demo"
+      cells_json:
+        description: "Non-empty JSON array of cells to analyze"
+        required: false
+        default: '["mcp","tea","fj"]'
+
+jobs:
+  plan:
+    name: plan
+    runs-on: self-hosted
+    outputs:
+      cells_json: ${{ steps.plan.outputs.cells_json }}
+    steps:
+      - id: plan
+        shell: sh
+        env:
+          CELLS_JSON: '${{ inputs.cells_json || ''["mcp","tea","fj"]'' }}'
+          RUN_TAG: "${{ inputs.run_tag || 'local-demo' }}"
+        run: |
+          set -eu
+          if [ -z "$CELLS_JSON" ] || [ "$CELLS_JSON" = "[]" ]; then
+            echo "ERROR: cells_json must be a non-empty JSON array (USC-0017 B1 guard)" >&2
+            exit 1
+          fi
+          echo "OK: Planned 3-step map-reduce analysis (run_tag=${RUN_TAG}, cells=${CELLS_JSON})"
+          printf 'cells_json=%s\n' "$CELLS_JSON" >> "$GITHUB_OUTPUT"
+
+  map:
+    name: map
+    needs: [plan]
+    runs-on: self-hosted
+    strategy:
+      fail-fast: false
+      matrix:
+        cell: ${{ fromJSON(needs.plan.outputs.cells_json) }}
+    steps:
+      - name: Analyze cell
+        shell: sh
+        env:
+          CELL: "${{ matrix.cell }}"
+          RUN_TAG: "${{ inputs.run_tag || 'local-demo' }}"
+        run: |
+          set -eu
+          echo "MAP_WORKER cell=${CELL} run_tag=${RUN_TAG} status=ok"
+
+  analyze:
+    name: analyze
+    needs: [plan, map]
+    runs-on: self-hosted
+    steps:
+      - name: Reduce and analyze map results
+        shell: sh
+        env:
+          CELLS_JSON: "${{ needs.plan.outputs.cells_json }}"
+          RUN_TAG: "${{ inputs.run_tag || 'local-demo' }}"
+        run: |
+          set -eu
+          echo "REDUCE_ANALYST run_tag=${RUN_TAG} cells=${CELLS_JSON} verdict=APPROVE"

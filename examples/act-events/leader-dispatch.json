@@ -1,0 +1,6 @@
+{
+  "inputs": {
+    "child_workflow": "map-reduce-analysis.yaml",
+    "run_tag": "leader-demo-01"
+  }
+}
