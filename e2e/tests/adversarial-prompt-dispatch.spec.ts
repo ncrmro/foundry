@@ -32,6 +32,7 @@ test.describe(`${spec.owner}/${spec.name} adversarial prompt workflow_dispatch`,
 
   test("dispatches arbitrary prompt via workflow_dispatch and reads adversarial response in Playwright", async ({
     fj,
+    e2eUser,
     page,
   }, testInfo) => {
     test.setTimeout(180_000);
@@ -48,7 +49,7 @@ test.describe(`${spec.owner}/${spec.name} adversarial prompt workflow_dispatch`,
     const repoApi = `${auth.url}/api/v1/repos/${spec.owner}/${spec.name}`;
     const apiHeaders = {
       Accept: "application/json",
-      Authorization: `token ${auth.token}`,
+      Authorization: `token ${e2eUser.token}`,
       "Content-Type": "application/json",
     };
 

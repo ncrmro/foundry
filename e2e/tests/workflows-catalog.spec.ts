@@ -59,6 +59,7 @@ test.describe("Declarative Forgejo Actions Workflow Catalog (by workflow name)",
 
   test("verifies every workflow declared in repos.json is present by name in Forgejo Actions UI", async ({
     fj: _fj,
+    e2eUser,
     page,
   }, testInfo) => {
     const auth = loadAuthEnv();
@@ -70,7 +71,7 @@ test.describe("Declarative Forgejo Actions Workflow Catalog (by workflow name)",
 
     const apiHeaders = {
       Accept: "application/json",
-      Authorization: `token ${auth.token}`,
+      Authorization: `token ${e2eUser.token}`,
     };
 
     for (const entry of matrix) {

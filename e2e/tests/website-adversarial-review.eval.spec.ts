@@ -84,6 +84,7 @@ function parseVerdict(raw: string): ReviewVerdict | null {
 test.describe("B4: Website Release Adversarial Review (Single-Asset Pointer Chain)", () => {
   test("passes canonical screenshot URL + SHA-256 up the chain and confirms Forgejo PR UI", async ({
     fj,
+    e2eUser,
     page,
     evalModel,
   }, testInfo) => {
@@ -155,7 +156,7 @@ test.describe("B4: Website Release Adversarial Review (Single-Asset Pointer Chai
       `${auth.url}/api/v1/repos/${repo.owner}/${repo.name}/contents/evidence/b4-${runId}.json`,
       {
         method: "POST",
-        headers: { Authorization: `token ${auth.token}`, "Content-Type": "application/json" },
+        headers: { Authorization: `token ${e2eUser.token}`, "Content-Type": "application/json" },
         body: JSON.stringify({
           branch: "main",
           new_branch: branch,
@@ -170,7 +171,7 @@ test.describe("B4: Website Release Adversarial Review (Single-Asset Pointer Chai
 
     const prRes = await fetch(`${auth.url}/api/v1/repos/${repo.owner}/${repo.name}/pulls`, {
       method: "POST",
-      headers: { Authorization: `token ${auth.token}`, "Content-Type": "application/json" },
+      headers: { Authorization: `token ${e2eUser.token}`, "Content-Type": "application/json" },
       body: JSON.stringify({
         title: `[B4 Review] Website release ${runId}`,
         head: branch,
@@ -186,7 +187,7 @@ test.describe("B4: Website Release Adversarial Review (Single-Asset Pointer Chai
       `${auth.url}/api/v1/repos/${repo.owner}/${repo.name}/issues/${pr.number}/comments`,
       {
         method: "POST",
-        headers: { Authorization: `token ${auth.token}`, "Content-Type": "application/json" },
+        headers: { Authorization: `token ${e2eUser.token}`, "Content-Type": "application/json" },
         body: JSON.stringify({
           body: `### Foundry B4 Adversarial Review Progress\n\n| Model | Status | Clean FPR | Defect TPR | Canonical Screenshot | ATIF |\n| --- | --- | --- | --- | --- | --- |\n| \`${evalModel.id}\` | ⏳ running | — | — | [defect-${assets["seeded-defect"].sha256.slice(0, 8)}](${assets["seeded-defect"].url}) | pending |`,
         }),
@@ -317,7 +318,7 @@ test.describe("B4: Website Release Adversarial Review (Single-Asset Pointer Chai
       `${auth.url}/api/v1/repos/${repo.owner}/${repo.name}/statuses/${headSha}`,
       {
         method: "POST",
-        headers: { Authorization: `token ${auth.token}`, "Content-Type": "application/json" },
+        headers: { Authorization: `token ${e2eUser.token}`, "Content-Type": "application/json" },
         body: JSON.stringify({
           state: passed ? "success" : "failure",
           context: statusContext,
@@ -332,7 +333,7 @@ test.describe("B4: Website Release Adversarial Review (Single-Asset Pointer Chai
       `${auth.url}/api/v1/repos/${repo.owner}/${repo.name}/issues/comments/${progressComment.id}`,
       {
         method: "PATCH",
-        headers: { Authorization: `token ${auth.token}`, "Content-Type": "application/json" },
+        headers: { Authorization: `token ${e2eUser.token}`, "Content-Type": "application/json" },
         body: JSON.stringify({
           body: [
             "### Foundry B4 Adversarial Review Progress",

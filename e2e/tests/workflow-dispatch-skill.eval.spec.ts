@@ -96,6 +96,7 @@ function parseDecision(raw: string): DispatchDecision | null {
 test.describe("B5: Workflow Dispatch Skill Eval (TPR/FPR + Live Forgejo Actions Confirmation)", () => {
   test("recognizes when to call workflow_dispatch, restrains on decoys, and verifies live Forgejo run", async ({
     fj,
+    e2eUser,
     page,
     evalModel,
   }, testInfo) => {
@@ -191,7 +192,7 @@ test.describe("B5: Workflow Dispatch Skill Eval (TPR/FPR + Live Forgejo Actions 
             {
               method: "POST",
               headers: {
-                Authorization: `token ${auth.token}`,
+                Authorization: `token ${e2eUser.token}`,
                 "Content-Type": "application/json",
               },
               body: JSON.stringify({ ref: decision.ref ?? "main" }),

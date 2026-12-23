@@ -9,6 +9,7 @@ import { ForgejoPage } from "./pom/forgejo.page.js";
 export interface E2eUser {
   username: string;
   password: string;
+  token: string;
 }
 
 export const test = base.extend<{
@@ -62,7 +63,7 @@ export const test = base.extend<{
       { box: true }
     );
 
-    await use({ username: created.username, password: created.password });
+    await use({ username: created.username, password: created.password, token: created.token });
   },
 
   fj: async ({ page, e2eUser }, use, testInfo) => {

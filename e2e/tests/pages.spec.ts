@@ -2,7 +2,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { expect, test } from "@playwright/test";
+import { expect, test } from "../src/fixtures.js";
 import {
   ensureBucket,
   resolvePagesPrefix,
@@ -21,6 +21,7 @@ const PAGES_BASE_URL = (
 
 test.describe("Foundry Pages on Single RustFS Bucket (foundry/pages/* prefix isolation + iframe)", () => {
   test("publishes raw HTML to foundry/pages/{site,pr,tmp}, isolates private prefixes, and embeds in iframe", async ({
+    e2eUser,
     page,
   }, testInfo) => {
     const suffix = crypto.randomBytes(3).toString("hex");
@@ -51,7 +52,7 @@ test.describe("Foundry Pages on Single RustFS Bucket (foundry/pages/* prefix iso
         {
           label: "site",
           prefix: resolvePagesPrefix({
-            owner: "foundry-admin",
+            owner: e2eUser.username,
             repo: "wiki",
             kind: "site",
             pagesBasePrefix: RUSTFS_PAGES_PREFIX,
@@ -61,7 +62,7 @@ test.describe("Foundry Pages on Single RustFS Bucket (foundry/pages/* prefix iso
         {
           label: "pr",
           prefix: resolvePagesPrefix({
-            owner: "foundry-admin",
+            owner: e2eUser.username,
             repo: "research",
             kind: "pr",
             ref: `e2e-${suffix}`,
