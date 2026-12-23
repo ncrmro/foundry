@@ -74,3 +74,40 @@ CREATE OR REPLACE MACRO judge_vs_human_calibration(labels_glob, atif_glob) AS TA
   GROUP BY 1, 2
   ORDER BY 1 DESC, 2
 );
+
+-- Skill ablation lift at the (eval_id, wave, model) grain across RustFS ATIF-v1.8 traces
+CREATE OR REPLACE MACRO ablation_lift(atif_glob) AS TABLE (
+  WITH base AS (
+    SELECT
+      COALESCE(extra->>'$.eval_id', 'EV-0000')                                          AS eval_id,
+      COALESCE(CAST(extra->>'$.model_wave' AS INT), 1)                                  AS wave,
+      COALESCE(agent->>'$.model_name', 'unknown')                                       AS model,
+      COALESCE(extra->>'$.ablation_arm', 'baseline')                                    AS arm,
+      COALESCE(
+        CAST(extra->>'$.recall_score' AS DOUBLE),
+        CASE WHEN CAST(extra->>'$.oracle_passed' AS BOOLEAN) THEN 1.0 ELSE 0.0 END
+      )                                                                                 AS score,
+      steps[2]->>'$.message'                                                            AS transcript,
+      COALESCE(CAST(final_metrics->>'$.total_prompt_tokens' AS DOUBLE), 0)
+        + COALESCE(CAST(final_metrics->>'$.total_completion_tokens' AS DOUBLE), 0)      AS tokens
+    FROM read_json(
+      atif_glob,
+      format = 'auto',
+      columns = {agent: 'JSON', steps: 'JSON[]', final_metrics: 'JSON', extra: 'JSON'}
+    )
+  )
+  SELECT
+    eval_id,
+    wave,
+    model,
+    ROUND(AVG(CASE WHEN arm = 'baseline' THEN score END), 3)                            AS baseline_score,
+    ROUND(AVG(CASE WHEN arm = 'skill' THEN score END), 3)                               AS skill_score,
+    ROUND((AVG(CASE WHEN arm = 'skill' THEN score END) - AVG(CASE WHEN arm = 'baseline' THEN score END)) * 100.0, 1) AS ablation_lift_pp,
+    ROUND(AVG(CASE WHEN arm = 'skill' THEN tokens END) - AVG(CASE WHEN arm = 'baseline' THEN tokens END), 0) AS token_delta,
+    COUNT(CASE WHEN arm = 'skill' THEN 1 END)::INT                                      AS trials,
+    ANY_VALUE(CASE WHEN arm = 'baseline' THEN transcript END)                           AS baseline_transcript,
+    ANY_VALUE(CASE WHEN arm = 'skill' THEN transcript END)                              AS skill_transcript
+  FROM base
+  GROUP BY 1, 2, 3
+  ORDER BY 2, 3
+);

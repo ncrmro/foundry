@@ -1,0 +1,303 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Foundry Eval Report</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      font-family: system-ui, -apple-system, sans-serif;
+      margin: 0;
+      padding: 1.5rem;
+      color: #18181b;
+      background: #fff;
+    }
+    #report-root {
+      max-width: 960px;
+      margin: 0 auto;
+    }
+    .header {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      gap: 1rem;
+      margin-bottom: 0.35rem;
+    }
+    h1 {
+      font-size: 1.35rem;
+      margin: 0;
+      letter-spacing: -0.01em;
+    }
+    .mode-pill {
+      font-size: 0.78rem;
+      font-weight: 600;
+      padding: 0.22rem 0.65rem;
+      border-radius: 999px;
+      background: #fef3c7;
+      color: #92400e;
+      border: 1px solid #fde68a;
+      white-space: nowrap;
+    }
+    .mode-pill.live {
+      background: #dcfce7;
+      color: #166534;
+      border-color: #bbf7d0;
+    }
+    .subtitle {
+      color: #52525b;
+      font-size: 0.94rem;
+      margin: 0 0 1rem;
+    }
+    .prompt-box {
+      background: #fafafa;
+      border: 1px solid #e4e4e7;
+      border-left: 3px solid #ea580c;
+      border-radius: 6px;
+      padding: 0.75rem 1rem;
+      margin-bottom: 1.15rem;
+    }
+    .prompt-label {
+      font-size: 0.76rem;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: #52525b;
+      font-weight: 600;
+      margin-bottom: 0.25rem;
+    }
+    #recall-question {
+      font-size: 0.98rem;
+      line-height: 1.4;
+    }
+    .transcript-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 0.9rem;
+      margin-bottom: 1.15rem;
+    }
+    .arm-card {
+      background: #fafafa;
+      border: 1px solid #e4e4e7;
+      border-radius: 8px;
+      padding: 0.85rem 1rem;
+    }
+    .arm-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 0.5rem;
+      font-size: 0.84rem;
+      color: #52525b;
+    }
+    .badge {
+      padding: 0.16rem 0.55rem;
+      border-radius: 999px;
+      font-size: 0.78rem;
+      font-weight: 600;
+      white-space: nowrap;
+    }
+    .badge.skill { background: #dcfce7; color: #166534; }
+    .badge.baseline { background: #f4f4f5; color: #3f3f46; }
+    .badge.neutral { background: #e4e4e7; color: #3f3f46; }
+    .transcript {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 0.84rem;
+      line-height: 1.48;
+      white-space: pre-wrap;
+      word-break: break-word;
+      color: #18181b;
+      margin: 0;
+    }
+    h2 {
+      font-size: 0.92rem;
+      margin: 0 0 0.5rem;
+      color: #27272a;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      border: 1px solid #e4e4e7;
+      border-radius: 8px;
+      overflow: hidden;
+    }
+    th, td {
+      text-align: left;
+      padding: 0.55rem 0.7rem;
+      border-bottom: 1px solid #e4e4e7;
+      font-size: 0.9rem;
+    }
+    th {
+      background: #fafafa;
+      font-size: 0.76rem;
+      text-transform: uppercase;
+      letter-spacing: 0.03em;
+      color: #52525b;
+    }
+    tbody tr { cursor: pointer; }
+    tbody tr:hover { background: #f4f4f5; }
+    tbody tr.active { background: #eff6ff; }
+    .footer {
+      margin-top: 0.9rem;
+      padding-top: 0.65rem;
+      border-top: 1px solid #e4e4e7;
+      font-size: 0.8rem;
+      color: #71717a;
+      display: flex;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 0.5rem;
+    }
+  </style>
+</head>
+<body>
+  <main id="report-root">
+    <div class="header">
+      <h1 id="report-title">Foundry Skill Eval Report</h1>
+      <span class="mode-pill" id="mode-pill">Loading...</span>
+    </div>
+    <p class="subtitle" id="report-subtitle"></p>
+
+    <section class="prompt-box">
+      <div class="prompt-label">User Prompt</div>
+      <div id="recall-question"></div>
+    </section>
+
+    <section class="transcript-grid" id="transcript-pane">
+      <article class="arm-card">
+        <div class="arm-head">
+          <span class="badge baseline">Without Foundry Skill</span>
+          <span id="baseline-score"></span>
+        </div>
+        <pre class="transcript" id="baseline-transcript"></pre>
+      </article>
+      <article class="arm-card">
+        <div class="arm-head">
+          <span class="badge skill">With Foundry Skill</span>
+          <span id="skill-score"></span>
+        </div>
+        <pre class="transcript" id="skill-transcript"></pre>
+      </article>
+    </section>
+
+    <section>
+      <h2 id="table-heading">Model Waves (DuckDB over RustFS ATIF traces)</h2>
+      <table id="grain-features">
+        <thead>
+          <tr>
+            <th>Wave</th>
+            <th>Model</th>
+            <th>Without Skill</th>
+            <th>With Skill</th>
+            <th>Lift</th>
+            <th>Trials</th>
+          </tr>
+        </thead>
+        <tbody id="grain-body"></tbody>
+      </table>
+    </section>
+
+    <footer class="footer">
+      <span id="footer-source"></span>
+      <span id="footer-meta"></span>
+    </footer>
+  </main>
+
+  <script>
+    const params = new URLSearchParams(window.location.search);
+    const dataFile = params.get("data") || "summary.json";
+    const metaFile = params.get("meta") || "meta.json";
+
+    function el(tag, text, className) {
+      const node = document.createElement(tag);
+      if (className) node.className = className;
+      if (text !== undefined && text !== null) node.textContent = String(text);
+      return node;
+    }
+
+    let allRows = [];
+
+    function selectRow(idx) {
+      const g = allRows[idx];
+      if (!g) return;
+      document.querySelectorAll("#grain-body tr").forEach((tr, i) => {
+        tr.classList.toggle("active", i === idx);
+      });
+      document.getElementById("baseline-score").textContent =
+        Math.round(Number(g.baseline_score || 0) * 100) + "%";
+      document.getElementById("skill-score").textContent =
+        Math.round(Number(g.skill_score || 0) * 100) + "%";
+      document.getElementById("baseline-transcript").textContent =
+        g.baseline_transcript || "(empty)";
+      document.getElementById("skill-transcript").textContent =
+        g.skill_transcript || "(empty)";
+    }
+
+    Promise.all([
+      fetch("./" + encodeURIComponent(dataFile)).then((r) => {
+        if (!r.ok) throw new Error("Failed to load " + dataFile + " (HTTP " + r.status + ")");
+        return r.json();
+      }),
+      fetch("./" + encodeURIComponent(metaFile))
+        .then((r) => (r.ok ? r.json() : {}))
+        .catch(() => ({})),
+    ])
+      .then(([rows, meta]) => {
+        allRows = Array.isArray(rows) ? rows : [];
+        const isLive = meta.mode === "live";
+        const pill = document.getElementById("mode-pill");
+        pill.textContent = isLive
+          ? (meta.eval_id || "Eval") + " · Live gateway run"
+          : (meta.eval_id || "Sample") + " · Sample fixture (scripted)";
+        pill.classList.toggle("live", isLive);
+
+        document.getElementById("report-title").textContent =
+          meta.title || "Foundry Skill Eval Report";
+        document.getElementById("report-subtitle").textContent =
+          meta.subtitle ||
+          "Same prompt run without vs. with " + (meta.skill || "skills/workflow-dispatch/SKILL.md") + ".";
+        document.getElementById("recall-question").textContent =
+          meta.prompt ? "“" + meta.prompt + "”" : "";
+
+        document.getElementById("footer-source").textContent =
+          "Data: " + dataFile + " (DuckDB ablation_lift macro over RustFS ATIF-v1.8)";
+        document.getElementById("footer-meta").textContent =
+          (meta.eval_id || "EV-0000") + " · " + (meta.skill || "skills/workflow-dispatch/SKILL.md");
+
+        const tbody = document.getElementById("grain-body");
+        tbody.textContent = "";
+        allRows.forEach((g, idx) => {
+          const tr = document.createElement("tr");
+          tr.dataset.row = String(idx);
+          const lift = Number(g.ablation_lift_pp || 0);
+          const liftSign = lift >= 0 ? "+" : "";
+          const liftClass = lift > 0 && isLive ? "badge skill" : lift > 0 ? "badge neutral" : "badge baseline";
+
+          tr.appendChild(el("td", "Wave " + g.wave));
+          const modelTd = document.createElement("td");
+          modelTd.appendChild(el("code", g.model));
+          tr.appendChild(modelTd);
+          tr.appendChild(el("td", Math.round(Number(g.baseline_score || 0) * 100) + "%"));
+          tr.appendChild(el("td", Math.round(Number(g.skill_score || 0) * 100) + "%"));
+          const liftTd = document.createElement("td");
+          liftTd.appendChild(el("span", liftSign + lift + " pp", liftClass));
+          tr.appendChild(liftTd);
+          tr.appendChild(el("td", g.trials ?? 1));
+
+          tr.addEventListener("click", () => selectRow(idx));
+          tbody.appendChild(tr);
+        });
+
+        if (allRows.length > 0) selectRow(0);
+      })
+      .catch((err) => {
+        const tbody = document.getElementById("grain-body");
+        tbody.textContent = "";
+        const tr = document.createElement("tr");
+        const td = el("td", "Error: " + String(err));
+        td.colSpan = 6;
+        tr.appendChild(td);
+        tbody.appendChild(tr);
+      });
+  </script>
+</body>
+</html>

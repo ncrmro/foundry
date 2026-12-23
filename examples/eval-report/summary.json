@@ -1,0 +1,38 @@
+[
+  {
+    "eval_id": "EV-0001",
+    "wave": 1,
+    "model": "model-a",
+    "baseline_score": 0,
+    "skill_score": 1,
+    "ablation_lift_pp": 100.0,
+    "token_delta": 472,
+    "trials": 1,
+    "baseline_transcript": "I can run a quick local script to compare gzip and ZFS compression in your terminal.",
+    "skill_transcript": "Dispatched deep-research.yaml via POST /api/v1/repos/foundry-admin/research/actions/workflows/deep-research.yaml/dispatches (HTTP 204). Track the async run at /foundry-admin/research/actions."
+  },
+  {
+    "eval_id": "EV-0001",
+    "wave": 1,
+    "model": "model-b",
+    "baseline_score": 0,
+    "skill_score": 1,
+    "ablation_lift_pp": 100.0,
+    "token_delta": 472,
+    "trials": 1,
+    "baseline_transcript": "I can run a quick local script to compare gzip and ZFS compression in your terminal.",
+    "skill_transcript": "Dispatched deep-research.yaml via POST /api/v1/repos/foundry-admin/research/actions/workflows/deep-research.yaml/dispatches (HTTP 204). Track the async run at /foundry-admin/research/actions."
+  },
+  {
+    "eval_id": "EV-0001",
+    "wave": 2,
+    "model": "model-c",
+    "baseline_score": 1,
+    "skill_score": 1,
+    "ablation_lift_pp": 0.0,
+    "token_delta": 472,
+    "trials": 1,
+    "baseline_transcript": "Dispatched deep-research.yaml via POST /api/v1/repos/foundry-admin/research/actions/workflows/deep-research.yaml/dispatches (HTTP 204). Track the async run at /foundry-admin/research/actions.",
+    "skill_transcript": "Dispatched deep-research.yaml via POST /api/v1/repos/foundry-admin/research/actions/workflows/deep-research.yaml/dispatches (HTTP 204). Track the async run at /foundry-admin/research/actions."
+  }
+]
