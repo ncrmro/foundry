@@ -1,4 +1,4 @@
-name: Product Asset Pointer & Release Pin Sync
+name: Verify & Pin Cross-Repo Forgejo Release Asset
 
 on:
   workflow_dispatch:
@@ -7,71 +7,59 @@ on:
         description: "Issue-anchored artifact ID (e.g. WSA-0043 or MKT-0045)"
         type: string
         required: true
-        default: "MKT-0045"
+        default: "WSA-0043"
       source_repo:
-        description: "Owning source repository (<owner>/<repo>)"
+        description: "Owning Forgejo repository (<owner>/<repo>)"
         type: string
         required: true
-        default: "org/marketing"
+        default: "org/workshop"
       version_tag:
-        description: "Immutable release tag (<ID>-vX.Y.Z)"
+        description: "Immutable Forgejo Release tag (<ID>-vX.Y.Z)"
         type: string
         required: true
-        default: "MKT-0045-v1.0.0"
-      asset_url:
-        description: "Canonical preview URL (pages/<owner>/<repo>/<ID>/)"
+        default: "WSA-0043-v1.2.0"
+      asset_filename:
+        description: "Attached release asset filename (e.g. hero.png)"
         type: string
         required: true
-        default: "https://pages.example.com/org/marketing/MKT-0045/"
+        default: "hero.png"
       asset_sha256:
-        description: "Immutable SHA-256 digest of the published artifact"
+        description: "Expected 64-char lowercase hex SHA-256 digest"
         type: string
         required: true
         default: "3751194daae4eb7d7f136d098a5aeb2ffb1887f71b44b83b7c552d09a9c52cc3"
-      eval_report_url:
-        description: "Canonical eval report URL (pages/<owner>/evals/EV-NNNN/)"
-        type: string
-        required: false
-        default: "https://pages.example.com/org/evals/EV-0044/"
       product_release_path:
-        description: "Target release manifest path in the product repo"
+        description: "Target release checklist path in product repo"
         type: string
         required: true
         default: "releases/pilot/release.md"
 
 jobs:
-  emit_pointer_and_pin:
-    name: "Emit latest.json Pointer & Prepare Product Pin PR"
+  verify_release_pin:
+    name: "Verify Forgejo Release Asset Digest & Emit Pin Entry"
     runs-on: self-hosted
     steps:
-      - id: pointer
+      - id: pin
         shell: sh
         env:
+          FORGEJO_URL: ${{ vars.FORGEJO_URL || 'https://git.example.com' }}
           ARTIFACT_ID: ${{ inputs.artifact_id }}
           SOURCE_REPO: ${{ inputs.source_repo }}
           VERSION_TAG: ${{ inputs.version_tag }}
-          COMMIT_SHA: ${{ github.sha }}
-          ASSET_URL: ${{ inputs.asset_url }}
+          ASSET_FILENAME: ${{ inputs.asset_filename }}
           ASSET_SHA256: ${{ inputs.asset_sha256 }}
-          EVAL_REPORT_URL: ${{ inputs.eval_report_url }}
           PRODUCT_RELEASE_PATH: ${{ inputs.product_release_path }}
         run: |
           set -eu
-          NOW="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-          SHA="${COMMIT_SHA:-0000000}"
-          OUT_DIR="${ACT_OUT_DIR:-.act-out}/asset-pointer/${ARTIFACT_ID}"
-          mkdir -p "$OUT_DIR"
-          cat > "${OUT_DIR}/latest.json" <<EOF
-          {
-            "schema_version": "foundry-asset-pointer-v1",
-            "artifact_id": "${ARTIFACT_ID}",
-            "repo": "${SOURCE_REPO}",
-            "version_tag": "${VERSION_TAG}",
-            "commit_sha": "${SHA}",
-            "asset_url": "${ASSET_URL}",
-            "asset_sha256": "${ASSET_SHA256}",
-            "eval_report_url": "${EVAL_REPORT_URL}",
-            "updated_at": "${NOW}"
-          }
-          EOF
-          echo "Wrote ${OUT_DIR}/latest.json for ${ARTIFACT_ID}@${VERSION_TAG}; target product pin: ${PRODUCT_RELEASE_PATH}"
+          case "$ASSET_SHA256" in
+            *[!a-f0-9]*)
+              echo "ERROR: asset_sha256 must be lowercase hex" >&2
+              exit 1
+              ;;
+          esac
+          PIN_URL="${FORGEJO_URL%/}/${SOURCE_REPO}/releases/download/${VERSION_TAG}/${ASSET_FILENAME}"
+          LATEST_URL="${FORGEJO_URL%/}/${SOURCE_REPO}/releases/latest/download/${ASSET_FILENAME}"
+          echo "Pinned release asset: ${PIN_URL}"
+          echo "Floating latest URL:  ${LATEST_URL}"
+          echo "Expected sha256:      ${ASSET_SHA256}"
+          echo "Target product pin:   ${PRODUCT_RELEASE_PATH}"

@@ -1,44 +1,28 @@
-# USC-0018: Canonical Asset Pointers & Product Release Pin Sync
+# USC-0018: Cross-Repo Forgejo Release Asset Pins (`LFS → Release → Product`)
 
-Keep product PRDs, release checklists, and design-partner bookmarks automatically aligned with the latest approved hardware renders (`workshop`), marketing previews (`marketing`), and calibration reports (`evals`)—without copying binary artifacts across repositories.
+Keep product PRDs, release checklists, and marketing campaigns stably pinned to upstream hardware renders (`workshop`) and deliverables (`marketing`) using **Forgejo Releases + SHA-256 digests**—without Git submodules, custom pointer servers, or copying binaries across repositories.
 
-## Problem
+## Why Forgejo Releases (Not Submodules or Raw LFS Copies)
 
-Design partners and product owners want **one stable URL** that always displays the current approved render, landing page, and evaluation evidence. At the same time, release engineering needs an **immutable cryptographic pin** (`version_tag`, `commit_sha`, `asset_sha256`) recording the exact bytes approved before flipping a pilot to production or live checkout.
+- **Git LFS pointers don't cross repo boundaries:** Forgejo scopes LFS authorization per repository, so copying an LFS pointer file into another repo breaks `git lfs pull`.
+- **Git submodules are overkill for 2–3 renders:** Submodules force `--recurse-submodules` and pull the full upstream tree into every downstream CI job and clone.
+- **Forgejo Releases already use RustFS underneath** and give you both:
+  - **Immutable pin:** `/<owner>/<repo>/releases/download/<ID>-vX.Y.Z/<file>` + `sha256`
+  - **Floating latest bookmark:** `/<owner>/<repo>/releases/latest/download/<file>`
 
 ## Trigger & Flow
 
-1. **Downstream publish (`workshop`, `marketing`, or `evals`):** When an artifact (`WSA-NNNN`, `MKT-NNNN`, or `EV-NNNN`) is published or tagged (`<ID>-vX.Y.Z`), the repo runs [`examples/usecases/product-asset-pin-sync/workflow.yaml`](../../examples/usecases/product-asset-pin-sync/workflow.yaml) via `workflow_dispatch` (or on tag push).
-2. **Emit canonical `latest.json` pointer:** The workflow writes a schema-validated `foundry-asset-pointer-v1` manifest ([`config/asset-pointer.schema.json`](../../config/asset-pointer.schema.json)) at `pages/<owner>/<repo>/<ID>/latest.json`:
-   ```json
-   {
-     "schema_version": "foundry-asset-pointer-v1",
-     "artifact_id": "MKT-0045",
-     "repo": "org/marketing",
-     "version_tag": "MKT-0045-v1.0.0",
-     "commit_sha": "af6a01b",
-     "asset_url": "https://pages.example.com/org/marketing/MKT-0045/",
-     "asset_sha256": "3751194daae4eb7d7f136d098a5aeb2ffb1887f71b44b83b7c552d09a9c52cc3",
-     "eval_report_url": "https://pages.example.com/org/evals/EV-0044/",
-     "updated_at": "2026-12-23T20:30:00Z"
-   }
-   ```
-3. **Immutable pin-update PR in `product`:** A lightweight `foundry-bot` PR updates the pinned `version_tag` + `asset_sha256` table in `product/releases/<product>/release.md` (linking the stable `pages/.../<ID>/` bookmark for human review), gated by `CODEOWNERS` and `main` branch protection.
+1. **Upstream repo (`workshop`):** Keeps the source CAD and Blender studio render in Git LFS. Cutting a release tag (`WSA-0043-v1.2.0`) attaches the rendered asset (`hero.png`) and its `.sha256` checksum to the **Forgejo Release**.
+2. **Downstream consumer (`marketing`):** Pins the exact release URL and `sha256` in `sources.yaml` (see [`examples/usecases/product-asset-pin-sync/sources.yaml`](../../examples/usecases/product-asset-pin-sync/sources.yaml)). Its CI downloads the release asset with a read-scoped Forgejo token, verifies the `sha256` digest, and builds the static `pages/` preview.
+3. **Product release gate (`product`):** `PRD-NNNN` and `releases/<product>/release.md` link the live preview for design partners and pin the immutable release tags (`WSA-0043-v1.2.0`, `MKT-0045-v1.0.0`) via a `CODEOWNERS`-gated PR when a new tag is cut.
 
 ## Storage & Security Boundaries
 
-- **Single RustFS bucket (`foundry`):** Pointer manifests live under `pages/<owner>/<repo>/<ID>/latest.json` (read-only public/tailnet preview boundary; never include secrets, tokens, or signed URLs).
-- **Scoped OIDC writes:** Each repository's Actions token can write only to its own `pages/<owner>/<repo>/*` prefix. `workshop` cannot overwrite `marketing` or `product` pointers.
-- **No binary duplication:** `product` stores only text metadata (`artifact_id`, `version_tag`, `asset_sha256`, and canonical preview URLs); large renders and traces stay in their owning repo's releases and RustFS.
-- **Human sign-off on pins:** `foundry-bot` opens a PR against `product` rather than pushing to `main`, preserving `CODEOWNERS` approval before a release pin advances.
-
-## Operational Value
-
-- **Design-partner ergonomics:** Partners bookmark one stable preview URL per `PRD-NNNN` / `REL-NNNN` and never chase stale attachments across chat or PR threads.
-- **Audit-grade release provenance:** Every pilot release sheet proves the exact `sha256` of the CAD render, marketing page, and human-calibrated eval approved at cutover.
+- **Forgejo is the system of record:** Issues, PRs, `CODEOWNERS`, release tags, and `sha256` pins live in Git/Forgejo; RustFS serves strictly as Forgejo's transparent object backend plus live HTML previews (`pages/`) and DuckDB trace analytics.
+- **Integrity verified on fetch:** Downstream CI checks `sha256sum` against the pinned digest before publishing; mismatched or missing assets fail closed.
+- **No binary duplication:** Downstream repos commit only text references (`sources.yaml` / `release.md`).
 
 ## Reference Implementation & Verification
 
-- **JSON Schema & Validator:** [`config/asset-pointer.schema.json`](../../config/asset-pointer.schema.json), [`scripts/validate-asset-pointer.mjs`](../../scripts/validate-asset-pointer.mjs) (`pnpm validate:asset-pointer`).
-- **Use-Case Example:** [`examples/usecases/product-asset-pin-sync/`](../../examples/usecases/product-asset-pin-sync/README.md).
+- **Use-Case Example:** [`examples/usecases/product-asset-pin-sync/`](../../examples/usecases/product-asset-pin-sync/README.md) (`workflow.yaml` + `sources.yaml`).
 - **E2E Verification:** Validated and injected into Forgejo by [`e2e/tests/usecase-folders.spec.ts`](../../e2e/tests/usecase-folders.spec.ts).

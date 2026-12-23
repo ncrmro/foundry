@@ -2,7 +2,6 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { validateAssetPointer } from "../../scripts/validate-asset-pointer.mjs";
 import { validateAtifLeaf, validateDagV1 } from "../../scripts/validate-atif.mjs";
 import { validateMapReducePayload } from "../../scripts/validate-map-reduce.mjs";
 import { validatePersonaPanelPayload } from "../../scripts/validate-persona-panel.mjs";
@@ -97,10 +96,11 @@ test.describe("Self-Contained Use-Case Folders Injection", () => {
         const panelDoc = JSON.parse(fs.readFileSync(path.join(dir, wfFile), "utf-8"));
         expect(validatePersonaPanelPayload(panelDoc), `${slug}/${wfFile}`).toEqual([]);
       }
-      const latestPath = path.join(dir, "latest.json");
-      if (fs.existsSync(latestPath)) {
-        const ptr = JSON.parse(fs.readFileSync(latestPath, "utf-8"));
-        expect(validateAssetPointer(ptr), `${slug}/latest.json`).toEqual([]);
+      const sourcesPath = path.join(dir, "sources.yaml");
+      if (fs.existsSync(sourcesPath)) {
+        const srcText = fs.readFileSync(sourcesPath, "utf-8");
+        expect(srcText, `${slug}/sources.yaml`).toContain("/releases/download/");
+        expect(srcText, `${slug}/sources.yaml`).toMatch(/sha256:\s*[a-f0-9]{64}/);
       }
       const atifDir = path.join(dir, "atif");
       if (fs.existsSync(atifDir)) {

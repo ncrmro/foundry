@@ -1,0 +1,8 @@
+# Pinned cross-repo Forgejo Release assets (no submodules, no binary copies)
+assets:
+  - artifact_id: WSA-0043
+    repo: org/workshop
+    version_tag: WSA-0043-v1.2.0
+    release_url: https://git.example.com/org/workshop/releases/download/WSA-0043-v1.2.0/hero.png
+    latest_url: https://git.example.com/org/workshop/releases/latest/download/hero.png
+    sha256: 3751194daae4eb7d7f136d098a5aeb2ffb1887f71b44b83b7c552d09a9c52cc3
