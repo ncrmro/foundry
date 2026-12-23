@@ -1,0 +1,39 @@
+name: Repository Drift Audit (Scheduled & Manual)
+
+# Lowest-Common-Denominator (LCD) read-only repository governance auditor:
+#   - Verifies branch protection, CODEOWNERS, labels, and managed workflows
+#     against declarative `config/repos.json`
+#   - Exits 0 if in sync, 2 if drift is detected (never mutates in audit mode)
+
+on:
+  schedule:
+    - cron: "0 6 * * *"
+  workflow_dispatch:
+    inputs:
+      spec_path:
+        description: Path to declarative repos.json spec
+        type: string
+        default: "deploy/k8s/base/files/repos.json"
+
+jobs:
+  audit:
+    name: "Audit Repository Governance Drift"
+    runs-on: self-hosted
+    steps:
+      - id: audit
+        env:
+          SPEC_PATH: ${{ inputs.spec_path || 'deploy/k8s/base/files/repos.json' }}
+          FORGEJO_URL: ${{ vars.FORGEJO_URL || 'http://forgejo:3000' }}
+          FORGEJO_TOKEN: ${{ secrets.FOUNDRY_AUDIT_TOKEN }}
+        run: |
+          set -eu
+          if [ -n "${ACT_OUT_DIR:-}" ] || [ -z "${FORGEJO_TOKEN:-}" ]; then
+            echo "[repos-audit] Dry-run/act mode: would run reconcile-repos.mjs --mode audit against ${SPEC_PATH}"
+            exit 0
+          fi
+
+          node scripts/reconcile-repos.mjs \
+            --mode audit \
+            --url "$FORGEJO_URL" \
+            --token "$FORGEJO_TOKEN" \
+            --spec "$SPEC_PATH"

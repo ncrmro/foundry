@@ -1,0 +1,82 @@
+name: Buildx OCI Build & Push (RustFS type=s3 Cache)
+
+# Lowest-Common-Denominator (LCD) container image build workflow:
+#   - Replaces broken GitHub Actions `type=gha` (v1 sunset vs Twirp v2 mismatch)
+#     with BuildKit `type=s3` backed by single-bucket RustFS (`foundry/cache/buildx`)
+#   - Pushes zstd-compressed OCI layers to Forgejo's RustFS-backed Container Registry
+
+on:
+  workflow_dispatch:
+    inputs:
+      image_name:
+        description: Target OCI image name (defaults to repository name)
+        type: string
+        default: ""
+      tag:
+        description: Image tag to publish
+        type: string
+        default: "latest"
+      dockerfile:
+        description: Path to Containerfile / Dockerfile
+        type: string
+        default: "Containerfile"
+      context:
+        description: Build context directory
+        type: string
+        default: "."
+      push:
+        description: Push built image to Forgejo OCI registry
+        type: boolean
+        default: true
+
+jobs:
+  buildx:
+    name: "Build & Push zstd OCI Image (type=s3)"
+    runs-on: self-hosted
+    steps:
+      - id: build
+        env:
+          REPO_SLUG: ${{ github.repository }}
+          IMAGE_NAME: ${{ inputs.image_name }}
+          IMAGE_TAG: ${{ inputs.tag || 'latest' }}
+          DOCKERFILE: ${{ inputs.dockerfile || 'Containerfile' }}
+          BUILD_CTX: ${{ inputs.context || '.' }}
+          DO_PUSH: ${{ inputs.push }}
+          REGISTRY_HOST: ${{ vars.FORGEJO_REGISTRY_HOST || 'forgejo:3000' }}
+          RUSTFS_ENDPOINT: ${{ secrets.RUSTFS_ENDPOINT }}
+          RUSTFS_ACCESS_KEY: ${{ secrets.RUSTFS_ACCESS_KEY }}
+          RUSTFS_SECRET_KEY: ${{ secrets.RUSTFS_SECRET_KEY }}
+          RUSTFS_BUCKET: ${{ vars.RUSTFS_BUCKET || 'foundry' }}
+          FOUNDRY_BOT_TOKEN: ${{ secrets.FOUNDRY_BOT_TOKEN }}
+        run: |
+          set -eu
+          NAME="${IMAGE_NAME:-${REPO_SLUG#*/}}"
+          OWNER="${REPO_SLUG%%/*}"
+          FULL_REF="${REGISTRY_HOST}/${OWNER}/${NAME}:${IMAGE_TAG}"
+
+          if [ -n "${ACT_OUT_DIR:-}" ] || ! command -v docker >/dev/null 2>&1 || [ -z "${RUSTFS_ENDPOINT:-}" ]; then
+            echo "[buildx-oci] Dry-run/act mode: would build ${FULL_REF} with type=s3 cache (${RUSTFS_BUCKET}/cache/buildx, zstd)"
+            exit 0
+          fi
+
+          if [ -n "${FOUNDRY_BOT_TOKEN:-}" ]; then
+            printf '%s' "$FOUNDRY_BOT_TOKEN" | docker login "$REGISTRY_HOST" -u foundry-bot --password-stdin
+          fi
+
+          CACHE_BASE="type=s3,region=us-east-1,bucket=${RUSTFS_BUCKET},prefix=cache/buildx,name=${OWNER}-${NAME},endpoint_url=${RUSTFS_ENDPOINT},use_path_style=true,access_key_id=${RUSTFS_ACCESS_KEY},secret_access_key=${RUSTFS_SECRET_KEY}"
+          PUSH_FLAG="false"
+          if [ "${DO_PUSH:-true}" = "true" ]; then
+            PUSH_FLAG="true"
+          fi
+
+          docker buildx inspect foundry-builder >/dev/null 2>&1 || \
+            docker buildx create --name foundry-builder --driver docker-container --use
+
+          docker buildx build \
+            --builder foundry-builder \
+            --file "$DOCKERFILE" \
+            --cache-from "${CACHE_BASE}" \
+            --cache-to "${CACHE_BASE},mode=max,compression=zstd" \
+            --output "type=image,name=${FULL_REF},push=${PUSH_FLAG},compression=zstd,oci-mediatypes=true,force-compression=true" \
+            "$BUILD_CTX"
+          echo "[buildx-oci] Completed ${FULL_REF} (push=${PUSH_FLAG})"
