@@ -209,10 +209,12 @@ Rather than operating separate database daemons for git forge state, analytical 
    - `forgejo` — primary Forgejo application state.
    - `ducklake` — DuckLake metadata catalog (`ATTACH 'ducklake:postgres:...' (DATA_PATH 's3://foundry-lake/')`) enabling multi-writer ACID transactions over Parquet in RustFS.
    - `foundry_ops` — lightweight operational state requiring sub-10ms point lookups (e.g., supervisor queues, presence flags, and release indexes).
-2. **One RustFS instance** hosting four buckets:
-   - `foundry` — Forgejo private global object storage.
+2. **One RustFS instance** hosting six purpose-isolated buckets:
+   - `foundry` — Forgejo private global object storage (LFS, avatars, attachments, repo archives).
    - `foundry-pages` — static HTML reports, Playwright evidence, HARs, ATIF-v1.8 trajectories, and Lighthouse audits.
    - `foundry-lake` — date-partitioned Parquet snapshots and DuckLake data files.
+   - `foundry-registry` — Forgejo OCI Container Registry & package blobs (pre-compressed OCI layers; isolated from Git/LFS for independent retention and ZFS tuning).
+   - `foundry-cache` — ephemeral CI build caches (`buildx/` for Docker BuildKit `type=s3` and `nix/` for Nix S3 binary cache; safe for aggressive S3 lifecycle expiration).
    - `pg-backups` — automated PostgreSQL WAL archives and base backups (e.g., CloudNativePG / `pgBackRest`).
 
 This 2-primitive layout eliminates redundant stateful daemons while providing ACID multi-writer Parquet analytics, direct browser evidence rendering, and sub-10ms operational lookups.
@@ -244,5 +246,47 @@ Foundry's unified RustFS + DuckDB data plane (`ATIF-v1.8`, `content: "omit"` HAR
 - **Deterministic gates promote; LLM judges advise:** Changes promote strictly on deterministic oracles (oracle/nop discriminability + paired trials); any change that improves *only* LLM judge scores is auto-rejected; recalibrate judges against human labels weekly.
 - **Proposal-only credentials + human merge + canary rollback:** Optimizers open PRs citing `conclusion.json` and never auto-merge; automatically revert on `> 2σ` 7-day `action_run` failure spikes, unauthorized dispatches, or cost-per-solved-task regressions.
 - **Tag optimizer traffic & protect baselines:** Mark optimizer runs `Client-Name: evals` (excluded from production baselines) and enforce immutable / replicated (`>= 2` copies) storage for canonical screenshot baselines.
+
+---
+
+## 9. OCI Container Registry, Buildx Caching & Nix Binary Cache on RustFS
+
+Foundry reuses the exact same **RustFS** object store for OCI container images, Docker Buildx layer caches, and Nix binary caches — avoiding standalone cache daemons while eliminating the `type=gha` breakage common on self-hosted Forgejo runners.
+
+### A. Optimizing Forgejo's OCI Container Registry on RustFS
+
+Forgejo `17.0.2` includes an integrated OCI Container Registry (`FORGEJO__packages__ENABLED=true`). In Foundry's Compose stack (`deploy/compose/compose.yaml`) and downstream K8s overlays, package/OCI blobs are isolated from general Forgejo state into a dedicated **`foundry-registry`** bucket:
+
+| Optimization Knob | Recommended Setting | Why It Matters |
+| --- | --- | --- |
+| **Bucket Isolation** | `FORGEJO__storage.packages__MINIO_BUCKET=foundry-registry` | Keeps multi-hundred-MB OCI layers isolated from tiny Git/LFS objects and DuckDB Parquet partitions so retention/GC policies never collide. |
+| **Zero Double-Compression (ZFS)** | `recordsize=1M`, `compression=off` (or `zstd` early-abort) on the registry/cache dataset; push layers with `compression=zstd,oci-mediatypes=true,force-compression=true` | OCI layers (`.tar.gz` / `.tar.zst`) and Nix NARs (`.nar.zst`) are already compressed. `1M` records cut metadata IOPS 8× vs `128K`, and skipping ZFS re-compression saves CPU on large pushes. |
+| **Direct vs. Proxied Pulls (`SERVE_DIRECT`)** | `FORGEJO__storage.packages__SERVE_DIRECT=true` on cluster-internal / direct-S3 networks; `false` behind a single Envoy Gateway / L3 VPN ingress | `true` issues presigned RustFS redirects so multi-GB image pulls bypass Forgejo's Go HTTP server RAM/CPU; `false` keeps RustFS completely private behind Envoy Gateway. |
+| **Garbage Collection** | Enable Forgejo package cleanup rules for untagged / `:buildcache` / PR tags | Prevents ephemeral CI tags and BuildKit cache manifests from accumulating indefinitely in `foundry-registry`. |
+
+### B. Why `type=gha` (GitHub Actions Cache) Breaks for `docker buildx` on Forgejo Actions
+
+Workflows ported from GitHub Actions that use `cache-from: type=gha` / `cache-to: type=gha` fail or silently degrade on Forgejo Actions for three structural reasons:
+
+1. **GitHub Cache Service v1 Sunset vs. Twirp v2 Protocol Mismatch:** GitHub retired Cache Service v1 (`ACTIONS_CACHE_URL`) and moved BuildKit (`>= v0.20.0`), Buildx (`>= v0.21.0`), and `docker/build-push-action@v6+` to Cache Service v2 (`ACTIONS_RESULTS_URL` + `ACTIONS_CACHE_SERVICE_V2=true`, Twirp protobuf + Azure Blob SAS). Forgejo's built-in runner cache server speaks the legacy v1 REST API and does **not** expose `ACTIONS_RESULTS_URL` or v2 Twirp SAS endpoints — causing modern Buildx `type=gha` runs to fail with `404` / deprecated v1 errors or missing runtime URLs.
+2. **Runner-Local Disk Coupling:** Even when `forgejo-runner`'s built-in cache server is enabled, it persists blobs to the runner pod's local disk (`runner_data`), not shared S3 — yielding 0% cache hit rate across ephemeral Kubernetes runner pods or multi-node pools.
+3. **Opaque 10 GB Ceiling:** `type=gha` enforces an opaque eviction cap with no per-repo lifecycle control or storage observability.
+
+### C. Working Buildx Cache Use Cases on Foundry (Zero Extra Daemons)
+
+Replace `type=gha` with one of two RustFS-backed backends (both require a non-default Buildx driver: `docker-container` or `kubernetes`):
+
+| Pattern | Backend & Bucket | When to Choose |
+| --- | --- | --- |
+| **1. Direct RustFS S3 (`type=s3`)** *(Recommended for CI speed)* | `foundry-cache` (`prefix=buildx`, `use_path_style=true`) | Fastest multi-node K8s runner sharing; never pollutes Forgejo's OCI package UI with cache tags; trivial 14-day S3 lifecycle expiry. |
+| **2. Forgejo OCI Registry (`type=registry`)** *(Recommended for zero S3 secrets)* | `foundry-registry` via `forgejo.example.internal/<org>/<app>:buildcache` | Authenticates with the existing `FORGEJO_TOKEN`; zero S3 credentials exposed to workflow jobs; works anywhere `docker login` works. |
+
+### D. Nix Binary Cache Use Cases on RustFS
+
+Foundry supports two progressive tiers for Nix builds (NixOS images, devShells, and reproducible workshop/software artifacts) without adding new storage primitives:
+
+1. **Tier 0 — Zero-Daemon Native Nix S3 Store (`s3://foundry-cache/nix`):** Nix natively reads and writes S3-compatible stores with path-style URLs, `compression=zstd`, `.narinfo` signing (`secret-key`), and `write-nar-listing=1`. Ideal for single-team CI runners and developer workstations sharing RustFS directly.
+2. **Tier 1 — Multi-Tenant / Chunk-Dedup Upgrade (Attic on the Same 2 Primitives):** When untrusted CI jobs need scoped push tokens, automatic LRU garbage collection, or content-defined NAR chunk deduplication across frequent flake rebuilds, deploy **Attic** backed by Foundry's existing **PostgreSQL** (`attic` database) + **RustFS** (`foundry-cache` bucket) — still zero new stateful storage primitives.
+
 
 

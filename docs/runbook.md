@@ -889,3 +889,95 @@ WHERE prev.id IS NULL OR curr.id IS NULL OR prev.is_closed <> curr.is_closed;
 
 > **DuckLake upgrade note:** When running the consolidated **One Postgres + One RustFS** stack with DuckLake, `forgejo_issues_as_of(...)` simplifies to native SQL time-travel: `SELECT * FROM ducklake.forgejo_issues AT (TIMESTAMP => '2026-11-15 00:00:00');`.
 
+---
+
+## 7. OCI Registry, Buildx (`type=s3` / `type=registry`) & Nix S3 Cache Operations
+
+### A. Verify Forgejo OCI Container Registry Backed by RustFS (`foundry-registry`)
+
+```bash
+source .local/dev-auth.env
+
+# 1. Confirm OCI v2 endpoint responds (GET /v2/ — 401 Unauthorized with Bearer challenge is healthy)
+curl -sS -D - -o /dev/null "${FORGEJO_URL}/v2/" | grep -iE '^(HTTP/|Www-Authenticate:|Docker-Distribution-Api-Version:)'
+
+# 2. Authenticate with Forgejo admin/bot token and verify catalog/push access
+echo "${FORGEJO_TOKEN}" | docker login 127.0.0.1:3000 -u foundry-admin --password-stdin
+```
+
+In downstream Kubernetes overlays, configure Forgejo to isolate OCI/package blobs into `foundry-registry`:
+
+```yaml
+env:
+  - name: FORGEJO__packages__ENABLED
+    value: "true"
+  - name: FORGEJO__storage.packages__STORAGE_TYPE
+    value: minio
+  - name: FORGEJO__storage.packages__MINIO_ENDPOINT
+    value: rustfs.foundry.svc.cluster.local:9000
+  - name: FORGEJO__storage.packages__MINIO_BUCKET
+    value: foundry-registry
+  - name: FORGEJO__storage.packages__MINIO_USE_SSL
+    value: "false"
+  # Set "true" only when pull clients can reach RustFS directly (offloads Forgejo pod RAM/CPU);
+  # keep "false" when RustFS is cluster-private behind Envoy Gateway.
+  - name: FORGEJO__storage.packages__SERVE_DIRECT
+    value: "false"
+```
+
+### B. Docker Buildx Cache on Forgejo Actions (Replacing Broken `type=gha`)
+
+> **Do not use `type=gha` on Forgejo Actions:** BuildKit `>= v0.20` / Buildx `>= v0.21` require GitHub's Cache Service v2 (`ACTIONS_RESULTS_URL` + Twirp SAS), which Forgejo's runner cache server does not implement. Use `type=s3` (RustFS `foundry-cache`) or `type=registry` (Forgejo OCI `foundry-registry`) with a `docker-container` or `kubernetes` builder.
+
+**Option 1 — Direct RustFS S3 Buildx Cache (`type=s3`, recommended for multi-node K8s runners):**
+
+```bash
+# One-time builder setup (required: default `docker` driver does not support `type=s3`)
+docker buildx create --name foundry-builder --driver docker-container --use
+
+# Build with zstd-compressed max-mode cache stored in RustFS `foundry-cache/buildx/`
+docker buildx build \
+  --builder foundry-builder \
+  --cache-from "type=s3,region=us-east-1,bucket=${RUSTFS_CACHE_BUCKET:-foundry-cache},prefix=buildx,name=my-service,endpoint_url=${RUSTFS_ENDPOINT:-http://127.0.0.1:9000},use_path_style=true,access_key_id=${RUSTFS_ACCESS_KEY:-foundry},secret_access_key=${RUSTFS_SECRET_KEY:-foundry-dev-secret}" \
+  --cache-to   "type=s3,region=us-east-1,bucket=${RUSTFS_CACHE_BUCKET:-foundry-cache},prefix=buildx,name=my-service,endpoint_url=${RUSTFS_ENDPOINT:-http://127.0.0.1:9000},use_path_style=true,access_key_id=${RUSTFS_ACCESS_KEY:-foundry},secret_access_key=${RUSTFS_SECRET_KEY:-foundry-dev-secret},mode=max,compression=zstd" \
+  --output "type=image,name=127.0.0.1:3000/foundry-admin/my-service:latest,push=true,compression=zstd,oci-mediatypes=true,force-compression=true" \
+  .
+```
+
+**Option 2 — Forgejo OCI Registry Buildx Cache (`type=registry`, zero S3 credentials in CI):**
+
+```bash
+docker buildx build \
+  --builder foundry-builder \
+  --cache-from "type=registry,ref=127.0.0.1:3000/foundry-admin/my-service:buildcache" \
+  --cache-to   "type=registry,ref=127.0.0.1:3000/foundry-admin/my-service:buildcache,mode=max,compression=zstd,oci-mediatypes=true,image-manifest=true" \
+  --tag "127.0.0.1:3000/foundry-admin/my-service:latest" \
+  --push .
+```
+
+### C. Nix Binary Cache on RustFS (`foundry-cache/nix`)
+
+**Tier 0 — Zero-Daemon Native Nix S3 Store (push & pull directly against RustFS):**
+
+```bash
+# 1. Generate a one-time Nix cache signing keypair (keep secret key in cluster/CI secrets)
+nix key generate-secret --key-name foundry-cache-1 > .local/nix-cache.sec
+nix key convert-secret-to-public < .local/nix-cache.sec > .local/nix-cache.pub
+
+# 2. Push a derivation closure from CI into RustFS (`foundry-cache/nix`) with zstd compression
+AWS_ACCESS_KEY_ID="${RUSTFS_ACCESS_KEY:-foundry}" \
+AWS_SECRET_ACCESS_KEY="${RUSTFS_SECRET_KEY:-foundry-dev-secret}" \
+nix copy \
+  --to "s3://${RUSTFS_CACHE_BUCKET:-foundry-cache}/nix?endpoint=127.0.0.1:9000&scheme=http&region=us-east-1&compression=zstd&write-nar-listing=1&ls-compression=zstd&secret-key=$(pwd)/.local/nix-cache.sec" \
+  .#default
+
+# 3. Consume from developer workstations or CI runners via nix.conf / extra-substituters
+nix build .#default \
+  --extra-substituters "s3://${RUSTFS_CACHE_BUCKET:-foundry-cache}/nix?endpoint=127.0.0.1:9000&scheme=http&region=us-east-1" \
+  --extra-trusted-public-keys "$(cat .local/nix-cache.pub)"
+```
+
+**Tier 1 — Multi-Tenant / Chunk-Dedup Upgrade (Attic on One Postgres + One RustFS):**
+- Point Attic's `[database]` at Foundry's existing PostgreSQL (`attic` database) and `[storage]` (`type = "s3"`) at RustFS (`bucket = "foundry-cache"`, `endpoint = "http://rustfs.foundry.svc.cluster.local:9000"`, `region = "us-east-1"`). This adds NAR chunk deduplication, automatic LRU garbage collection, and per-repo JWT push tokens without introducing a third storage primitive.
+
+
