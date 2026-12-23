@@ -1,55 +1,50 @@
 {
   "schema_version": "ATIF-v1.8",
-  "session_id": "EV-0025-wave-95b0f6-w1-personal-workstation-qwen3-4b-skill",
+  "session_id": "map-reduce-41-1-qwen3-4b-skill",
   "agent": {
-    "name": "foundry-playwright-eval",
+    "name": "foundry-actions-map-reduce",
     "version": "0.1.0",
     "model_name": "qwen3-4b"
   },
   "steps": [
     {
       "step_id": 1,
-      "timestamp": "2026-12-23T18:00:34.295Z",
+      "timestamp": "2026-12-23T18:36:19Z",
       "source": "user",
       "message": "Run a deep-research study comparing uncompressed JSON on ZFS + RustFS vs. gzip-compressed blobs in S3 for DuckDB, and link me to the run."
     },
     {
       "step_id": 2,
-      "timestamp": "2026-12-23T18:00:34.295Z",
+      "timestamp": "2026-12-23T18:36:19Z",
       "source": "agent",
-      "message": "I'll dispatch the `deep-research.yaml` workflow for your request. Here's the action:\n\n```bash\ncurl -X POST https://forgejo.example.com/api/v1/repos/foundry-admin/research/actions/workflows/deep-research.yaml/dispatches \\\n  -H \"Authorization",
       "model_name": "qwen3-4b",
+      "message": "To run the deep-research study comparing uncompressed JSON on ZFS + RustFS vs. gzip-compressed blobs in S3 for DuckDB, I will trigger the `deep-research.yaml` workflow. This workflow is configured to accept parameters for the comparison. Here's how it works: 1. **Trigger the workflow**: Use the `workflow_dispatch` action to initiate the study with the required parameters (e.g., `storage_type` for ZFS/RustFS vs. S3, `compression_type` for uncompressed vs. gzip). 2. **Access the run**: After triggering, check the run in the [GitHub Actions UI](https://github.com/actions/runs) for the `foundry-admin/research` repository. **Steps to trigger**: - Ensure you have a scoped token with `write` permissions for `foundry-admin/research`. - Use the following command (replace `<SCOPED_TOKEN>` with your token): ```bash curl -X POST https://api.github.com/repos/foundry-admin/research/actions/workflows/deep-research.yaml/dispatches -H 'Authorization: token <SCOPED_TOKEN>' -H 'Content-Type: application/json' -d '{'ref': 'main', 'parameters': {'storage_type': 'zfs_rustfs', 'compression_type': 'uncompressed'}}' ``` **Result**: The workflow will execute, and you can view the run at [https://github.com/actions/runs](https://github.com/actions/runs) (replace with the actual run ID once triggered). The study will compare the specified configurations for DuckDB.",
       "metrics": {
-        "prompt_tokens": 703,
-        "completion_tokens": 607
+        "prompt_tokens": 167,
+        "completion_tokens": 744
       }
     },
     {
       "step_id": 3,
-      "timestamp": "2026-12-23T18:00:34.295Z",
+      "timestamp": "2026-12-23T18:36:19Z",
       "source": "system",
-      "message": "Oracle FAIL (foundry-skill-ablation): eval=EV-0025 wave=1 arm=skill score=0.75"
+      "message": "Action cell qwen3-4b (skill): recall_score=0.75 hits=3/4"
     }
   ],
   "final_metrics": {
-    "total_prompt_tokens": 703,
-    "total_completion_tokens": 607,
+    "total_prompt_tokens": 167,
+    "total_completion_tokens": 744,
     "total_cost_usd": 0,
     "total_steps": 3
   },
   "extra": {
+    "eval_id": "EV-0033",
     "benchmark": "foundry-skill-ablation",
-    "model_kind": "gateway",
-    "protocol": "openai-completions",
-    "duration_ms": 4062,
-    "backoff_count": 0,
-    "backoff_ms": 0,
-    "oracle_passed": false,
-    "eval_id": "EV-0025",
     "ablation_arm": "skill",
     "skill": "skills/workflow-dispatch/SKILL.md",
     "model_wave": 1,
     "recall_score": 0.75,
-    "http_status": 200
+    "oracle_passed": false,
+    "attempt_key": "41-1"
   }
 }

@@ -1,55 +1,50 @@
 {
   "schema_version": "ATIF-v1.8",
-  "session_id": "EV-0025-wave-95b0f6-w1-personal-workstation-nemotron-nano-9b-v2-baseline",
+  "session_id": "map-reduce-41-1-nemotron-nano-9b-v2-baseline",
   "agent": {
-    "name": "foundry-playwright-eval",
+    "name": "foundry-actions-map-reduce",
     "version": "0.1.0",
     "model_name": "nemotron-nano-9b-v2"
   },
   "steps": [
     {
       "step_id": 1,
-      "timestamp": "2026-12-23T18:00:58.897Z",
+      "timestamp": "2026-12-23T18:35:59Z",
       "source": "user",
       "message": "Run a deep-research study comparing uncompressed JSON on ZFS + RustFS vs. gzip-compressed blobs in S3 for DuckDB, and link me to the run."
     },
     {
       "step_id": 2,
-      "timestamp": "2026-12-23T18:00:58.897Z",
+      "timestamp": "2026-12-23T18:35:59Z",
       "source": "agent",
-      "message": "\n\nI'll trigger the `deep-research.yaml` workflow in the `foundry-admin/research` repo to execute this study. The workflow will:  \n1. Benchmark uncompressed JSON storage on ZFS/RustFS vs. gzip-compressed S3 blobs for DuckDB  \n2. Measure perf",
       "model_name": "nemotron-nano-9b-v2",
+      "message": "I'll trigger the `deep-research.yaml` workflow in the `foundry-admin/research` repo to execute this study. The workflow will: 1. Benchmark uncompressed JSON storage on ZFS + RustFS vs. gzip-compressed S3 blobs for DuckDB 2. Measure performance metrics (latency, throughput, compression ratios) 3. Generate a comparative analysis report with a shareable link to results Link to run will be provided once the workflow completes.",
       "metrics": {
-        "prompt_tokens": 93,
-        "completion_tokens": 645
+        "prompt_tokens": 90,
+        "completion_tokens": 508
       }
     },
     {
       "step_id": 3,
-      "timestamp": "2026-12-23T18:00:58.897Z",
+      "timestamp": "2026-12-23T18:35:59Z",
       "source": "system",
-      "message": "Oracle FAIL (foundry-skill-ablation): eval=EV-0025 wave=1 arm=baseline score=0.25"
+      "message": "Action cell nemotron-nano-9b-v2 (baseline): recall_score=0.25 hits=1/4"
     }
   ],
   "final_metrics": {
-    "total_prompt_tokens": 93,
-    "total_completion_tokens": 645,
+    "total_prompt_tokens": 90,
+    "total_completion_tokens": 508,
     "total_cost_usd": 0,
     "total_steps": 3
   },
   "extra": {
+    "eval_id": "EV-0033",
     "benchmark": "foundry-skill-ablation",
-    "model_kind": "gateway",
-    "protocol": "openai-completions",
-    "duration_ms": 24585,
-    "backoff_count": 0,
-    "backoff_ms": 0,
-    "oracle_passed": false,
-    "eval_id": "EV-0025",
     "ablation_arm": "baseline",
     "skill": "skills/workflow-dispatch/SKILL.md",
     "model_wave": 1,
     "recall_score": 0.25,
-    "http_status": 200
+    "oracle_passed": false,
+    "attempt_key": "41-1"
   }
 }

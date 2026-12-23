@@ -1,55 +1,50 @@
 {
   "schema_version": "ATIF-v1.8",
-  "session_id": "EV-0025-wave-95b0f6-w1-personal-workstation-qwen3-4b-baseline",
+  "session_id": "map-reduce-41-1-qwen3-4b-baseline",
   "agent": {
-    "name": "foundry-playwright-eval",
+    "name": "foundry-actions-map-reduce",
     "version": "0.1.0",
     "model_name": "qwen3-4b"
   },
   "steps": [
     {
       "step_id": 1,
-      "timestamp": "2026-12-23T18:00:30.216Z",
+      "timestamp": "2026-12-23T18:36:19Z",
       "source": "user",
       "message": "Run a deep-research study comparing uncompressed JSON on ZFS + RustFS vs. gzip-compressed blobs in S3 for DuckDB, and link me to the run."
     },
     {
       "step_id": 2,
-      "timestamp": "2026-12-23T18:00:30.216Z",
+      "timestamp": "2026-12-23T18:36:19Z",
       "source": "agent",
-      "message": "To address your request, I'll use the `deep-research.yaml` workflow from the `foundry-admin/research` repository to execute the study. Here's how it works:\n\n1. **Workflow Setup**: The workflow is configured to run comparative benchmarks bet",
       "model_name": "qwen3-4b",
+      "message": "To run the deep-research study comparing uncompressed JSON on ZFS + RustFS vs. gzip-compressed blobs in S3 for DuckDB, follow these steps: 1. **Trigger the Workflow**: Use the `deep-research.yaml` workflow from the `foundry-admin/research` repository. This workflow is designed to execute comparative studies, so it should be configured to handle this specific benchmark. 2. **Parameters**: Ensure the workflow is configured with the following parameters: - **Storage Method**: Specify 'uncompressed_json_zfs_rustfs' vs. 'gzip_s3'. - **Duck",
       "metrics": {
-        "prompt_tokens": 87,
-        "completion_tokens": 815
+        "prompt_tokens": 86,
+        "completion_tokens": 768
       }
     },
     {
       "step_id": 3,
-      "timestamp": "2026-12-23T18:00:30.216Z",
+      "timestamp": "2026-12-23T18:36:19Z",
       "source": "system",
-      "message": "Oracle FAIL (foundry-skill-ablation): eval=EV-0025 wave=1 arm=baseline score=0.25"
+      "message": "Action cell qwen3-4b (baseline): recall_score=0.25 hits=1/4"
     }
   ],
   "final_metrics": {
-    "total_prompt_tokens": 87,
-    "total_completion_tokens": 815,
+    "total_prompt_tokens": 86,
+    "total_completion_tokens": 768,
     "total_cost_usd": 0,
     "total_steps": 3
   },
   "extra": {
+    "eval_id": "EV-0033",
     "benchmark": "foundry-skill-ablation",
-    "model_kind": "gateway",
-    "protocol": "openai-completions",
-    "duration_ms": 5776,
-    "backoff_count": 0,
-    "backoff_ms": 0,
-    "oracle_passed": false,
-    "eval_id": "EV-0025",
     "ablation_arm": "baseline",
     "skill": "skills/workflow-dispatch/SKILL.md",
     "model_wave": 1,
     "recall_score": 0.25,
-    "http_status": 200
+    "oracle_passed": false,
+    "attempt_key": "41-1"
   }
 }

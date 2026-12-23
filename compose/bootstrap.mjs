@@ -216,6 +216,8 @@ async function main() {
   fs.writeFileSync(AUTH_FILE, `${authLines.join("\n")}\n`, { mode: 0o600 });
   fs.chmodSync(AUTH_FILE, 0o600);
 
+  fs.chmodSync(path.join(COMPOSE_DIR, "config", "runner.yaml"), 0o644);
+
   console.log(`==> Ensuring Forgejo Actions runner (${runnerName}) is registered...`);
   const check = spawnSync(
     "docker",

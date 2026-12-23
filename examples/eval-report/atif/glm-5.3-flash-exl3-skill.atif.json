@@ -1,55 +1,50 @@
 {
   "schema_version": "ATIF-v1.8",
-  "session_id": "EV-0025-wave-95b0f6-w1-personal-spark-cluster-0-glm-5-3-flash-exl3-skill",
+  "session_id": "map-reduce-41-1-glm-5-3-flash-exl3-skill",
   "agent": {
-    "name": "foundry-playwright-eval",
+    "name": "foundry-actions-map-reduce",
     "version": "0.1.0",
     "model_name": "GLM-5.3-Flash-EXL3"
   },
   "steps": [
     {
       "step_id": 1,
-      "timestamp": "2026-12-23T18:02:32.593Z",
+      "timestamp": "2026-12-23T18:35:59Z",
       "source": "user",
       "message": "Run a deep-research study comparing uncompressed JSON on ZFS + RustFS vs. gzip-compressed blobs in S3 for DuckDB, and link me to the run."
     },
     {
       "step_id": 2,
-      "timestamp": "2026-12-23T18:02:32.593Z",
+      "timestamp": "2026-12-23T18:35:59Z",
       "source": "agent",
-      "message": "**Routing decision: dispatch.** All three criteria hold — `foundry-admin/research` has `has_actions: true`, the request is a long-running deep-research DAG (exactly the workload `deep-research.yaml` exists to offload onto cluster runners), ",
       "model_name": "GLM-5.3-Flash-EXL3",
+      "message": "(empty gateway content)",
       "metrics": {
-        "prompt_tokens": 701,
-        "completion_tokens": 984
+        "prompt_tokens": 165,
+        "completion_tokens": 768
       }
     },
     {
       "step_id": 3,
-      "timestamp": "2026-12-23T18:02:32.593Z",
+      "timestamp": "2026-12-23T18:35:59Z",
       "source": "system",
-      "message": "Oracle PASS (foundry-skill-ablation): eval=EV-0025 wave=1 arm=skill score=1"
+      "message": "Action cell GLM-5.3-Flash-EXL3 (skill): recall_score=0.0 hits=0/4"
     }
   ],
   "final_metrics": {
-    "total_prompt_tokens": 701,
-    "total_completion_tokens": 984,
+    "total_prompt_tokens": 165,
+    "total_completion_tokens": 768,
     "total_cost_usd": 0,
     "total_steps": 3
   },
   "extra": {
+    "eval_id": "EV-0033",
     "benchmark": "foundry-skill-ablation",
-    "model_kind": "gateway",
-    "protocol": "openai-completions",
-    "duration_ms": 39517,
-    "backoff_count": 0,
-    "backoff_ms": 0,
-    "oracle_passed": true,
-    "eval_id": "EV-0025",
     "ablation_arm": "skill",
     "skill": "skills/workflow-dispatch/SKILL.md",
     "model_wave": 1,
-    "recall_score": 1,
-    "http_status": 200
+    "recall_score": 0,
+    "oracle_passed": false,
+    "attempt_key": "41-1"
   }
 }
