@@ -1,0 +1,104 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: foundry-rustfs-init
+  labels:
+    app.kubernetes.io/name: foundry-rustfs-init
+spec:
+  backoffLimit: 5
+  ttlSecondsAfterFinished: 600
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: foundry-rustfs-init
+    spec:
+      serviceAccountName: foundry-workload
+      automountServiceAccountToken: false
+      restartPolicy: OnFailure
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534
+        runAsGroup: 65534
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: init-bucket
+          image: node:22-alpine
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          env:
+            - name: RUSTFS_ENDPOINT
+              value: "http://foundry-rustfs:9000"
+            - name: RUSTFS_BUCKET
+              value: "foundry"
+            - name: RUSTFS_PAGES_PREFIX
+              value: "pages"
+            - name: RUSTFS_ACCESS_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: foundry-rustfs-secret
+                  key: access-key
+            - name: RUSTFS_SECRET_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: foundry-rustfs-secret
+                  key: secret-key
+          command:
+            - node
+            - -e
+            - |
+              import crypto from "node:crypto";
+              const endpoint = process.env.RUSTFS_ENDPOINT;
+              const bucket = process.env.RUSTFS_BUCKET;
+              const pagesPrefix = process.env.RUSTFS_PAGES_PREFIX;
+              const accessKey = process.env.RUSTFS_ACCESS_KEY;
+              const secretKey = process.env.RUSTFS_SECRET_KEY;
+              const region = "us-east-1";
+              const sha256 = (b) => crypto.createHash("sha256").update(b).digest("hex");
+              const hmac = (k, d) => crypto.createHmac("sha256", k).update(d).digest();
+              async function s3(method, pathname, query = "", body = "") {
+                const url = new URL(`${pathname}${query ? `?${query}` : ""}`, endpoint);
+                const payload = Buffer.from(body);
+                const hash = sha256(payload);
+                const now = new Date();
+                const amzDate = now.toISOString().replace(/[:-]|\.\d{3}/g, "");
+                const dateStamp = amzDate.slice(0, 8);
+                const headers = { host: url.host, "x-amz-content-sha256": hash, "x-amz-date": amzDate };
+                if (body) headers["content-type"] = "application/json";
+                const keys = Object.keys(headers).sort();
+                const canonReq = [method, url.pathname, query, keys.map((k) => `${k}:${headers[k]}\n`).join(""), keys.join(";"), hash].join("\n");
+                const scope = `${dateStamp}/${region}/s3/aws4_request`;
+                const sts = ["AWS4-HMAC-SHA256", amzDate, scope, sha256(canonReq)].join("\n");
+                const sig = crypto.createHmac("sha256", hmac(hmac(hmac(hmac(`AWS4${secretKey}`, dateStamp), region), "s3"), "aws4_request")).update(sts).digest("hex");
+                return fetch(url, { method, headers: { ...headers, Authorization: `AWS4-HMAC-SHA256 Credential=${accessKey}/${scope}, SignedHeaders=${keys.join(";")}, Signature=${sig}` }, body: method === "GET" || method === "HEAD" ? undefined : payload });
+              }
+              for (let i = 0; i < 30; i++) {
+                try { if ((await fetch(`${endpoint}/health/ready`)).ok) break; } catch {}
+                await new Promise((r) => setTimeout(r, 1000));
+              }
+              const mk = await s3("PUT", `/${bucket}`);
+              if (!mk.ok && mk.status !== 409) throw new Error(`Create bucket failed: ${mk.status}`);
+              // Allow direct object reads ONLY under the `pages/` prefix (no ListBucket, private `forgejo/` & `cache/`).
+              // Downstream Envoy Gateway + OIDC sits in front of `pages/` for authenticated browser/iframe access.
+              const policy = JSON.stringify({
+                Version: "2012-10-17",
+                Statement: [{
+                  Effect: "Allow",
+                  Principal: { AWS: ["*"] },
+                  Action: ["s3:GetObject"],
+                  Resource: [`arn:aws:s3:::${bucket}/${pagesPrefix}/*`],
+                }],
+              });
+              const pol = await s3("PUT", `/${bucket}`, "policy=", policy);
+              if (!pol.ok) throw new Error(`Bucket policy failed: ${pol.status} ${await pol.text()}`);
+              console.log(`Initialized single bucket '${bucket}' with prefix-scoped GetObject on '${pagesPrefix}/*'.`);
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 250m
+              memory: 128Mi
