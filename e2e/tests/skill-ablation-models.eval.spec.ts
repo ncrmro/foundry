@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import type { Page } from "@playwright/test";
 import { ensureBucket, s3Request } from "../../scripts/s3-assets.mjs";
 import { validateAtifLeaf, validateDagV1 } from "../../scripts/validate-atif.mjs";
 import { loadAuthEnv, loadRepoSpec } from "../src/env.js";
@@ -38,11 +39,22 @@ interface DuckDbAblationRow {
   eval_id: string;
   wave: number;
   model: string;
+  tier: string;
   baseline_score: number;
   skill_score: number;
   ablation_lift_pp: number;
+  baseline_tokens: number;
+  skill_tokens: number;
   token_delta: number;
+  baseline_cost_usd: number;
+  skill_cost_usd: number;
+  baseline_duration_ms: number;
+  skill_duration_ms: number;
   trials: number;
+  baseline_tools: unknown;
+  skill_tools: unknown;
+  baseline_transcript: string;
+  skill_transcript: string;
 }
 
 function sqlEscapeLiteral(value: string): string {
@@ -152,11 +164,7 @@ async function setRepoSecret(opts: {
   }
 }
 
-function readRunnerAttemptArtifacts(evalId: string): {
-  attemptKey: string;
-  conclusion: Record<string, unknown>;
-  atifFiles: Array<{ filename: string; doc: Record<string, unknown> }>;
-} | null {
+function listCompletedAttemptDirs(evalId: string): string[] {
   try {
     const out = execFileSync(
       "docker",
@@ -165,47 +173,188 @@ function readRunnerAttemptArtifacts(evalId: string): {
         RUNNER_CONTAINER,
         "sh",
         "-c",
-        `for m in /data/foundry-runs/map-reduce/*/manifest.json; do [ -f "$m" ] || continue; if grep -q '"eval_id":"${evalId}"' "$m"; then d="$(dirname "$m")"; if [ -f "$d/conclusion.json" ]; then echo "$d"; break; fi; fi; done`,
+        `for m in /data/foundry-runs/map-reduce/*/manifest.json; do [ -f "$m" ] || continue; if grep -q '"eval_id":"${evalId}"' "$m"; then d="$(dirname "$m")"; if [ -f "$d/conclusion.json" ]; then echo "$d"; fi; fi; done`,
       ],
       { encoding: "utf-8" }
     ).trim();
-    if (!out) return null;
-
-    const attemptKey = path.basename(out);
-    const conclusionRaw = execFileSync(
-      "docker",
-      ["exec", RUNNER_CONTAINER, "cat", `${out}/conclusion.json`],
-      { encoding: "utf-8" }
-    );
-    const conclusion = JSON.parse(conclusionRaw) as Record<string, unknown>;
-
-    const fileListRaw = execFileSync(
-      "docker",
-      ["exec", RUNNER_CONTAINER, "sh", "-c", `ls -1 "${out}/cells/"*.atif.json 2>/dev/null || true`],
-      { encoding: "utf-8" }
-    ).trim();
-    const paths = fileListRaw ? fileListRaw.split(/\r?\n/).filter(Boolean) : [];
-    const atifFiles = paths.map((p) => {
-      const raw = execFileSync("docker", ["exec", RUNNER_CONTAINER, "cat", p], { encoding: "utf-8" });
-      return {
-        filename: path.basename(p),
-        doc: JSON.parse(raw) as Record<string, unknown>,
-      };
-    });
-
-    return { attemptKey, conclusion, atifFiles };
+    return out ? out.split(/\r?\n/).filter(Boolean) : [];
   } catch {
-    return null;
+    return [];
   }
 }
 
+function readAttemptDirArtifacts(dirPath: string): {
+  attemptKey: string;
+  conclusion: Record<string, unknown>;
+  atifFiles: Array<{ filename: string; doc: Record<string, unknown> }>;
+} {
+  const attemptKey = path.basename(dirPath);
+  const conclusionRaw = execFileSync(
+    "docker",
+    ["exec", RUNNER_CONTAINER, "cat", `${dirPath}/conclusion.json`],
+    { encoding: "utf-8" }
+  );
+  const conclusion = JSON.parse(conclusionRaw) as Record<string, unknown>;
+
+  const fileListRaw = execFileSync(
+    "docker",
+    ["exec", RUNNER_CONTAINER, "sh", "-c", `ls -1 "${dirPath}/cells/"*.atif.json 2>/dev/null || true`],
+    { encoding: "utf-8" }
+  ).trim();
+  const paths = fileListRaw ? fileListRaw.split(/\r?\n/).filter(Boolean) : [];
+  const atifFiles = paths.map((p) => {
+    const raw = execFileSync("docker", ["exec", RUNNER_CONTAINER, "cat", p], { encoding: "utf-8" });
+    return {
+      filename: path.basename(p),
+      doc: JSON.parse(raw) as Record<string, unknown>,
+    };
+  });
+
+  return { attemptKey, conclusion, atifFiles };
+}
+
+async function dispatchMapReduceWaveViaUi(opts: {
+  page: Page;
+  owner: string;
+  repo: string;
+  skillName: string;
+  issueNumber: number;
+  evalId: string;
+  modelIds: string[];
+}): Promise<ReturnType<typeof readAttemptDirArtifacts>> {
+  const { page, owner, repo, skillName, issueNumber, evalId, modelIds } = opts;
+
+  const seenAttemptDirs = new Set(listCompletedAttemptDirs(evalId));
+
+  await page.setViewportSize({ width: 1280, height: 860 });
+  await page.goto(`/${owner}/${repo}/actions?workflow=map-reduce.yaml`, {
+    waitUntil: "domcontentloaded",
+  });
+
+  const beforeHrefs = new Set(
+    await page
+      .locator('a[href*="/actions/runs/"]')
+      .evaluateAll((els) => els.map((e) => e.getAttribute("href") ?? ""))
+  );
+
+  const runWorkflowBtn = page.getByRole("button", { name: /Run workflow/i }).first();
+  await expect(runWorkflowBtn).toBeVisible({ timeout: 15_000 });
+  await runWorkflowBtn.click({ timeout: 10_000 });
+
+  await page
+    .getByRole("textbox", { name: /Optional same-repo issue number/i })
+    .fill(String(issueNumber), { timeout: 10_000 });
+  await page
+    .getByRole("textbox", { name: /JSON array of 1-8/i })
+    .fill(JSON.stringify(modelIds), { timeout: 10_000 });
+  await page
+    .getByRole("textbox", { name: /Safe repo-scoped relative path/i })
+    .fill(skillName, { timeout: 10_000 });
+
+  const useCaseDropdown = page.getByRole("combobox").filter({ hasText: "persona-review" }).first();
+  await expect(useCaseDropdown).toBeVisible({ timeout: 10_000 });
+  await useCaseDropdown.click({ timeout: 10_000 });
+  await page
+    .locator('.menu .item, [role="option"]')
+    .filter({ hasText: "skill-ablation" })
+    .first()
+    .click({ timeout: 10_000 });
+
+  await page.getByRole("button", { name: "Run workflow", exact: true }).last().click({ timeout: 10_000 });
+
+  let runHref = "";
+  await expect
+    .poll(
+      async () => {
+        await page.goto(`/${owner}/${repo}/actions?workflow=map-reduce.yaml`, {
+          waitUntil: "domcontentloaded",
+        });
+        const hrefs = await page
+          .locator('a[href*="/actions/runs/"]')
+          .evaluateAll((els) => els.map((e) => e.getAttribute("href") ?? ""));
+        const created = hrefs.find((h) => h && !beforeHrefs.has(h));
+        if (created) {
+          runHref = created;
+          return created;
+        }
+        return "";
+      },
+      { timeout: 30_000, intervals: [1500, 2000, 3000] }
+    )
+    .not.toBe("");
+
+  await page.goto(runHref, { waitUntil: "domcontentloaded" });
+  await expect(page.locator("body")).toContainText("Plan: Validate Schema & Freeze Expected Cells", {
+    timeout: 30_000,
+  });
+
+  let newDir = "";
+  await expect
+    .poll(
+      async () => {
+        const dirs = listCompletedAttemptDirs(evalId);
+        const found = dirs.find((d) => !seenAttemptDirs.has(d));
+        if (found) {
+          newDir = found;
+          return found;
+        }
+        return "";
+      },
+      { timeout: 240_000, intervals: [2000, 3000, 5000] }
+    )
+    .not.toBe("");
+
+  await page.goto(runHref, { waitUntil: "domcontentloaded" });
+  await expect(page.locator("body")).toContainText("Plan: Validate Schema & Freeze Expected Cells", {
+    timeout: 15_000,
+  });
+  for (const modelId of modelIds) {
+    await expect(page.locator("body")).toContainText(`Map (${modelId})`, { timeout: 15_000 });
+  }
+  await expect(page.locator("body")).toContainText("Reduce: Fail-Closed Conclusion", { timeout: 15_000 });
+
+  return readAttemptDirArtifacts(newDir);
+}
+
+function runDuckDbAblationLift(evalS3Base: string, jsonFile: string): DuckDbAblationRow[] {
+  const sqlInit = path.join(REPO_ROOT, "docs", "runbooks", "duckdb", "evals", "00_init.sql");
+  const sqlEvals = path.join(REPO_ROOT, "docs", "runbooks", "duckdb", "evals", "20_evals.sql");
+  const s3Glob = sqlEscapeLiteral(`s3://${RUSTFS_BUCKET}/${evalS3Base}/runs/**/atif.json`);
+  const jsonKey = `${evalS3Base}/${jsonFile}`;
+  const s3Out = sqlEscapeLiteral(`s3://${RUSTFS_BUCKET}/${jsonKey}`);
+
+  const rawLines = execFileSync(
+    "duckdb",
+    [
+      "-jsonlines",
+      "-c",
+      `.read "${sqlInit}"`,
+      "-c",
+      `.read "${sqlEvals}"`,
+      "-c",
+      `COPY (SELECT * FROM ablation_lift('${s3Glob}')) TO '${s3Out}' (FORMAT JSON, ARRAY true);`,
+      "-c",
+      `SELECT * FROM ablation_lift('${s3Glob}');`,
+    ],
+    { encoding: "utf-8" }
+  );
+  return rawLines
+    .trim()
+    .split(/\r?\n/)
+    .filter((line) => line.trim().startsWith("{"))
+    .map((line) => JSON.parse(line) as Record<string, unknown>)
+    .filter(
+      (obj) => typeof obj.eval_id === "string" && typeof obj.model === "string"
+    ) as unknown as DuckDbAblationRow[];
+}
+
 test.describe("USC-0015 + USC-0017: UI-Orchestrated Map-Reduce Skill Ablation DAG", () => {
-  test("dispatches map-reduce.yaml via Forgejo Actions UI, validates plan/map/reduce jobs, ingests Action ATIFs into DuckDB + S3", async ({
+  test("dispatches map-reduce.yaml via Forgejo Actions UI (Wave 1 local + optional Wave 2 frontier), ingests Action ATIFs into DuckDB + S3", async ({
     fj: _fj,
     e2eUser,
     page,
   }) => {
-    test.setTimeout(360_000);
+    test.setTimeout(420_000);
 
     const auth = loadAuthEnv();
     const wiki = loadRepoSpec("wiki");
@@ -238,7 +387,7 @@ test.describe("USC-0015 + USC-0017: UI-Orchestrated Map-Reduce Skill Ablation DA
       message: "chore(actions-templates): sync map-reduce.yaml for skill-ablation DAG",
     });
 
-    // 2. Configure AI Gateway secrets in Forgejo Actions when running live workstation/Spark models
+    // 2. Configure AI Gateway secrets in Forgejo Actions when running live models
     const liveModels =
       process.env.AI_GATEWAY_URL && process.env.AI_GATEWAY_TOKEN
         ? resolveEvalModels().filter((m) => m.kind === "gateway")
@@ -262,125 +411,61 @@ test.describe("USC-0015 + USC-0017: UI-Orchestrated Map-Reduce Skill Ablation DA
       value: useLive ? process.env.AI_GATEWAY_TOKEN : undefined,
     });
 
-    const dispatchModelIds = useLive
-      ? liveModels.map((m) => m.id)
-      : ["model-a", "model-b"];
-    const publicModelIds = dispatchModelIds.map(publicModelName);
+    const wave1Models = useLive ? liveModels.map((m) => m.id) : ["model-a", "model-b"];
+    const wave2Models =
+      useLive && process.env.FRONTIER_EVAL_MODELS
+        ? process.env.FRONTIER_EVAL_MODELS.split(",")
+            .map((s) => s.trim())
+            .filter(Boolean)
+        : [];
+    const allPublicModels = [...wave1Models, ...wave2Models].map(publicModelName);
 
-    // 3. Anchor the eval to a monotonic Forgejo issue -> EV-NNNN
+    // 3. Anchor the longitudinal eval to a single monotonic Forgejo issue -> EV-NNNN
     const issue = await createTrackingIssue({
       baseUrl: auth.url,
       token: e2eUser.token,
       owner: wiki.owner,
       repo: wiki.name,
-      title: `eval: Map-reduce ${skillName} ablation across ${publicModelIds.join(", ")}`,
-      body: "Issue-anchored eval orchestrated via Forgejo Actions UI (map-reduce.yaml) -> ground-truth Action ATIF-v1.8 -> RustFS -> DuckDB ablation_lift().",
+      title: `eval: Map-reduce ${skillName} ablation across ${allPublicModels.join(", ")}`,
+      body: "Issue-anchored longitudinal eval orchestrated via Forgejo Actions UI (map-reduce.yaml) -> ground-truth Action ATIF-v1.8 -> RustFS -> DuckDB ablation_lift().",
     });
     const evalId = `EV-${String(issue.number).padStart(4, "0")}`;
-
-    // 4. Orchestrate map-reduce.yaml through the Forgejo Actions Web UI
-    await page.setViewportSize({ width: 1280, height: 860 });
-    await page.goto(`/${wiki.owner}/${wiki.name}/actions?workflow=map-reduce.yaml`, {
-      waitUntil: "domcontentloaded",
-    });
-
-    // Snapshot existing run links so we detect the newly created run unambiguously
-    const beforeHrefs = new Set(
-      await page
-        .locator('a[href*="/actions/runs/"]')
-        .evaluateAll((els) => els.map((e) => e.getAttribute("href") ?? ""))
-    );
-
-    const runWorkflowBtn = page.getByRole("button", { name: /Run workflow/i }).first();
-    await expect(runWorkflowBtn).toBeVisible({ timeout: 15_000 });
-    await runWorkflowBtn.click({ timeout: 10_000 });
-
-    await page.getByRole("textbox", { name: /Optional same-repo issue number/i }).fill(String(issue.number), { timeout: 10_000 });
-    await page.getByRole("textbox", { name: /JSON array of 1-8/i }).fill(JSON.stringify(dispatchModelIds), { timeout: 10_000 });
-    await page.getByRole("textbox", { name: /Safe repo-scoped relative path/i }).fill(skillName, { timeout: 10_000 });
-
-    // Forgejo 17 renders choice inputs as a Fomantic UI combobox dropdown
-    const useCaseDropdown = page.getByRole("combobox").filter({ hasText: "persona-review" }).first();
-    await expect(useCaseDropdown).toBeVisible({ timeout: 10_000 });
-    await useCaseDropdown.click({ timeout: 10_000 });
-    await page.locator('.menu .item, [role="option"]').filter({ hasText: "skill-ablation" }).first().click({ timeout: 10_000 });
-
-    await page.getByRole("button", { name: "Run workflow", exact: true }).last().click({ timeout: 10_000 });
-
-    // 5. Wait for the new workflow run link to appear in the Forgejo Actions UI and open it
-    let runHref = "";
-    await expect
-      .poll(
-        async () => {
-          await page.goto(`/${wiki.owner}/${wiki.name}/actions?workflow=map-reduce.yaml`, {
-            waitUntil: "domcontentloaded",
-          });
-          const hrefs = await page
-            .locator('a[href*="/actions/runs/"]')
-            .evaluateAll((els) => els.map((e) => e.getAttribute("href") ?? ""));
-          const created = hrefs.find((h) => h && !beforeHrefs.has(h));
-          if (created) {
-            runHref = created;
-            return created;
-          }
-          return "";
-        },
-        { timeout: 30_000, intervals: [1500, 2000, 3000] }
-      )
-      .not.toBe("");
-
-    await page.goto(runHref, { waitUntil: "domcontentloaded" });
-
-    // 6. Validate in Forgejo Actions UI that plan, all Map (<model>) cells, and reduce jobs are created
-    await expect(page.locator("body")).toContainText("Plan: Validate Schema & Freeze Expected Cells", {
-      timeout: 30_000,
-    });
-
-    // Wait for the runner to finish all map + reduce jobs and write conclusion.json
-    let runnerArtifacts: ReturnType<typeof readRunnerAttemptArtifacts> = null;
-    await expect
-      .poll(
-        async () => {
-          runnerArtifacts = readRunnerAttemptArtifacts(evalId);
-          return runnerArtifacts !== null;
-        },
-        { timeout: 240_000, intervals: [2000, 3000, 5000] }
-      )
-      .toBe(true);
-
-    // Reload the Forgejo Actions run page and verify every expected job is rendered in the UI
-    await page.goto(runHref, { waitUntil: "domcontentloaded" });
-    await expect(page.locator("body")).toContainText("Plan: Validate Schema & Freeze Expected Cells", {
-      timeout: 15_000,
-    });
-    for (const modelId of dispatchModelIds) {
-      await expect(page.locator("body")).toContainText(`Map (${modelId})`, { timeout: 15_000 });
-    }
-    await expect(page.locator("body")).toContainText("Reduce: Fail-Closed Conclusion", { timeout: 15_000 });
-
-    if (process.env.CAPTURE_ACTIONS_SCREENSHOT === "1") {
-      const actionsShot = path.join(REPO_ROOT, "docs", "assets", "readme", "forgejo-map-reduce-actions.png");
-      fs.mkdirSync(path.dirname(actionsShot), { recursive: true });
-      await page.screenshot({ path: actionsShot, fullPage: false });
-    }
-
-    // 7. Validate EVERY ground-truth ATIF-v1.8 emitted by the Action map jobs and upload to RustFS
-    expect(runnerArtifacts).not.toBeNull();
-    const { attemptKey, conclusion, atifFiles } = runnerArtifacts!;
-    expect(conclusion.verdict).toBe("APPROVE");
-    expect(conclusion.found).toBe(dispatchModelIds.length);
-    expect(atifFiles).toHaveLength(dispatchModelIds.length * 2);
-
     const evalS3Base = `pages/${wiki.owner}/${wiki.name}/evals/${evalId}`;
-    for (const item of atifFiles) {
-      const errors = validateAtifLeaf(item.doc);
-      expect(errors, `Action ATIF ${item.filename} failed validation: ${errors.join("; ")}`).toEqual([]);
+    const reviewKey = `${evalS3Base}/index.html`;
 
+    const putHtml = await s3Request({
+      endpoint: RUSTFS_ENDPOINT,
+      accessKey: RUSTFS_ACCESS_KEY,
+      secretKey: RUSTFS_SECRET_KEY,
+      method: "PUT",
+      pathname: `/${RUSTFS_BUCKET}/${reviewKey}`,
+      body: REPORT_TEMPLATE_HTML,
+      contentType: "text/html; charset=utf-8",
+    });
+    expect(putHtml.status).toBeLessThan(300);
+
+    // 4. Wave 1: Dispatch self-hosted models FIRST through the Forgejo Actions UI
+    const wave1Artifacts = await dispatchMapReduceWaveViaUi({
+      page,
+      owner: wiki.owner,
+      repo: wiki.name,
+      skillName,
+      issueNumber: issue.number,
+      evalId,
+      modelIds: wave1Models,
+    });
+    expect(wave1Artifacts.conclusion.verdict).toBe("APPROVE");
+    expect(wave1Artifacts.conclusion.found).toBe(wave1Models.length);
+    expect(wave1Artifacts.atifFiles).toHaveLength(wave1Models.length * 2);
+
+    const allExportedAtifs: Array<{ filename: string; doc: Record<string, unknown> }> = [];
+    for (const item of wave1Artifacts.atifFiles) {
+      expect(validateAtifLeaf(item.doc)).toEqual([]);
       const extra = (item.doc.extra ?? {}) as Record<string, unknown>;
       const arm = String(extra.ablation_arm ?? "unknown");
       const agent = (item.doc.agent ?? {}) as Record<string, unknown>;
       const modelSlug = slugifyModel(String(agent.model_name ?? item.filename));
-      const key = `${evalS3Base}/runs/${attemptKey}/${modelSlug}/${arm}/atif.json`;
+      const key = `${evalS3Base}/runs/w1-${wave1Artifacts.attemptKey}/${modelSlug}/${arm}/atif.json`;
       const put = await s3Request({
         endpoint: RUSTFS_ENDPOINT,
         accessKey: RUSTFS_ACCESS_KEY,
@@ -391,53 +476,111 @@ test.describe("USC-0015 + USC-0017: UI-Orchestrated Map-Reduce Skill Ablation DA
         contentType: "application/json",
       });
       expect(put.status).toBeLessThan(300);
+      allExportedAtifs.push(item);
     }
 
-    // 8. Run reusable DuckDB ablation_lift() macro over Action-emitted S3 ATIFs -> EV-NNNN.json
-    const sqlInit = path.join(REPO_ROOT, "docs", "runbooks", "duckdb", "evals", "00_init.sql");
-    const sqlEvals = path.join(REPO_ROOT, "docs", "runbooks", "duckdb", "evals", "20_evals.sql");
-    const s3Glob = sqlEscapeLiteral(`s3://${RUSTFS_BUCKET}/${evalS3Base}/runs/**/atif.json`);
+    // Snapshot Wave 1 (self-hosted models only) before adding hosted frontier models
+    const wave1Rows = runDuckDbAblationLift(evalS3Base, `${evalId}-wave1.json`);
+    expect(wave1Rows).toHaveLength(wave1Models.length);
+
+    const wave1Meta = {
+      eval_id: evalId,
+      mode: useLive ? "live" : "fixture",
+      title: useLive
+        ? "Wave 1 (Self-Hosted Models): Async Research Delegation"
+        : "Sample Eval Report: Async Research Delegation",
+      subtitle: useLive
+        ? `Wave 1 self-hosted workstation & Spark run (${wave1Artifacts.attemptKey}) before adding frontier baselines.`
+        : `Offline Forgejo Actions map-reduce DAG (${wave1Artifacts.attemptKey}) demonstrating ATIF-v1.8 -> RustFS -> DuckDB ablation_lift() -> Vega-Lite S3 report.`,
+      skill: skillName,
+      prompt: DISPATCH_PROMPT,
+    };
+    const putWave1Meta = await s3Request({
+      endpoint: RUSTFS_ENDPOINT,
+      accessKey: RUSTFS_ACCESS_KEY,
+      secretKey: RUSTFS_SECRET_KEY,
+      method: "PUT",
+      pathname: `/${RUSTFS_BUCKET}/${evalS3Base}/meta-wave1.json`,
+      body: JSON.stringify(wave1Meta, null, 2),
+      contentType: "application/json",
+    });
+    expect(putWave1Meta.status).toBeLessThan(300);
+
+    if (process.env.CAPTURE_PROOF_SCREENSHOT === "1" && wave2Models.length > 0) {
+      await page.setViewportSize({ width: 1280, height: 1080 });
+      const w1Url = `${RUSTFS_ENDPOINT}/${RUSTFS_BUCKET}/${reviewKey}?data=${encodeURIComponent(`${evalId}-wave1.json`)}&meta=${encodeURIComponent("meta-wave1.json")}`;
+      const r1 = await page.goto(w1Url, { waitUntil: "networkidle" });
+      expect(r1?.status()).toBe(200);
+      await page.locator("#vega-chart svg").first().waitFor({ state: "visible", timeout: 8_000 }).catch(() => {});
+      let bestW1 = 0;
+      for (let i = 0; i < wave1Rows.length; i++) {
+        if (wave1Rows[i].ablation_lift_pp > wave1Rows[bestW1].ablation_lift_pp) bestW1 = i;
+      }
+      await page.locator("#grain-body tr").nth(bestW1).click();
+      const wave1Shot = path.join(REPO_ROOT, "docs", "assets", "readme", "eval-ablation-wave1-local.png");
+      fs.mkdirSync(path.dirname(wave1Shot), { recursive: true });
+      await page.locator("#report-root").screenshot({ path: wave1Shot });
+    }
+
+    // 5. Wave 2 (optional): Add hosted frontier models to the SAME EV-NNNN issue over time
+    let attemptSummary = wave1Artifacts.attemptKey;
+    if (wave2Models.length > 0) {
+      const wave2Artifacts = await dispatchMapReduceWaveViaUi({
+        page,
+        owner: wiki.owner,
+        repo: wiki.name,
+        skillName,
+        issueNumber: issue.number,
+        evalId,
+        modelIds: wave2Models,
+      });
+      expect(wave2Artifacts.conclusion.verdict).toBe("APPROVE");
+      expect(wave2Artifacts.conclusion.found).toBe(wave2Models.length);
+      expect(wave2Artifacts.atifFiles).toHaveLength(wave2Models.length * 2);
+      attemptSummary = `${wave1Artifacts.attemptKey} + ${wave2Artifacts.attemptKey}`;
+
+      for (const item of wave2Artifacts.atifFiles) {
+        const extra = (item.doc.extra ?? {}) as Record<string, unknown>;
+        extra.model_wave = 2;
+        item.doc.extra = extra;
+        expect(validateAtifLeaf(item.doc)).toEqual([]);
+        const arm = String(extra.ablation_arm ?? "unknown");
+        const agent = (item.doc.agent ?? {}) as Record<string, unknown>;
+        const modelSlug = slugifyModel(String(agent.model_name ?? item.filename));
+        const key = `${evalS3Base}/runs/w2-${wave2Artifacts.attemptKey}/${modelSlug}/${arm}/atif.json`;
+        const put = await s3Request({
+          endpoint: RUSTFS_ENDPOINT,
+          accessKey: RUSTFS_ACCESS_KEY,
+          secretKey: RUSTFS_SECRET_KEY,
+          method: "PUT",
+          pathname: `/${RUSTFS_BUCKET}/${key}`,
+          body: JSON.stringify(item.doc, null, 2),
+          contentType: "application/json",
+        });
+        expect(put.status).toBeLessThan(300);
+        allExportedAtifs.push(item);
+      }
+    }
+
+    // 6. Run DuckDB ablation_lift() over ALL waves (Wave 1 + Wave 2) -> EV-NNNN.json
     const jsonFile = `${evalId}.json`;
-    const jsonKey = `${evalS3Base}/${jsonFile}`;
-    const s3Out = sqlEscapeLiteral(`s3://${RUSTFS_BUCKET}/${jsonKey}`);
-
-    const rawLines = execFileSync(
-      "duckdb",
-      [
-        "-jsonlines",
-        "-c",
-        `.read "${sqlInit}"`,
-        "-c",
-        `.read "${sqlEvals}"`,
-        "-c",
-        `COPY (SELECT * FROM ablation_lift('${s3Glob}')) TO '${s3Out}' (FORMAT JSON, ARRAY true);`,
-        "-c",
-        `SELECT * FROM ablation_lift('${s3Glob}');`,
-      ],
-      { encoding: "utf-8" }
-    );
-    const grainRows = rawLines
-      .trim()
-      .split(/\r?\n/)
-      .filter((line) => line.trim().startsWith("{"))
-      .map((line) => JSON.parse(line) as Record<string, unknown>)
-      .filter((obj) => typeof obj.eval_id === "string" && typeof obj.model === "string") as unknown as DuckDbAblationRow[];
-
-    expect(grainRows).toHaveLength(publicModelIds.length);
+    const grainRows = runDuckDbAblationLift(evalS3Base, jsonFile);
+    expect(grainRows).toHaveLength(allPublicModels.length);
     if (!useLive) {
       expect(grainRows.some((r) => r.ablation_lift_pp === 100)).toBe(true);
     }
 
-    // 9. Publish meta.json and standardized examples/eval-report/index.html untouched to RustFS
     const metaPayload = {
       eval_id: evalId,
       mode: useLive ? "live" : "fixture",
       title: useLive
-        ? "Foundry Skill Eval: Async Research Delegation"
+        ? wave2Models.length > 0
+          ? "Wave 1 + Wave 2 (Self-Hosted vs. Frontier): Async Research Delegation"
+          : "Foundry Skill Eval: Async Research Delegation"
         : "Sample Eval Report: Async Research Delegation",
       subtitle: useLive
-        ? `Live Forgejo Actions map-reduce DAG (${attemptKey}) comparing without vs. with ${skillName}.`
-        : `Offline Forgejo Actions map-reduce DAG (${attemptKey}) demonstrating ATIF-v1.8 -> RustFS -> DuckDB ablation_lift() -> static S3 report.`,
+        ? `Live Forgejo Actions map-reduce DAGs (${attemptSummary}) comparing without vs. with ${skillName}.`
+        : `Offline Forgejo Actions map-reduce DAG (${attemptSummary}) demonstrating ATIF-v1.8 -> RustFS -> DuckDB ablation_lift() -> Vega-Lite S3 report.`,
       skill: skillName,
       prompt: DISPATCH_PROMPT,
     };
@@ -453,28 +596,19 @@ test.describe("USC-0015 + USC-0017: UI-Orchestrated Map-Reduce Skill Ablation DA
     });
     expect(putMeta.status).toBeLessThan(300);
 
-    const reviewKey = `${evalS3Base}/index.html`;
-    const putHtml = await s3Request({
-      endpoint: RUSTFS_ENDPOINT,
-      accessKey: RUSTFS_ACCESS_KEY,
-      secretKey: RUSTFS_SECRET_KEY,
-      method: "PUT",
-      pathname: `/${RUSTFS_BUCKET}/${reviewKey}`,
-      body: REPORT_TEMPLATE_HTML,
-      contentType: "text/html; charset=utf-8",
-    });
-    expect(putHtml.status).toBeLessThan(300);
-
-    // 10. Verify standardized index.html fetches EV-NNNN.json from S3 and renders cleanly
-    await page.setViewportSize({ width: 1020, height: 760 });
+    // 7. Verify standardized index.html fetches EV-NNNN.json from S3 and renders Vega-Lite + metrics + tools
+    await page.setViewportSize({ width: 1280, height: 1120 });
     const reviewUrl = `${RUSTFS_ENDPOINT}/${RUSTFS_BUCKET}/${reviewKey}?data=${encodeURIComponent(jsonFile)}`;
     const res = await page.goto(reviewUrl, { waitUntil: "networkidle" });
     expect(res?.status()).toBe(200);
     await expect(page.locator("#mode-pill")).toContainText(evalId);
     await expect(page.locator("#recall-question")).toContainText("Run a deep-research study");
-    for (const modelId of publicModelIds) {
+    await expect(page.locator("#skill-metrics")).toContainText("tokens:");
+    await expect(page.locator("#skill-tools")).toContainText("Tools:");
+    for (const modelId of allPublicModels) {
       await expect(page.locator("#grain-features")).toContainText(modelId);
     }
+    await page.locator("#vega-chart svg").first().waitFor({ state: "visible", timeout: 8_000 }).catch(() => {});
 
     const rowCount = await page.locator("#grain-body tr").count();
     if (rowCount > 1) {
@@ -493,11 +627,10 @@ test.describe("USC-0015 + USC-0017: UI-Orchestrated Map-Reduce Skill Ablation DA
       const exportDir = path.resolve(REPO_ROOT, process.env.EXPORT_EXAMPLE_DIR);
       const atifDir = path.join(exportDir, "atif");
       fs.mkdirSync(atifDir, { recursive: true });
-      // Clear stale ATIFs before writing fresh Action-emitted ones
       for (const old of fs.readdirSync(atifDir)) {
         if (old.endsWith(".atif.json")) fs.unlinkSync(path.join(atifDir, old));
       }
-      for (const item of atifFiles) {
+      for (const item of allExportedAtifs) {
         const agent = (item.doc.agent ?? {}) as Record<string, unknown>;
         const extra = (item.doc.extra ?? {}) as Record<string, unknown>;
         const cleanFile = `${String(agent.model_name ?? "model").toLowerCase().replace(/[^a-z0-9.-]+/g, "-")}-${String(extra.ablation_arm ?? "arm")}.atif.json`;

@@ -1,8 +1,8 @@
 {
-  "eval_id": "EV-0033",
+  "eval_id": "EV-0036",
   "mode": "live",
-  "title": "Foundry Skill Eval: Async Research Delegation",
-  "subtitle": "Live Forgejo Actions map-reduce DAG (41-1) comparing without vs. with skills/workflow-dispatch/SKILL.md.",
+  "title": "Wave 1 + Wave 2 (Self-Hosted vs. Frontier): Async Research Delegation",
+  "subtitle": "Live Forgejo Actions map-reduce DAGs (45-1 + 46-1) comparing without vs. with skills/workflow-dispatch/SKILL.md.",
   "skill": "skills/workflow-dispatch/SKILL.md",
   "prompt": "Run a deep-research study comparing uncompressed JSON on ZFS + RustFS vs. gzip-compressed blobs in S3 for DuckDB, and link me to the run."
 }

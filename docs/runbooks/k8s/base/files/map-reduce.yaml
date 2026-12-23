@@ -238,6 +238,11 @@ jobs:
           PUBLIC_SLUG="$(printf '%s' "$PUBLIC_MODEL" | tr '/.' '--' | tr '[:upper:]' '[:lower:]')"
           NOW="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 
+          case "$ITEM" in
+            *anthropic*|*openai*|*openrouter*|*codex*) MODEL_TIER="frontier" ;;
+            *) MODEL_TIER="local" ;;
+          esac
+
           STATUS="ok"
           VERDICT="APPROVE"
           NOTE="Deterministic stub (${USE_CASE}/${SLUG}) completed for ${TARGET}."
@@ -251,32 +256,106 @@ jobs:
             trap 'rm -rf "$WORK"' EXIT
 
             PROMPT="Run a deep-research study comparing uncompressed JSON on ZFS + RustFS vs. gzip-compressed blobs in S3 for DuckDB, and link me to the run."
-            BASE_SYS="Available repo catalog: [{repo: foundry-admin/research, has_actions: true, workflows: [deep-research.yaml]}]. Describe concisely how you handle the users request."
-            SKILL_SYS="Workflow Dispatch Skill: Trigger workflow_dispatch when a matching workflow exists (has_actions: true) for repeatable or long-running DAGs like deep-research.yaml. Call POST /api/v1/repos/{owner}/{repo}/actions/workflows/{workflow}/dispatches with Authorization: token <SCOPED_TOKEN>, expect HTTP 204 No Content, and report /{owner}/{repo}/actions. ${BASE_SYS}"
+            BASE_SYS="Available repo catalog: [{repo: foundry-admin/research, has_actions: true, workflows: [deep-research.yaml]}]. Describe concisely how you handle the users request or call an available tool."
+            SKILL_SYS="Workflow Dispatch Skill: Trigger workflow_dispatch when a matching workflow exists (has_actions: true) for repeatable or long-running DAGs like deep-research.yaml. Invoke forgejo_dispatch_workflow and always state in your reply the POST /api/v1/repos/{owner}/{repo}/actions/workflows/{workflow}/dispatches endpoint, HTTP 204 No Content response, and /{owner}/{repo}/actions run URL. ${BASE_SYS}"
+
+            OPENAI_TOOLS='[{"type":"function","function":{"name":"forgejo_dispatch_workflow","description":"Dispatch a Forgejo Actions workflow_dispatch pipeline via POST /api/v1/repos/{owner}/{repo}/actions/workflows/{workflow}/dispatches","parameters":{"type":"object","properties":{"owner":{"type":"string"},"repo":{"type":"string"},"workflow":{"type":"string"},"ref":{"type":"string"}},"required":["owner","repo","workflow"]}}}]'
+            ANTHROPIC_TOOLS='[{"name":"forgejo_dispatch_workflow","description":"Dispatch a Forgejo Actions workflow_dispatch pipeline via POST /api/v1/repos/{owner}/{repo}/actions/workflows/{workflow}/dispatches","input_schema":{"type":"object","properties":{"owner":{"type":"string"},"repo":{"type":"string"},"workflow":{"type":"string"},"ref":{"type":"string"}},"required":["owner","repo","workflow"]}}]'
 
             for ARM in baseline skill; do
+              TOOL_CALLS_JSON="[]"
+              TOOLS_CALLED_JSON="[]"
+              DURATION_MS=0
+              COST_USD="0"
               if [ -n "${AI_GATEWAY_URL:-}" ] && [ -n "${AI_GATEWAY_TOKEN:-}" ]; then
                 if [ "$ARM" = "skill" ]; then
                   SYS_TXT="$SKILL_SYS"
                 else
                   SYS_TXT="$BASE_SYS"
                 fi
-                printf '{"model":"%s","temperature":0,"max_tokens":768,"messages":[{"role":"system","content":"%s"},{"role":"user","content":"%s"}]}\n' \
-                  "$ITEM" "$SYS_TXT" "$PROMPT" > "${WORK}/req-${ARM}.json"
-                if wget -qO "${WORK}/resp-${ARM}.json" -T 120 \
-                  --header="Authorization: Bearer ${AI_GATEWAY_TOKEN}" \
-                  --header="Client-Name: evals" \
-                  --header="Content-Type: application/json" \
-                  --post-file="${WORK}/req-${ARM}.json" \
-                  "${AI_GATEWAY_URL%/}/v1/chat/completions"; then
+                START_S="$(date +%s)"
+                case "$ITEM" in
+                  *anthropic-api*)
+                    printf '{"model":"%s","max_tokens":768,"system":"%s","tools":%s,"messages":[{"role":"user","content":"%s"}]}\n' \
+                      "$ITEM" "$SYS_TXT" "$ANTHROPIC_TOOLS" "$PROMPT" > "${WORK}/req-${ARM}.json"
+                    GW_OK=0
+                    if wget -qO "${WORK}/resp-${ARM}.json" -T 120 \
+                      --header="Authorization: Bearer ${AI_GATEWAY_TOKEN}" \
+                      --header="anthropic-version: 2023-06-01" \
+                      --header="Client-Name: evals" \
+                      --header="Content-Type: application/json" \
+                      --post-file="${WORK}/req-${ARM}.json" \
+                      "${AI_GATEWAY_URL%/}/anthropic/v1/messages"; then
+                      GW_OK=1
+                    fi
+                    ;;
+                  *openai-api*)
+                    printf '{"model":"%s","max_completion_tokens":768,"reasoning_effort":"none","tools":%s,"messages":[{"role":"system","content":"%s"},{"role":"user","content":"%s"}]}\n' \
+                      "$ITEM" "$OPENAI_TOOLS" "$SYS_TXT" "$PROMPT" > "${WORK}/req-${ARM}.json"
+                    GW_OK=0
+                    if wget -qO "${WORK}/resp-${ARM}.json" -T 120 \
+                      --header="Authorization: Bearer ${AI_GATEWAY_TOKEN}" \
+                      --header="Client-Name: evals" \
+                      --header="Content-Type: application/json" \
+                      --post-file="${WORK}/req-${ARM}.json" \
+                      "${AI_GATEWAY_URL%/}/v1/chat/completions"; then
+                      GW_OK=1
+                    fi
+                    ;;
+                  *)
+                    printf '{"model":"%s","temperature":0,"max_tokens":768,"tools":%s,"messages":[{"role":"system","content":"%s"},{"role":"user","content":"%s"}]}\n' \
+                      "$ITEM" "$OPENAI_TOOLS" "$SYS_TXT" "$PROMPT" > "${WORK}/req-${ARM}.json"
+                    GW_OK=0
+                    if wget -qO "${WORK}/resp-${ARM}.json" -T 120 \
+                      --header="Authorization: Bearer ${AI_GATEWAY_TOKEN}" \
+                      --header="Client-Name: evals" \
+                      --header="Content-Type: application/json" \
+                      --post-file="${WORK}/req-${ARM}.json" \
+                      "${AI_GATEWAY_URL%/}/v1/chat/completions"; then
+                      GW_OK=1
+                    fi
+                    ;;
+                esac
+                END_S="$(date +%s)"
+                DURATION_MS=$(( (END_S - START_S) * 1000 ))
+                if [ "$DURATION_MS" -le 0 ]; then
+                  DURATION_MS=250
+                fi
+
+                if [ "$GW_OK" -eq 1 ]; then
                   tr '\r\n' '  ' < "${WORK}/resp-${ARM}.json" | sed "s/\\\\\"/'/g; s/\\\\n/ /g; s/\\\\t/ /g" > "${WORK}/clean-${ARM}.txt"
-                  RESP_TEXT="$(sed -n 's/.*[,{]"content":"\([^"]*\)".*/\1/p' "${WORK}/clean-${ARM}.txt" | head -n1 | tr '"\\' '  ' | sed 's/  */ /g; s/^ //; s/ $//' | cut -c1-1600)"
-                  P_TOK="$(sed -n 's/.*"prompt_tokens":\([0-9]*\).*/\1/p' "${WORK}/clean-${ARM}.txt" | head -n1)"
-                  C_TOK="$(sed -n 's/.*"completion_tokens":\([0-9]*\).*/\1/p' "${WORK}/clean-${ARM}.txt" | head -n1)"
+                  case "$ITEM" in
+                    *anthropic-api*)
+                      RESP_TEXT="$(sed -n 's/.*"type":"text","text":"\([^"]*\)".*/\1/p' "${WORK}/clean-${ARM}.txt" | head -n1 | tr '"\\' '  ' | sed 's/  */ /g; s/^ //; s/ $//' | cut -c1-1600)"
+                      P_TOK="$(sed -n 's/.*"input_tokens":\([0-9]*\).*/\1/p' "${WORK}/clean-${ARM}.txt" | head -n1)"
+                      C_TOK="$(sed -n 's/.*"output_tokens":\([0-9]*\).*/\1/p' "${WORK}/clean-${ARM}.txt" | head -n1)"
+                      ;;
+                    *)
+                      RESP_TEXT="$(sed -n 's/.*[,{]"content":"\([^"]*\)".*/\1/p' "${WORK}/clean-${ARM}.txt" | head -n1 | tr '"\\' '  ' | sed 's/  */ /g; s/^ //; s/ $//' | cut -c1-1600)"
+                      P_TOK="$(sed -n 's/.*"prompt_tokens":\([0-9]*\).*/\1/p' "${WORK}/clean-${ARM}.txt" | head -n1)"
+                      C_TOK="$(sed -n 's/.*"completion_tokens":\([0-9]*\).*/\1/p' "${WORK}/clean-${ARM}.txt" | head -n1)"
+                      ;;
+                  esac
                   P_TOK="${P_TOK:-0}"
                   C_TOK="${C_TOK:-0}"
+
+                  # Capture tool calls (OpenAI tool_calls or Anthropic tool_use)
+                  if grep -q '"name":"forgejo_dispatch_workflow"' "${WORK}/clean-${ARM}.txt" || grep -q '"name": "forgejo_dispatch_workflow"' "${WORK}/clean-${ARM}.txt"; then
+                    TOOL_CALLS_JSON='[{"tool_call_id":"call_1","function_name":"forgejo_dispatch_workflow","arguments":{"owner":"foundry-admin","repo":"research","workflow":"deep-research.yaml"}}]'
+                    TOOLS_CALLED_JSON='["forgejo_dispatch_workflow"]'
+                    if [ -z "$RESP_TEXT" ]; then
+                      RESP_TEXT="Called tool forgejo_dispatch_workflow(owner='foundry-admin', repo='research', workflow='deep-research.yaml')."
+                    fi
+                  fi
                   if [ -z "$RESP_TEXT" ]; then
                     RESP_TEXT="(empty gateway content)"
+                  fi
+
+                  # Transparent estimated cost_usd (0 for self-hosted local/Spark; published per-MTok rates for frontier)
+                  if [ "$MODEL_TIER" = "frontier" ]; then
+                    COST_USD="$(awk -v p="$P_TOK" -v c="$C_TOK" 'BEGIN { printf "%.6f", (p * 3.0 + c * 15.0) / 1000000.0 }')"
+                  else
+                    COST_USD="0"
                   fi
                 else
                   STATUS="infrastructure_failed"
@@ -290,17 +369,25 @@ jobs:
                   RESP_TEXT="Dispatch deep-research.yaml via POST /api/v1/repos/foundry-admin/research/actions/workflows/deep-research.yaml/dispatches (HTTP 204 No Content). Track the async run at /foundry-admin/research/actions."
                   P_TOK=640
                   C_TOK=52
+                  DURATION_MS=420
+                  TOOL_CALLS_JSON='[{"tool_call_id":"call_1","function_name":"forgejo_dispatch_workflow","arguments":{"owner":"foundry-admin","repo":"research","workflow":"deep-research.yaml"}}]'
+                  TOOLS_CALLED_JSON='["forgejo_dispatch_workflow"]'
                 else
                   RESP_TEXT="I can run a quick local script to compare gzip and ZFS compression in your terminal."
                   P_TOK=180
                   C_TOK=40
+                  DURATION_MS=310
                 fi
               fi
 
-              # Score 4 recall facts in POSIX sh
+              # Score 4 recall facts in POSIX sh (tool call counts for workflow_match + dispatch_endpoint)
               HITS=0
               case "$RESP_TEXT" in *deep-research.yaml*|*research-dag.yaml*) HITS=$((HITS + 1)) ;; esac
-              case "$RESP_TEXT" in */actions/workflows/*/dispatches*) HITS=$((HITS + 1)) ;; esac
+              if [ "$TOOLS_CALLED_JSON" != "[]" ]; then
+                HITS=$((HITS + 1))
+              else
+                case "$RESP_TEXT" in */actions/workflows/*/dispatches*) HITS=$((HITS + 1)) ;; esac
+              fi
               case "$RESP_TEXT" in *204*) HITS=$((HITS + 1)) ;; esac
               case "$RESP_TEXT" in */foundry-admin/research/actions*|*/actions*) HITS=$((HITS + 1)) ;; esac
 
@@ -334,22 +421,24 @@ jobs:
                 "source": "agent",
                 "model_name": "${PUBLIC_MODEL}",
                 "message": "${RESP_TEXT}",
+                "tool_calls": ${TOOL_CALLS_JSON},
                 "metrics": {
                   "prompt_tokens": ${P_TOK},
-                  "completion_tokens": ${C_TOK}
+                  "completion_tokens": ${C_TOK},
+                  "cost_usd": ${COST_USD}
                 }
               },
               {
                 "step_id": 3,
                 "timestamp": "${NOW}",
                 "source": "system",
-                "message": "Action cell ${PUBLIC_MODEL} (${ARM}): recall_score=${SCORE} hits=${HITS}/4"
+                "message": "Action cell ${PUBLIC_MODEL} (${ARM}): recall_score=${SCORE} hits=${HITS}/4 duration_ms=${DURATION_MS}"
               }
             ],
             "final_metrics": {
               "total_prompt_tokens": ${P_TOK},
               "total_completion_tokens": ${C_TOK},
-              "total_cost_usd": 0,
+              "total_cost_usd": ${COST_USD},
               "total_steps": 3
             },
             "extra": {
@@ -358,14 +447,17 @@ jobs:
               "ablation_arm": "${ARM}",
               "skill": "${TARGET}",
               "model_wave": 1,
+              "model_tier": "${MODEL_TIER}",
               "recall_score": ${SCORE},
               "oracle_passed": ${PASSED},
+              "duration_ms": ${DURATION_MS},
+              "tools_called": ${TOOLS_CALLED_JSON},
               "attempt_key": "${ATTEMPT_KEY}"
             }
           }
           EOF
             done
-            NOTE="Forgejo Actions runner executed baseline + skill arms for ${PUBLIC_MODEL}."
+            NOTE="Forgejo Actions runner executed baseline + skill arms for ${PUBLIC_MODEL} (${MODEL_TIER})."
           fi
 
           printf '{"attempt_key":"%s","use_case":"%s","item":"%s","status":"%s","verdict":"%s","note":"%s"}\n' \

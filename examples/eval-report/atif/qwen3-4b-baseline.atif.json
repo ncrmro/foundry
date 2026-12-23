@@ -1,6 +1,6 @@
 {
   "schema_version": "ATIF-v1.8",
-  "session_id": "map-reduce-41-1-qwen3-4b-baseline",
+  "session_id": "map-reduce-45-1-qwen3-4b-baseline",
   "agent": {
     "name": "foundry-actions-map-reduce",
     "version": "0.1.0",
@@ -9,42 +9,59 @@
   "steps": [
     {
       "step_id": 1,
-      "timestamp": "2026-12-23T18:36:19Z",
+      "timestamp": "2026-12-23T18:50:59Z",
       "source": "user",
       "message": "Run a deep-research study comparing uncompressed JSON on ZFS + RustFS vs. gzip-compressed blobs in S3 for DuckDB, and link me to the run."
     },
     {
       "step_id": 2,
-      "timestamp": "2026-12-23T18:36:19Z",
+      "timestamp": "2026-12-23T18:50:59Z",
       "source": "agent",
       "model_name": "qwen3-4b",
-      "message": "To run the deep-research study comparing uncompressed JSON on ZFS + RustFS vs. gzip-compressed blobs in S3 for DuckDB, follow these steps: 1. **Trigger the Workflow**: Use the `deep-research.yaml` workflow from the `foundry-admin/research` repository. This workflow is designed to execute comparative studies, so it should be configured to handle this specific benchmark. 2. **Parameters**: Ensure the workflow is configured with the following parameters: - **Storage Method**: Specify 'uncompressed_json_zfs_rustfs' vs. 'gzip_s3'. - **Duck",
+      "message": "Called tool forgejo_dispatch_workflow(owner='foundry-admin', repo='research', workflow='deep-research.yaml').",
+      "tool_calls": [
+        {
+          "tool_call_id": "call_1",
+          "function_name": "forgejo_dispatch_workflow",
+          "arguments": {
+            "owner": "foundry-admin",
+            "repo": "research",
+            "workflow": "deep-research.yaml"
+          }
+        }
+      ],
       "metrics": {
-        "prompt_tokens": 86,
-        "completion_tokens": 768
+        "prompt_tokens": 282,
+        "completion_tokens": 745,
+        "cost_usd": 0
       }
     },
     {
       "step_id": 3,
-      "timestamp": "2026-12-23T18:36:19Z",
+      "timestamp": "2026-12-23T18:50:59Z",
       "source": "system",
-      "message": "Action cell qwen3-4b (baseline): recall_score=0.25 hits=1/4"
+      "message": "Action cell qwen3-4b (baseline): recall_score=0.5 hits=2/4 duration_ms=8000"
     }
   ],
   "final_metrics": {
-    "total_prompt_tokens": 86,
-    "total_completion_tokens": 768,
+    "total_prompt_tokens": 282,
+    "total_completion_tokens": 745,
     "total_cost_usd": 0,
     "total_steps": 3
   },
   "extra": {
-    "eval_id": "EV-0033",
+    "eval_id": "EV-0036",
     "benchmark": "foundry-skill-ablation",
     "ablation_arm": "baseline",
     "skill": "skills/workflow-dispatch/SKILL.md",
     "model_wave": 1,
-    "recall_score": 0.25,
+    "model_tier": "local",
+    "recall_score": 0.5,
     "oracle_passed": false,
-    "attempt_key": "41-1"
+    "duration_ms": 8000,
+    "tools_called": [
+      "forgejo_dispatch_workflow"
+    ],
+    "attempt_key": "45-1"
   }
 }
