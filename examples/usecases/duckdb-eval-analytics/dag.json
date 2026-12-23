@@ -1,0 +1,21 @@
+{
+  "schema": "eval-dag-v1",
+  "v": 1,
+  "eval_id": "EV-duckdb-eval-analytics",
+  "issue": "foundry-admin/wiki#18",
+  "data_boundary": "local-only",
+  "stages": [
+    {
+      "id": "read.rustfs-atif",
+      "run": "queries.sql#tokens-and-jobs",
+      "artifact": "s3://foundry/pages/**/atif*.json",
+      "depends_on": []
+    },
+    {
+      "id": "materialize.feature-snapshot",
+      "run": "queries.sql#feature-snapshot",
+      "artifact": "/tmp/foundry-eval-feature-snapshot.parquet",
+      "depends_on": ["read.rustfs-atif"]
+    }
+  ]
+}
