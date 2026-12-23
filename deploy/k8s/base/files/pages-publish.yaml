@@ -1,0 +1,83 @@
+name: Pages Publish (Single-Bucket RustFS)
+
+# Lowest-Common-Denominator (LCD) static Pages publisher:
+#   - Publishes raw, uncompressed files (`ASSET_COMPRESS_TEXT=none`) to single bucket `foundry`
+#     under `pages/<owner>/<repo>/{site,branch,pr,runs}/` or `pages/tmp/<slug>/`
+#   - ZFS compresses on disk; downstream Envoy Gateway + OIDC negotiates zstd/br/gzip on read
+#   - Posts a Forgejo Commit Status (`foundry/pages`) linking directly to the rendered page
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_dir:
+        description: Local directory to publish
+        type: string
+        default: "dist"
+      kind:
+        description: Prefix kind (site, branch, pr, runs, tmp)
+        type: choice
+        default: site
+        options:
+          - site
+          - branch
+          - pr
+          - runs
+          - tmp
+      ref:
+        description: Branch name, PR number, run ID, or tmp slug (required unless kind=site)
+        type: string
+        default: ""
+
+jobs:
+  publish:
+    name: "Publish Static Pages to foundry/pages/*"
+    runs-on: self-hosted
+    steps:
+      - id: publish
+        env:
+          SOURCE_DIR: ${{ inputs.source_dir || 'dist' }}
+          KIND: ${{ inputs.kind || 'site' }}
+          REF_ID: ${{ inputs.ref || github.run_id }}
+          REPO_SLUG: ${{ github.repository }}
+          COMMIT_SHA: ${{ github.sha }}
+          RUSTFS_ENDPOINT: ${{ secrets.RUSTFS_ENDPOINT }}
+          RUSTFS_ACCESS_KEY: ${{ secrets.RUSTFS_ACCESS_KEY }}
+          RUSTFS_SECRET_KEY: ${{ secrets.RUSTFS_SECRET_KEY }}
+          RUSTFS_BUCKET: ${{ vars.RUSTFS_BUCKET || 'foundry' }}
+          RUSTFS_PAGES_PREFIX: ${{ vars.RUSTFS_PAGES_PREFIX || 'pages' }}
+          PAGES_BASE_URL: ${{ vars.PAGES_BASE_URL || 'http://127.0.0.1:9000/foundry/pages' }}
+          ASSET_COMPRESS_TEXT: "none"
+          FOUNDRY_BOT_TOKEN: ${{ secrets.FOUNDRY_BOT_TOKEN }}
+        run: |
+          set -eu
+          OWNER="${REPO_SLUG%%/*}"
+          REPO="${REPO_SLUG#*/}"
+
+          if [ -n "${ACT_OUT_DIR:-}" ] || [ -z "${RUSTFS_ENDPOINT:-}" ]; then
+            echo "[pages-publish] Dry-run/act mode: would publish ${SOURCE_DIR} -> ${RUSTFS_BUCKET}/${RUSTFS_PAGES_PREFIX}/${OWNER}/${REPO}/${KIND}/${REF_ID}"
+            exit 0
+          fi
+
+          if [ "$KIND" = "tmp" ]; then
+            node scripts/s3-assets.mjs --kind tmp --ref "$REF_ID" "$SOURCE_DIR"
+            TARGET_URL="${PAGES_BASE_URL%/}/tmp/${REF_ID}/"
+          elif [ "$KIND" = "site" ]; then
+            node scripts/s3-assets.mjs --owner "$OWNER" --repo "$REPO" --kind site "$SOURCE_DIR"
+            TARGET_URL="${PAGES_BASE_URL%/}/${OWNER}/${REPO}/site/"
+          else
+            node scripts/s3-assets.mjs --owner "$OWNER" --repo "$REPO" --kind "$KIND" --ref "$REF_ID" "$SOURCE_DIR"
+            TARGET_URL="${PAGES_BASE_URL%/}/${OWNER}/${REPO}/${KIND}/${REF_ID}/"
+          fi
+
+          if [ -n "${FOUNDRY_BOT_TOKEN:-}" ] && [ -n "${COMMIT_SHA:-}" ]; then
+            WORK="$(mktemp -d)"
+            trap 'rm -rf "$WORK"' EXIT
+            printf '{"state":"success","context":"foundry/pages","description":"Published %s pages (raw/ZFS-first)","target_url":"%s"}\n' \
+              "$KIND" "$TARGET_URL" > "${WORK}/status.json"
+            wget -qO /dev/null \
+              --header="Authorization: token ${FOUNDRY_BOT_TOKEN}" \
+              --header="Content-Type: application/json" \
+              --post-file="${WORK}/status.json" \
+              "http://forgejo:3000/api/v1/repos/${REPO_SLUG}/statuses/${COMMIT_SHA}" || true
+          fi
+          echo "[pages-publish] Live at ${TARGET_URL}"

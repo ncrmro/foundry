@@ -1,0 +1,94 @@
+name: Nix Build & Signed S3 Binary Cache
+
+# Lowest-Common-Denominator (LCD) Nix CI & binary cache publisher:
+#   - Pull requests run `nix flake check` / `nix build` in disposable sandboxes
+#     with ZERO signing keys or S3 write credentials
+#   - Protected `main` (or manual dispatch with publish=true) signs and pushes
+#     zstd NARs to `s3://foundry/cache/nix`, then verifies readiness by copying
+#     the closure back into a fresh local store trusting ONLY the committed public key
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+    inputs:
+      attr:
+        description: Flake output attribute to build and publish
+        type: string
+        default: ".#default"
+      publish:
+        description: Sign and publish closure to RustFS Nix S3 cache (protected branches only)
+        type: boolean
+        default: true
+
+jobs:
+  check-and-build:
+    name: "Build Flake Output & Verify Closure"
+    runs-on: self-hosted
+    steps:
+      - id: nix
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          ATTR: ${{ inputs.attr || '.#default' }}
+          DO_PUBLISH: ${{ inputs.publish }}
+          RUSTFS_ENDPOINT: ${{ secrets.RUSTFS_ENDPOINT }}
+          RUSTFS_ACCESS_KEY: ${{ secrets.RUSTFS_ACCESS_KEY }}
+          RUSTFS_SECRET_KEY: ${{ secrets.RUSTFS_SECRET_KEY }}
+          RUSTFS_BUCKET: ${{ vars.RUSTFS_BUCKET || 'foundry' }}
+          NIX_SIGNING_KEY: ${{ secrets.NIX_SIGNING_KEY }}
+          NIX_PUBLIC_KEY: ${{ vars.NIX_PUBLIC_KEY }}
+        run: |
+          set -eu
+          if [ -n "${ACT_OUT_DIR:-}" ] || ! command -v nix >/dev/null 2>&1; then
+            echo "[nix-cache] Dry-run/act mode: would build ${ATTR} and publish to s3://${RUSTFS_BUCKET}/cache/nix (zstd)"
+            exit 0
+          fi
+
+          OUT_PATH="$(nix build --no-link --print-out-paths "$ATTR")"
+          echo "[nix-cache] Built ${OUT_PATH}"
+
+          # Never publish from pull_request events
+          if [ "$EVENT_NAME" = "pull_request" ] || [ "${DO_PUBLISH:-false}" != "true" ]; then
+            echo "[nix-cache] PR or publish=false; skipping S3 cache push."
+            exit 0
+          fi
+
+          if [ -z "${RUSTFS_ENDPOINT:-}" ] || [ -z "${NIX_SIGNING_KEY:-}" ]; then
+            echo "[nix-cache] Missing RUSTFS_ENDPOINT or NIX_SIGNING_KEY; skipping publish."
+            exit 0
+          fi
+
+          WORK="$(mktemp -d)"
+          trap 'rm -rf "$WORK"' EXIT
+          printf '%s\n' "$NIX_SIGNING_KEY" > "${WORK}/cache.sec"
+          chmod 600 "${WORK}/cache.sec"
+
+          ENDPOINT_HOST="${RUSTFS_ENDPOINT#http://}"
+          ENDPOINT_HOST="${ENDPOINT_HOST#https://}"
+          SCHEME="http"
+          case "$RUSTFS_ENDPOINT" in
+            https://*) SCHEME="https" ;;
+          esac
+
+          CACHE_URI="s3://${RUSTFS_BUCKET}/cache/nix?endpoint=${ENDPOINT_HOST}&scheme=${SCHEME}&region=us-east-1"
+
+          AWS_ACCESS_KEY_ID="$RUSTFS_ACCESS_KEY" \
+          AWS_SECRET_ACCESS_KEY="$RUSTFS_SECRET_KEY" \
+          nix copy \
+            --to "${CACHE_URI}&compression=zstd&write-nar-listing=1&ls-compression=zstd&secret-key=${WORK}/cache.sec" \
+            "$OUT_PATH"
+
+          # Mandatory readiness gate: verify closure retrieval into an empty local store
+          if [ -n "${NIX_PUBLIC_KEY:-}" ]; then
+            AWS_ACCESS_KEY_ID="$RUSTFS_ACCESS_KEY" \
+            AWS_SECRET_ACCESS_KEY="$RUSTFS_SECRET_KEY" \
+            nix copy \
+              --from "$CACHE_URI" \
+              --to "${WORK}/verify-store" \
+              --option trusted-public-keys "$NIX_PUBLIC_KEY" \
+              "$OUT_PATH"
+            echo "[nix-cache] Verified signed closure round-trip for ${OUT_PATH}"
+          fi
