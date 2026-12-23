@@ -327,6 +327,54 @@
     .status-ok { color: var(--ok); font-weight: 600; }
     .status-err { color: var(--err); font-weight: 600; }
 
+    /* 3-Column Agent & Variant Consensus Board (shown on leader steps against the single reviewed item) */
+    .consensus-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 12px;
+    }
+    @container (max-width: 860px) {
+      .consensus-grid { grid-template-columns: minmax(0, 1fr); }
+    }
+    .agent-col {
+      background: var(--crd);
+      border: 1px solid var(--brd);
+      border-top: 3px solid var(--trk-map);
+      border-radius: 8px;
+      padding: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      min-width: 0;
+    }
+    .agent-col-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 6px;
+      font-family: var(--mono);
+      font-size: 11px;
+    }
+    .agent-col-title { font-weight: 600; font-size: 12.5px; color: var(--fg); }
+    .agent-col-body {
+      font-size: 12px;
+      color: var(--fg);
+      background: var(--sec);
+      border: 1px solid var(--brd);
+      border-radius: 6px;
+      padding: 8px 10px;
+      flex: 1;
+    }
+    .agent-col-foot {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 6px;
+      font-family: var(--mono);
+      font-size: 10px;
+      color: var(--mut);
+    }
+
     @media (max-width: 480px) {
       .canvas { padding: 12px 12px 28px; }
     }
@@ -564,6 +612,46 @@
         canvasInner.appendChild(banner);
 
         if (activeTab === "overview") {
+          if (node.track === "leader") {
+            const workerDefs = [
+              { nodeId: "map-mcp", cell: "mcp", label: "Forgejo MCP Agent", variant: "tool_surface=mcp", stepId: 3 },
+              { nodeId: "map-tea", cell: "tea", label: "tea CLI Agent", variant: "tool_surface=tea", stepId: 4 },
+              { nodeId: "map-fj", cell: "fj", label: "fj CLI Agent", variant: "tool_surface=fj", stepId: 5 },
+            ];
+            const boardWrap = document.createElement("div");
+            boardWrap.className = "card";
+            boardWrap.innerHTML = `<h2>3-Column Agent &amp; Variant Results Against Reviewed Item (${meta.run_tag})</h2>`;
+            const grid = document.createElement("div");
+            grid.className = "consensus-grid";
+            for (const w of workerDefs) {
+              const step = (atif.steps || []).find((s) => s.step_id === w.stepId);
+              const col = document.createElement("article");
+              col.className = "agent-col";
+              col.dataset.cell = w.cell;
+              col.innerHTML = `
+                <div class="agent-col-head">
+                  <span class="agent-col-title">${w.label}</span>
+                  <span class="tag ok">ok</span>
+                </div>
+                <div class="pills">
+                  <span class="tag map">${w.variant}</span>
+                  <span class="tag">${atif.agent?.model_name || "model-a"}</span>
+                </div>
+                <div class="agent-col-body">${step ? step.message : `Completed cell=${w.cell}`}</div>
+                <div class="agent-col-foot">
+                  <span>step #${w.stepId} · map-worker</span>
+                  <button type="button" data-jump="${w.nodeId}">Inspect Worker →</button>
+                </div>
+              `;
+              col.querySelector("button[data-jump]").addEventListener("click", () => {
+                selectedId = w.nodeId;
+                renderAll();
+              });
+              grid.appendChild(col);
+            }
+            boardWrap.appendChild(grid);
+            canvasInner.appendChild(boardWrap);
+          }
           if (node.screenshot) {
             const hero = document.createElement("div");
             hero.className = "hero-frame";
