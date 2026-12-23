@@ -3,338 +3,666 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Foundry Walkthrough — Leader Agent → 3-Step Map-Reduce Analysis</title>
+  <link rel="icon" href="data:," />
+  <title>Foundry Walkthrough Console — Leader Agent → 3-Step Map-Reduce Analysis</title>
   <style>
     :root {
-      --bg: #f8f9fa;
-      --surface: #ffffff;
-      --border: #e2e8f0;
-      --text: #0f172a;
-      --muted: #475569;
-      --leader: #7c3aed;
-      --leader-bg: #f5f3ff;
-      --worker: #0284c7;
-      --worker-bg: #f0f9ff;
-      --analyst: #059669;
-      --analyst-bg: #ecfdf5;
-      --user: #334155;
-      --user-bg: #f1f5f9;
+      --bg: #0d1016;
+      --fg: #e8ecf2;
+      --mut: #8b95a5;
+      --crd: #141922;
+      --sec: #1c222e;
+      --brd: #283140;
+      --pri: #5b8def;
+      --ok: #3fb950;
+      --wrn: #d29922;
+      --err: #f85149;
+      --inf: #58a6ff;
+      --trk-leader: #a371f7;
+      --trk-child: #39c5cf;
+      --trk-map: #f0883e;
+      --rad: 6px;
+      --sans: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
     }
     * { box-sizing: border-box; }
-    body {
+    html, body {
       margin: 0;
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      padding: 0;
+      height: 100%;
+      font-family: var(--sans);
+      color: var(--fg);
       background: var(--bg);
-      color: var(--text);
-      line-height: 1.5;
+      font-size: 13px;
+      line-height: 1.45;
+      overflow: hidden;
     }
-    .wrap {
+
+    /* Full-viewport container-queried operator console shell */
+    .shell {
+      container-type: inline-size;
+      display: grid;
       width: 100%;
-      max-width: 1280px;
-      margin: 0 auto;
-      padding: 20px 16px 48px;
+      height: 100dvh;
+      grid-template:
+        "header" 44px
+        "workspace" minmax(0, 1fr)
+        / minmax(0, 1fr);
+      background: var(--bg);
     }
-    header {
-      border-bottom: 1px solid var(--border);
-      padding-bottom: 16px;
-      margin-bottom: 24px;
-    }
-    h1 { font-size: clamp(1.35rem, 3vw, 1.9rem); margin: 0 0 8px; }
-    .subtitle { color: var(--muted); margin: 0 0 12px; max-width: 78ch; }
-    .meta-row {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 8px;
-      font-size: 0.85rem;
-    }
-    .pill {
-      display: inline-flex;
-      align-items: center;
-      gap: 6px;
-      padding: 4px 10px;
-      border-radius: 999px;
-      border: 1px solid var(--border);
-      background: var(--surface);
-      color: var(--text);
-      font-weight: 500;
-    }
-    .section-title {
-      font-size: 1.15rem;
-      margin: 28px 0 12px;
+    .shell > * { min-width: 0; min-height: 0; }
+
+    /* Topbar */
+    .topbar {
+      grid-area: header;
       display: flex;
       align-items: center;
       justify-content: space-between;
-      flex-wrap: wrap;
-      gap: 10px;
+      gap: 8px;
+      padding: 0 12px;
+      background: var(--crd);
+      border-bottom: 1px solid var(--brd);
+      overflow-x: auto;
     }
-    .dag-strip {
+    .group { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+    .brand { font-weight: 600; font-size: 13px; white-space: nowrap; }
+    .brand code { color: var(--mut); font-family: var(--mono); font-size: 11px; margin-left: 6px; }
+
+    button {
+      font-family: var(--sans);
+      font-size: 11.5px;
+      color: var(--fg);
+      background: var(--sec);
+      border: 1px solid var(--brd);
+      border-radius: 5px;
+      padding: 4px 9px;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    button:hover { border-color: var(--pri); }
+    .seg {
+      display: inline-flex;
+      background: var(--bg);
+      border: 1px solid var(--brd);
+      border-radius: 6px;
+      padding: 2px;
+      gap: 2px;
+    }
+    .seg button { border: none; background: transparent; padding: 3px 9px; border-radius: 4px; color: var(--mut); }
+    .seg button.active { background: var(--pri); color: #fff; font-weight: 600; }
+
+    .tag {
+      font-family: var(--mono);
+      font-size: 10px;
+      padding: 2px 6px;
+      border-radius: 4px;
+      border: 1px solid var(--brd);
+      color: var(--mut);
+      text-transform: uppercase;
+    }
+    .tag.ok { border-color: rgba(63, 185, 80, 0.5); color: var(--ok); }
+    .tag.leader { border-color: rgba(163, 113, 247, 0.55); color: var(--trk-leader); }
+    .tag.child { border-color: rgba(57, 197, 207, 0.55); color: var(--trk-child); }
+    .tag.map { border-color: rgba(240, 136, 62, 0.55); color: var(--trk-map); }
+
+    /* Workspace: Left Metro-DAG Sidebar + Right Full-Height Canvas */
+    .workspace {
+      grid-area: workspace;
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
-      gap: 12px;
-      margin-bottom: 24px;
-    }
-    .dag-card {
-      background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: 10px;
-      padding: 12px 14px;
-    }
-    .dag-card .k { font-size: 0.75rem; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); }
-    .dag-card .v { font-size: 1rem; font-weight: 600; margin-top: 4px; }
-    .dag-card .d { font-size: 0.85rem; color: var(--muted); margin-top: 4px; }
-    .gallery {
-      display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(290px, 1fr));
-      gap: 16px;
-    }
-    figure {
-      margin: 0;
-      background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: 10px;
+      grid-template: minmax(0, 1fr) / 340px minmax(0, 1fr);
+      min-height: 0;
       overflow: hidden;
+    }
+    .mobile-back { display: none; }
+    @container (max-width: 860px) {
+      .workspace { grid-template-columns: minmax(0, 1fr); }
+      .workspace[data-pane="nav"] .canvas { display: none; }
+      .workspace[data-pane="canvas"] .sidebar { display: none; }
+      .mobile-back { display: inline-flex; }
+    }
+
+    /* Left Metro-DAG Sidebar */
+    .sidebar {
       display: flex;
       flex-direction: column;
+      border-right: 1px solid var(--brd);
+      background: var(--crd);
+      min-height: 0;
+      overflow: hidden;
     }
-    figure img {
+    .side-head {
+      padding: 8px 10px;
+      border-bottom: 1px solid var(--brd);
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      flex-shrink: 0;
+    }
+    .track-legend {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      font-family: var(--mono);
+      font-size: 10px;
+      color: var(--mut);
+    }
+    .track-legend span { display: inline-flex; align-items: center; gap: 5px; }
+    .swatch { width: 9px; height: 3px; border-radius: 2px; display: inline-block; }
+
+    .metro-scroll {
+      flex: 1;
+      overflow-y: auto;
+      position: relative;
+      padding: 8px 8px 16px 0;
+    }
+    .metro-stage { position: relative; min-height: 100%; }
+    svg.metro-svg {
+      position: absolute;
+      top: 0;
+      left: 0;
+      width: 56px;
+      pointer-events: none;
+      overflow: visible;
+    }
+    .metro-rows {
+      position: relative;
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+    }
+    .metro-node-btn {
+      width: 100%;
+      text-align: left;
+      display: grid;
+      grid-template-columns: 56px minmax(0, 1fr) auto;
+      align-items: center;
+      gap: 6px;
+      padding: 7px 8px 7px 0;
+      border: 1px solid transparent;
+      border-radius: 6px;
+      background: transparent;
+      color: var(--fg);
+      min-height: 48px;
+    }
+    .metro-node-btn:hover { background: rgba(28, 34, 46, 0.8); border-color: var(--brd); }
+    .metro-node-btn.selected {
+      background: rgba(91, 141, 239, 0.14);
+      border-color: var(--pri);
+    }
+    .node-main { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+    .node-title { font-size: 12px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .node-meta { font-family: var(--mono); font-size: 10px; color: var(--mut); display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+    .node-thumb {
+      width: 36px;
+      height: 26px;
+      border-radius: 4px;
+      object-fit: cover;
+      border: 1px solid var(--brd);
+      background: #090c11;
+    }
+
+    /* Right Main Canvas */
+    .canvas {
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+      min-height: 0;
+      overflow-y: auto;
+      padding: 16px 20px 36px;
+    }
+    .canvas-inner {
+      width: 100%;
+      max-width: 1120px;
+      margin: 0 auto;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    .node-banner {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 10px;
+      padding-bottom: 12px;
+      border-bottom: 1px solid var(--brd);
+    }
+    .node-banner h1 { margin: 0 0 4px; font-size: 17px; }
+    .node-banner p { margin: 0; color: var(--mut); max-width: 72ch; }
+    .pills { display: flex; flex-wrap: wrap; gap: 6px; }
+
+    .hero-frame {
+      background: var(--crd);
+      border: 1px solid var(--brd);
+      border-radius: 8px;
+      overflow: hidden;
+    }
+    .hero-frame img {
       width: 100%;
       height: auto;
       display: block;
-      border-bottom: 1px solid var(--border);
-      background: #0f172a;
+      max-height: 560px;
+      object-fit: contain;
+      background: #0a0d12;
+      border-bottom: 1px solid var(--brd);
     }
-    figcaption {
-      padding: 12px 14px;
-      font-size: 0.9rem;
-    }
-    figcaption strong { display: block; margin-bottom: 4px; }
-    figcaption span { color: var(--muted); font-size: 0.84rem; }
-    .filters {
+    .hero-cap {
+      padding: 9px 12px;
+      font-size: 12px;
+      color: var(--mut);
       display: flex;
+      justify-content: space-between;
       flex-wrap: wrap;
       gap: 8px;
     }
-    button.filter {
-      border: 1px solid var(--border);
-      background: var(--surface);
-      color: var(--text);
-      padding: 6px 12px;
+
+    .card {
+      background: var(--crd);
+      border: 1px solid var(--brd);
       border-radius: 8px;
-      cursor: pointer;
-      font-size: 0.85rem;
-      font-weight: 500;
-    }
-    button.filter.active {
-      background: var(--text);
-      color: #fff;
-      border-color: var(--text);
-    }
-    .timeline {
-      display: flex;
-      flex-direction: column;
-      gap: 10px;
-    }
-    .step {
-      background: var(--surface);
-      border: 1px solid var(--border);
-      border-left: 4px solid var(--border);
-      border-radius: 10px;
       padding: 12px 14px;
     }
-    .step[data-role="leader"] { border-left-color: var(--leader); }
-    .step[data-role="map-worker"] { border-left-color: var(--worker); }
-    .step[data-role="reduce-analyst"] { border-left-color: var(--analyst); }
-    .step[data-role="user"] { border-left-color: var(--user); }
-    .step-head {
+    .card h2 { margin: 0 0 8px; font-size: 12.5px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--mut); }
+
+    /* Session Chat & Tool Calls */
+    .chat-list { display: flex; flex-direction: column; gap: 10px; }
+    .chat-msg {
+      background: var(--sec);
+      border: 1px solid var(--brd);
+      border-left: 3px solid var(--pri);
+      border-radius: 7px;
+      padding: 10px 12px;
+    }
+    .chat-msg.user { border-left-color: var(--mut); }
+    .chat-msg.leader { border-left-color: var(--trk-leader); }
+    .chat-msg.map-worker { border-left-color: var(--trk-map); }
+    .chat-msg.reduce-analyst { border-left-color: var(--trk-child); }
+    .chat-head {
       display: flex;
-      flex-wrap: wrap;
       align-items: center;
       gap: 8px;
       margin-bottom: 6px;
-      font-size: 0.82rem;
+      font-family: var(--mono);
+      font-size: 10.5px;
+      color: var(--mut);
     }
-    .badge {
-      padding: 2px 8px;
+    .tool-box {
+      margin-top: 8px;
+      background: #0a0d12;
+      border: 1px solid var(--brd);
       border-radius: 6px;
-      font-weight: 600;
-      text-transform: uppercase;
-      font-size: 0.72rem;
-      letter-spacing: 0.03em;
+      padding: 8px 10px;
     }
-    .badge.leader { background: var(--leader-bg); color: var(--leader); }
-    .badge.map-worker { background: var(--worker-bg); color: var(--worker); }
-    .badge.reduce-analyst { background: var(--analyst-bg); color: var(--analyst); }
-    .badge.user { background: var(--user-bg); color: var(--user); }
-    .step-msg { margin: 0; font-size: 0.94rem; }
-    details { margin-top: 8px; }
-    summary { cursor: pointer; font-size: 0.82rem; color: var(--muted); }
+    .tool-title {
+      font-family: var(--mono);
+      font-size: 11px;
+      color: var(--inf);
+      margin-bottom: 5px;
+    }
     pre {
-      margin: 6px 0 0;
-      padding: 10px;
-      background: #0f172a;
-      color: #e2e8f0;
-      border-radius: 8px;
+      margin: 0;
+      font-family: var(--mono);
+      font-size: 11px;
+      color: #d6deeb;
       overflow-x: auto;
-      font-size: 0.8rem;
-      max-width: 100%;
+      white-space: pre-wrap;
+      word-break: break-word;
     }
-    footer {
-      margin-top: 32px;
-      padding-top: 14px;
-      border-top: 1px solid var(--border);
-      color: var(--muted);
-      font-size: 0.82rem;
+
+    /* HAR Table */
+    .har-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-family: var(--mono);
+      font-size: 11px;
     }
+    .har-table th, .har-table td {
+      text-align: left;
+      padding: 7px 8px;
+      border-bottom: 1px solid var(--brd);
+      vertical-align: top;
+    }
+    .har-table th { color: var(--mut); font-weight: 600; }
+    .har-url { word-break: break-all; color: var(--fg); }
+    .status-ok { color: var(--ok); font-weight: 600; }
+    .status-err { color: var(--err); font-weight: 600; }
+
     @media (max-width: 480px) {
-      .wrap { padding: 14px 12px 36px; }
-      .gallery { grid-template-columns: 1fr; }
+      .canvas { padding: 12px 12px 28px; }
     }
   </style>
 </head>
 <body>
-  <main class="wrap">
-    <header>
-      <h1 id="page-title">Foundry Stack Walkthrough: Leader Agent → 3-Step Map-Reduce Analysis</h1>
-      <p class="subtitle" id="page-subtitle">
-        Live Forgejo Actions execution where a leader workflow dynamically dispatches a 3-step child map-reduce workflow (<code>plan → 3× map → analyze</code>) and records a unified <code>ATIF-v1.8</code> trajectory with explicit leader, map-worker, and reduce-analyst roles.
-      </p>
-      <div class="meta-row" id="meta-pills"></div>
+  <div class="shell">
+    <header class="topbar">
+      <div class="group">
+        <button class="mobile-back" id="btn-back" type="button">← DAG</button>
+        <div class="brand">Foundry Lineage Console <code id="run-tag">loading…</code></div>
+      </div>
+      <div class="group">
+        <div class="seg" id="tab-seg" role="tablist" aria-label="Inspector view">
+          <button class="active" data-tab="overview" role="tab" aria-selected="true">Overview</button>
+          <button data-tab="chat" role="tab" aria-selected="false">Session Chat &amp; Tools</button>
+          <button data-tab="har" role="tab" aria-selected="false">HAR Network</button>
+          <button data-tab="atif" role="tab" aria-selected="false">ATIF JSON</button>
+        </div>
+      </div>
     </header>
 
-    <section class="dag-strip" aria-label="Execution stages">
-      <div class="dag-card">
-        <div class="k">Stage 1 · Leader</div>
-        <div class="v">leader-dispatch.yaml</div>
-        <div class="d">Calls Forgejo <code>workflow_dispatch</code> API (HTTP 204)</div>
-      </div>
-      <div class="dag-card">
-        <div class="k">Stage 2 · Plan</div>
-        <div class="v">map-reduce-analysis / plan</div>
-        <div class="d">Validates non-empty 3-cell matrix (<code>mcp, tea, fj</code>)</div>
-      </div>
-      <div class="dag-card">
-        <div class="k">Stage 3 · Map (3×)</div>
-        <div class="v">map-reduce-analysis / map</div>
-        <div class="d">Parallel workers evaluate each tool surface</div>
-      </div>
-      <div class="dag-card">
-        <div class="k">Stage 4 · Reduce + Leader</div>
-        <div class="v">analyze → synthesize</div>
-        <div class="d">Reduces map cells; leader confirms <code>success</code></div>
-      </div>
-    </section>
+    <div class="workspace" id="workspace" data-pane="canvas">
+      <aside class="sidebar" aria-label="Metro DAG timeline">
+        <div class="side-head">
+          <div style="display:flex;justify-content:space-between;align-items:center;">
+            <strong style="font-size:12px;">Execution Metro DAG</strong>
+            <span class="tag ok" id="overall-badge">all success</span>
+          </div>
+          <div class="track-legend">
+            <span><i class="swatch" style="background:var(--trk-leader)"></i>Leader</span>
+            <span><i class="swatch" style="background:var(--trk-child)"></i>Plan/Analyze</span>
+            <span><i class="swatch" style="background:var(--trk-map)"></i>Map (3×)</span>
+          </div>
+        </div>
+        <div class="metro-scroll">
+          <div class="metro-stage" id="metro-stage">
+            <svg class="metro-svg" id="metro-svg"></svg>
+            <div class="metro-rows" id="metro-rows"></div>
+          </div>
+        </div>
+      </aside>
 
-    <h2 class="section-title">Recorded Forgejo Stack Screenshots</h2>
-    <section class="gallery" id="gallery"></section>
-
-    <div class="section-title">
-      <span>Unified <code>ATIF-v1.8</code> Trajectory</span>
-      <div class="filters" id="filters">
-        <button class="filter active" data-filter="all">All Steps</button>
-        <button class="filter" data-filter="leader">Leader</button>
-        <button class="filter" data-filter="map-worker">Map Workers</button>
-        <button class="filter" data-filter="reduce-analyst">Reduce Analyst</button>
-      </div>
+      <main class="canvas" id="canvas">
+        <div class="canvas-inner" id="canvas-inner"></div>
+      </main>
     </div>
-    <section class="timeline" id="timeline"></section>
-
-    <footer id="footer-note">
-      Static Foundry evidence bundle · Uncompressed PNG + ATIF-v1.8 JSON · Compatible with RustFS <code>pages/</code> and DuckDB <code>httpfs</code>.
-    </footer>
-  </main>
+  </div>
 
   <script>
     (async () => {
-      const [meta, atif] = await Promise.all([
+      const [meta, atif, har] = await Promise.all([
         fetch("./walkthrough.json", { cache: "no-store" }).then((r) => r.json()),
         fetch("./atif.json", { cache: "no-store" }).then((r) => r.json()),
+        fetch("./network.har", { cache: "no-store" }).then((r) => r.json()).catch(() => ({ log: { entries: [] } })),
       ]);
 
-      const pills = [
-        `Run Tag: ${meta.run_tag}`,
-        `Commit: ${meta.commit_sha || "local"}`,
-        `Leader: ${meta.leader_status}`,
-        `Child Map-Reduce: ${meta.child_summary}`,
-        `ATIF Steps: ${atif.steps.length}`,
+      document.getElementById("run-tag").textContent = `${meta.run_tag} · ${meta.commit_sha || "local"}`;
+      const harEntries = har?.log?.entries || [];
+
+      const TRACK_X = { leader: 14, child: 30, map: 46 };
+      const TRACK_COLOR = { leader: "#a371f7", child: "#39c5cf", map: "#f0883e" };
+
+      // Build unified Metro DAG nodes linking ATIF steps, screenshots, and HAR filters
+      const nodes = [
+        {
+          id: "leader-dispatch",
+          track: "leader",
+          title: "1. Leader Dispatch",
+          subtitle: "leader-dispatch.yaml · HTTP 204",
+          badge: "leader",
+          screenshot: meta.screenshots?.[1] || meta.screenshots?.[0],
+          stepIds: [1, 2],
+          harMatch: (e) => e.request.url.includes("/dispatches") || e.request.url.includes("leader-dispatch"),
+          summary: "Leader agent receives the user task and calls Forgejo's workflow_dispatch API to launch map-reduce-analysis.yaml.",
+        },
+        {
+          id: "child-plan",
+          track: "child",
+          title: "2. Child Plan",
+          subtitle: "map-reduce-analysis / plan",
+          badge: "child",
+          screenshot: meta.screenshots?.[0],
+          stepIds: [2],
+          harMatch: (e) => e.request.url.includes("/actions/tasks") || e.request.url.includes("map-reduce-analysis"),
+          summary: "Validates the non-empty 3-cell JSON matrix [mcp, tea, fj] (USC-0017 B1 guard) and outputs cells_json.",
+        },
+        {
+          id: "map-mcp",
+          track: "map",
+          title: "3a. Map Worker · mcp",
+          subtitle: "cell=mcp · Forgejo MCP",
+          badge: "map",
+          screenshot: meta.screenshots?.[2],
+          stepIds: [3],
+          harMatch: (e) => e.request.url.includes("/actions/runs/"),
+          summary: "Parallel map worker evaluating the Forgejo MCP tool surface.",
+        },
+        {
+          id: "map-tea",
+          track: "map",
+          title: "3b. Map Worker · tea",
+          subtitle: "cell=tea · tea CLI",
+          badge: "map",
+          screenshot: meta.screenshots?.[2],
+          stepIds: [4],
+          harMatch: (e) => e.request.url.includes("/actions/runs/"),
+          summary: "Parallel map worker evaluating the tea CLI tool surface.",
+        },
+        {
+          id: "map-fj",
+          track: "map",
+          title: "3c. Map Worker · fj",
+          subtitle: "cell=fj · fj CLI",
+          badge: "map",
+          screenshot: meta.screenshots?.[2],
+          stepIds: [5],
+          harMatch: (e) => e.request.url.includes("/actions/runs/"),
+          summary: "Parallel map worker evaluating the fj CLI tool surface.",
+        },
+        {
+          id: "child-analyze",
+          track: "child",
+          title: "4. Reduce & Analyze",
+          subtitle: "map-reduce-analysis / analyze",
+          badge: "child",
+          screenshot: meta.screenshots?.[2],
+          stepIds: [6],
+          harMatch: (e) => e.request.url.includes("/actions/tasks") || e.request.url.includes("/actions/runs/"),
+          summary: "Reduces all 3 parallel map worker outputs into a unified verdict (APPROVE).",
+        },
+        {
+          id: "leader-synthesize",
+          track: "leader",
+          title: "5. Leader Synthesize",
+          subtitle: "leader-dispatch.yaml · final",
+          badge: "leader",
+          screenshot: meta.screenshots?.[0],
+          stepIds: [7],
+          harMatch: () => true,
+          summary: "Leader agent confirms child analyze=success and emits the unified ATIF-v1.8 trajectory and static walkthrough.",
+        },
       ];
-      const metaEl = document.getElementById("meta-pills");
-      for (const p of pills) {
-        const span = document.createElement("span");
-        span.className = "pill";
-        span.textContent = p;
-        metaEl.appendChild(span);
+
+      let selectedId = nodes[0].id;
+      let activeTab = "overview";
+      const workspace = document.getElementById("workspace");
+      const rowsEl = document.getElementById("metro-rows");
+      const svgEl = document.getElementById("metro-svg");
+      const canvasInner = document.getElementById("canvas-inner");
+
+      function drawMetroRail() {
+        const btns = [...rowsEl.querySelectorAll(".metro-node-btn")];
+        if (!btns.length) return;
+        const pts = btns.map((btn, i) => ({
+          x: TRACK_X[nodes[i].track],
+          y: btn.offsetTop + btn.offsetHeight / 2,
+          track: nodes[i].track,
+          selected: nodes[i].id === selectedId,
+        }));
+        const totalH = rowsEl.offsetHeight + 12;
+        svgEl.setAttribute("height", String(totalH));
+        svgEl.setAttribute("viewBox", `0 0 56 ${totalH}`);
+
+        let paths = "";
+        for (let i = 0; i < pts.length - 1; i++) {
+          const a = pts[i];
+          const b = pts[i + 1];
+          const midY = (a.y + b.y) / 2;
+          const color = TRACK_COLOR[b.track];
+          paths += `<path d="M ${a.x} ${a.y} C ${a.x} ${midY}, ${b.x} ${midY}, ${b.x} ${b.y}" fill="none" stroke="${color}" stroke-width="2" stroke-opacity="0.72" />`;
+        }
+        for (const p of pts) {
+          const color = TRACK_COLOR[p.track];
+          const r = p.selected ? 6 : 4.5;
+          paths += `<circle cx="${p.x}" cy="${p.y}" r="${r}" fill="${p.selected ? color : "#141922"}" stroke="${color}" stroke-width="2" />`;
+        }
+        svgEl.innerHTML = paths;
       }
 
-      const gallery = document.getElementById("gallery");
-      for (const shot of meta.screenshots || []) {
-        const fig = document.createElement("figure");
-        const img = document.createElement("img");
-        img.src = `./${shot.file}`;
-        img.alt = shot.title;
-        img.loading = "eager";
-        const cap = document.createElement("figcaption");
-        cap.innerHTML = `<strong>${shot.title}</strong><span>${shot.caption}</span>`;
-        fig.appendChild(img);
-        fig.appendChild(cap);
-        gallery.appendChild(fig);
-      }
+      function renderSidebar() {
+        rowsEl.innerHTML = "";
+        for (const n of nodes) {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = `metro-node-btn${n.id === selectedId ? " selected" : ""}`;
+          btn.dataset.nodeId = n.id;
 
-      const timeline = document.getElementById("timeline");
-      function renderSteps(filter) {
-        timeline.innerHTML = "";
-        for (const s of atif.steps) {
-          const role = s.extra?.agent_role || s.source || "agent";
-          if (filter !== "all" && role !== filter) continue;
-          const card = document.createElement("article");
-          card.className = "step";
-          card.dataset.role = role;
+          const gutter = document.createElement("span");
+          const main = document.createElement("span");
+          main.className = "node-main";
+          main.innerHTML = `<span class="node-title">${n.title}</span><span class="node-meta"><span>${n.subtitle}</span></span>`;
 
-          const head = document.createElement("div");
-          head.className = "step-head";
-          const badge = document.createElement("span");
-          badge.className = `badge ${role}`;
-          badge.textContent = role.replace("-", " ");
-          head.appendChild(badge);
-
-          const metaTxt = document.createElement("span");
-          metaTxt.style.color = "var(--muted)";
-          const parts = [`Step #${s.step_id}`];
-          if (s.extra?.stage) parts.push(`stage=${s.extra.stage}`);
-          if (s.extra?.cell_id) parts.push(`cell=${s.extra.cell_id}`);
-          if (s.extra?.workflow) parts.push(`workflow=${s.extra.workflow}`);
-          metaTxt.textContent = parts.join(" · ");
-          head.appendChild(metaTxt);
-          card.appendChild(head);
-
-          const msg = document.createElement("p");
-          msg.className = "step-msg";
-          msg.textContent = s.message;
-          card.appendChild(msg);
-
-          if (s.tool_calls && s.tool_calls.length > 0) {
-            const det = document.createElement("details");
-            det.open = true;
-            const sum = document.createElement("summary");
-            sum.textContent = `Tool Call (${s.tool_calls.map((t) => t.function_name).join(", ")})`;
-            const pre = document.createElement("pre");
-            pre.textContent = JSON.stringify(s.tool_calls, null, 2);
-            det.appendChild(sum);
-            det.appendChild(pre);
-            card.appendChild(det);
+          btn.appendChild(gutter);
+          btn.appendChild(main);
+          if (n.screenshot?.file) {
+            const img = document.createElement("img");
+            img.className = "node-thumb";
+            img.src = `./${n.screenshot.file}`;
+            img.alt = "";
+            btn.appendChild(img);
           }
+          btn.addEventListener("click", () => {
+            selectedId = n.id;
+            workspace.dataset.pane = "canvas";
+            renderAll();
+          });
+          rowsEl.appendChild(btn);
+        }
+        requestAnimationFrame(drawMetroRail);
+      }
 
-          timeline.appendChild(card);
+      function renderCanvas() {
+        const node = nodes.find((n) => n.id === selectedId) || nodes[0];
+        const steps = (atif.steps || []).filter((s) => node.stepIds.includes(s.step_id));
+        const matchedHar = harEntries.filter(node.harMatch);
+        const shownHar = matchedHar.length > 0 ? matchedHar : harEntries;
+
+        canvasInner.innerHTML = "";
+
+        const banner = document.createElement("div");
+        banner.className = "node-banner";
+        banner.innerHTML = `
+          <div>
+            <h1>${node.title}</h1>
+            <p>${node.summary}</p>
+          </div>
+          <div class="pills">
+            <span class="tag ${node.badge}">${node.badge}</span>
+            <span class="tag ok">observed · success</span>
+            <span class="tag">${steps.length} ATIF step${steps.length === 1 ? "" : "s"}</span>
+            <span class="tag">${shownHar.length} HAR req${shownHar.length === 1 ? "" : "s"}</span>
+          </div>
+        `;
+        canvasInner.appendChild(banner);
+
+        if (activeTab === "overview") {
+          if (node.screenshot) {
+            const hero = document.createElement("div");
+            hero.className = "hero-frame";
+            hero.innerHTML = `
+              <img src="./${node.screenshot.file}" alt="${node.screenshot.title}" />
+              <div class="hero-cap">
+                <strong>${node.screenshot.title}</strong>
+                <span>${node.screenshot.caption}</span>
+              </div>
+            `;
+            canvasInner.appendChild(hero);
+          }
+          const quick = document.createElement("div");
+          quick.className = "card";
+          quick.innerHTML = `<h2>Node Provenance &amp; Evidence</h2>
+            <div class="pills">
+              <span class="tag">session: ${atif.session_id}</span>
+              <span class="tag">child: ${meta.child_summary}</span>
+              <span class="tag">har: minimal / content=omit</span>
+            </div>`;
+          canvasInner.appendChild(quick);
+        } else if (activeTab === "chat") {
+          const card = document.createElement("div");
+          card.className = "card";
+          card.innerHTML = `<h2>Session Chat &amp; Tool Calls (${node.title})</h2>`;
+          const list = document.createElement("div");
+          list.className = "chat-list";
+          for (const s of steps) {
+            const role = s.extra?.agent_role || s.source || "agent";
+            const item = document.createElement("div");
+            item.className = `chat-msg ${role}`;
+            const head = document.createElement("div");
+            head.className = "chat-head";
+            head.textContent = `STEP #${s.step_id} · ${role.toUpperCase()}${s.extra?.stage ? " · " + s.extra.stage : ""}`;
+            const p = document.createElement("div");
+            p.textContent = s.message;
+            item.appendChild(head);
+            item.appendChild(p);
+            if (s.tool_calls && s.tool_calls.length > 0) {
+              for (const tc of s.tool_calls) {
+                const tb = document.createElement("div");
+                tb.className = "tool-box";
+                tb.innerHTML = `<div class="tool-title">tool_call: ${tc.function_name} (${tc.tool_call_id})</div><pre>${JSON.stringify(tc.arguments, null, 2)}</pre>`;
+                item.appendChild(tb);
+              }
+            }
+            list.appendChild(item);
+          }
+          card.appendChild(list);
+          canvasInner.appendChild(card);
+        } else if (activeTab === "har") {
+          const card = document.createElement("div");
+          card.className = "card";
+          card.innerHTML = `<h2>HAR Network Evidence (minimal · content=omit · ${shownHar.length} requests)</h2>`;
+          const table = document.createElement("table");
+          table.className = "har-table";
+          table.innerHTML = `<thead><tr><th>Method</th><th>Status</th><th>URL</th><th>Time</th></tr></thead><tbody></tbody>`;
+          const tbody = table.querySelector("tbody");
+          for (const entry of shownHar.slice(0, 40)) {
+            const tr = document.createElement("tr");
+            const st = entry.response?.status ?? 0;
+            const cls = st >= 200 && st < 400 ? "status-ok" : "status-err";
+            tr.innerHTML = `<td>${entry.request?.method || "GET"}</td><td class="${cls}">${st}</td><td class="har-url">${entry.request?.url || ""}</td><td>${Math.round(entry.time || 0)}ms</td>`;
+            tbody.appendChild(tr);
+          }
+          card.appendChild(table);
+          canvasInner.appendChild(card);
+        } else if (activeTab === "atif") {
+          const card = document.createElement("div");
+          card.className = "card";
+          card.innerHTML = `<h2>ATIF-v1.8 Node Steps &amp; Full Trajectory</h2><pre>${JSON.stringify({ node: node.id, steps, final_metrics: atif.final_metrics }, null, 2)}</pre>`;
+          canvasInner.appendChild(card);
         }
       }
 
-      renderSteps("all");
-      document.getElementById("filters").addEventListener("click", (e) => {
-        const btn = e.target.closest("button.filter");
+      function renderAll() {
+        renderSidebar();
+        renderCanvas();
+      }
+
+      document.getElementById("tab-seg").addEventListener("click", (e) => {
+        const btn = e.target.closest("button[data-tab]");
         if (!btn) return;
-        for (const b of document.querySelectorAll("button.filter")) b.classList.remove("active");
-        btn.classList.add("active");
-        renderSteps(btn.dataset.filter);
+        activeTab = btn.dataset.tab;
+        for (const b of document.querySelectorAll("#tab-seg button")) {
+          const on = b === btn;
+          b.classList.toggle("active", on);
+          b.setAttribute("aria-selected", String(on));
+        }
+        renderCanvas();
       });
+
+      document.getElementById("btn-back").addEventListener("click", () => {
+        workspace.dataset.pane = workspace.dataset.pane === "nav" ? "canvas" : "nav";
+        requestAnimationFrame(drawMetroRail);
+      });
+
+      window.addEventListener("resize", drawMetroRail);
+      renderAll();
     })();
   </script>
 </body>

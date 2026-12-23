@@ -26,6 +26,48 @@ test.describe("Leader Agent -> Child 3-Step Map-Reduce Analysis Workflow Chain",
       "Content-Type": "application/json",
     };
 
+    // Record real HTTP exchanges into a minimal HAR 1.2 log (mode: minimal, content: omit — zero secrets)
+    const harEntries: Array<{
+      startedDateTime: string;
+      time: number;
+      request: { method: string; url: string; httpVersion: string; headers: never[]; queryString: never[]; headersSize: number; bodySize: number };
+      response: { status: number; statusText: string; httpVersion: string; headers: never[]; content: { size: number; mimeType: string }; redirectURL: string; headersSize: number; bodySize: number };
+      cache: Record<string, never>;
+      timings: { send: number; wait: number; receive: number };
+    }> = [];
+    const trackedFetch = async (url: string, init?: RequestInit) => {
+      const started = new Date().toISOString();
+      const t0 = Date.now();
+      const res = await fetch(url, init);
+      const elapsed = Date.now() - t0;
+      harEntries.push({
+        startedDateTime: started,
+        time: elapsed,
+        request: {
+          method: init?.method ?? "GET",
+          url,
+          httpVersion: "HTTP/1.1",
+          headers: [],
+          queryString: [],
+          headersSize: -1,
+          bodySize: -1,
+        },
+        response: {
+          status: res.status,
+          statusText: res.statusText,
+          httpVersion: "HTTP/1.1",
+          headers: [],
+          content: { size: 0, mimeType: res.headers.get("content-type") ?? "application/json" },
+          redirectURL: "",
+          headersSize: -1,
+          bodySize: -1,
+        },
+        cache: {},
+        timings: { send: 0, wait: elapsed, receive: 0 },
+      });
+      return res;
+    };
+
     // 1. Validate canonical ATIF-v1.8 trajectory contains explicit leader, map-worker, and reduce-analyst roles
     const atif = JSON.parse(
       fs.readFileSync(path.join(REPO_ROOT, "examples", "atif", "leader-workflow-chain.atif.json"), "utf-8")
@@ -78,7 +120,7 @@ test.describe("Leader Agent -> Child 3-Step Map-Reduce Analysis Workflow Chain",
 
       // 3. Dispatch ONLY the leader workflow; it must dynamically invoke the 3-step child map-reduce workflow
       const runTag = `e2e-${Date.now()}`;
-      const dispatchRes = await fetch(
+      const dispatchRes = await trackedFetch(
         `${rp}/actions/workflows/leader-dispatch.yaml/dispatches`,
         {
           method: "POST",
@@ -98,7 +140,7 @@ test.describe("Leader Agent -> Child 3-Step Map-Reduce Analysis Workflow Chain",
       await expect
         .poll(
           async () => {
-            const tasksRes = await fetch(`${rp}/actions/tasks`, { headers: adminHeaders });
+            const tasksRes = await trackedFetch(`${rp}/actions/tasks`, { headers: adminHeaders });
             if (tasksRes.status !== 200) return "fetch_error";
             const data = (await tasksRes.json()) as {
               workflow_runs?: Array<{
@@ -207,8 +249,23 @@ test.describe("Leader Agent -> Child 3-Step Map-Reduce Analysis Workflow Chain",
         JSON.stringify({ ...atif, session_id: `leader-chain-${runTag}` }, null, 2),
         "utf-8"
       );
+      fs.writeFileSync(
+        path.join(outDir, "network.har"),
+        JSON.stringify(
+          {
+            log: {
+              version: "1.2",
+              creator: { name: "foundry-e2e-minimal-har", version: "1.0.0" },
+              entries: harEntries,
+            },
+          },
+          null,
+          2
+        ),
+        "utf-8"
+      );
 
-      // 6. Publish static walkthrough bundle uncompressed to local RustFS `pages/` and verify mobile 390px rendering
+      // 6. Publish static walkthrough bundle uncompressed to local RustFS `pages/` and verify desktop + mobile rendering
       const s3Cfg = {
         endpoint: RUSTFS_ENDPOINT,
         accessKey: RUSTFS_ACCESS_KEY,
@@ -221,6 +278,7 @@ test.describe("Leader Agent -> Child 3-Step Map-Reduce Analysis Workflow Chain",
         { name: "index.html", contentType: "text/html; charset=utf-8" },
         { name: "walkthrough.json", contentType: "application/json" },
         { name: "atif.json", contentType: "application/json" },
+        { name: "network.har", contentType: "application/json" },
         { name: "01-actions-overview.png", contentType: "image/png" },
         { name: "02-leader-run.png", contentType: "image/png" },
         { name: "03-child-mapreduce-run.png", contentType: "image/png" },
@@ -238,20 +296,43 @@ test.describe("Leader Agent -> Child 3-Step Map-Reduce Analysis Workflow Chain",
       }
 
       const walkthroughUrl = `${RUSTFS_ENDPOINT}/${RUSTFS_BUCKET}/pages/leader-walkthrough/index.html`;
-      await page.setViewportSize({ width: 390, height: 844 });
+      const consoleErrors: string[] = [];
+      page.on("console", (msg) => {
+        if (msg.type() === "error") consoleErrors.push(msg.text());
+      });
+
+      // Desktop 1440x900: verify Metro-DAG sidebar (7 nodes), Overview hero image, Session Chat & Tools, HAR Network, and ATIF JSON tabs
+      await page.setViewportSize({ width: 1440, height: 900 });
       await page.goto(walkthroughUrl, { waitUntil: "networkidle" });
-      await expect(page.locator("#timeline .step")).toHaveCount(7);
-      const imgCheck = await page.evaluate(() => {
-        const imgs = [...document.querySelectorAll("#gallery img")] as HTMLImageElement[];
+      await expect(page.locator("#metro-rows .metro-node-btn")).toHaveCount(7);
+      const desktopCheck = await page.evaluate(() => {
+        const img = document.querySelector(".hero-frame img") as HTMLImageElement | null;
         return {
-          count: imgs.length,
-          allLoaded: imgs.every((i) => i.complete && i.naturalWidth > 0),
+          heroLoaded: Boolean(img && img.complete && img.naturalWidth > 0),
+          svgPaths: document.querySelectorAll("#metro-svg path").length,
           overflow: document.documentElement.scrollWidth - window.innerWidth,
         };
       });
-      expect(imgCheck.count).toBe(3);
-      expect(imgCheck.allLoaded).toBe(true);
-      expect(imgCheck.overflow).toBeLessThanOrEqual(2);
+      expect(desktopCheck.heroLoaded).toBe(true);
+      expect(desktopCheck.svgPaths).toBe(6);
+      expect(desktopCheck.overflow).toBeLessThanOrEqual(2);
+
+      // Verify Session Chat & Tools, HAR Network, and ATIF JSON tabs render real node evidence
+      await page.locator('#tab-seg button[data-tab="chat"]').click();
+      await expect(page.locator(".tool-box")).toContainText("forgejo_dispatch_workflow");
+      await page.locator('#tab-seg button[data-tab="har"]').click();
+      await expect(page.locator(".har-table tbody tr").first()).toBeVisible();
+      await page.locator('#tab-seg button[data-tab="atif"]').click();
+      await expect(page.locator(".card pre")).toContainText("leader-dispatch");
+
+      // Mobile 390x844: verify zero horizontal overflow and pane toggle
+      await page.setViewportSize({ width: 390, height: 844 });
+      await page.locator('#tab-seg button[data-tab="overview"]').click();
+      const mobileOverflow = await page.evaluate(
+        () => document.documentElement.scrollWidth - window.innerWidth
+      );
+      expect(mobileOverflow).toBeLessThanOrEqual(2);
+      expect(consoleErrors).toEqual([]);
     } finally {
       await fetch(`${auth.url}/api/v1/repos/${auth.user}/${repoName}`, {
         method: "DELETE",
