@@ -1,4 +1,4 @@
-# OCI Container Registry, Buildx Caching & Nix Binary Cache on RustFS
+# USC-0009: OCI Container Registry, Buildx Caching & Nix Binary Cache on RustFS
 
 Foundry reuses the exact same **RustFS** object store for OCI container images, Docker Buildx layer caches, and Nix binary caches — avoiding standalone cache daemons while eliminating the `type=gha` breakage common on self-hosted Forgejo runners.
 

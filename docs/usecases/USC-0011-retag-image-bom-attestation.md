@@ -1,4 +1,4 @@
-# Retag-Only Container Image BOM, Provenance & Attestation
+# USC-0011: Retag-Only Container Image BOM, Provenance & Attestation
 
 Foundry ships **zero custom Dockerfiles** and enforces immutable, digest-pinned upstream container images across every Kubernetes manifest, Compose file, and example:
 

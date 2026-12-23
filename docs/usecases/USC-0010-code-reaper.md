@@ -1,4 +1,4 @@
-# Code Reaper — Scheduled & Manual Dead-Code Hygiene
+# USC-0010: Code Reaper — Scheduled & Manual Dead-Code Hygiene
 
 Foundry ships a lowest-common-denominator maintenance workflow ([`code-reaper.yaml`](../../deploy/k8s/base/files/code-reaper.yaml)) demonstrating safe, auditable autonomous repository hygiene without ever bypassing branch protection:
 

@@ -1,4 +1,4 @@
-# Downstream OS & Services Integration Contract
+# USC-0007: Downstream OS & Services Integration Contract
 
 Foundry's upstream repository stays strictly OS- and platform-agnostic (`deploy/k8s/base/` omits `storageClassName`, ingress hostnames, and cluster-specific OIDC issuers). Downstream OS and Kubernetes service overlays implement the following three-layer contract.
 

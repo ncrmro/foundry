@@ -1,4 +1,4 @@
-# Standardized Foundry Measurement Benchmarks
+# USC-0005: Standardized Foundry Measurement Benchmarks
 
 To evaluate both **infrastructure policy** (presence + priority + backoff) and **model-tier fit** (`workstation-gpu` 4B–14B vs. `spark-node` vs. hosted/subscription) without subjective vibes, Foundry standardizes three repeatable, oracle-graded benchmarks:
 

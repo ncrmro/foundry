@@ -1,4 +1,4 @@
-# Verified Core Use Cases
+# USC-0001: Verified Core Use Cases
 
 ### A. Issue-Template-Driven Research DAGs (`issues: [opened]`)
 - **Workflow:** [research-dag.yaml](../../deploy/k8s/base/files/research-dag.yaml) on `foundry-admin/research`

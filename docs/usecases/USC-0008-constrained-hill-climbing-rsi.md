@@ -1,4 +1,4 @@
-# Constrained Hill Climbing & Automated RSI Guardrails
+# USC-0008: Constrained Hill Climbing & Automated RSI Guardrails
 
 Foundry's unified RustFS + DuckDB data plane (`ATIF-v1.8`, `content: "omit"` HARs, canonical SHA-256 screenshots, 30-second Silver Parquet buckets, Forgejo `action_run` snapshots, and Playwright benchmarks B1–B6) supports **constrained hill climbing** for bounded subsystems — but unrestricted Recursive Self-Improvement (RSI) will optimize its own measurement apparatus unless hard constraints are enforced first.
 

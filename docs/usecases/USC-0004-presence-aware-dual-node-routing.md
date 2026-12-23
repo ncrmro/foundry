@@ -1,4 +1,4 @@
-# Presence-Aware Dual-Node Topology (1× Spark + 1× Workstation GPU) & Multi-Harness Routing
+# USC-0004: Presence-Aware Dual-Node Topology (1× Spark + 1× Workstation GPU) & Multi-Harness Routing
 
 For a personal Foundry deployment with **one always-on Spark node** (`spark-node`, unified memory) and **one desktop workstation GPU** (`workstation-gpu`), the primary operational tension is keeping the author's interactive desktop silent and low-latency while still harvesting idle GPU hours for `$0` Foundry research DAGs, `code-reaper`, and free-eval matrices.
 

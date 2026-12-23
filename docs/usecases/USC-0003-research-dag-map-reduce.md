@@ -1,4 +1,4 @@
-# Research DAG Map-Reduce as a "Free Eval" (Anonymized DGX Spark Study)
+# USC-0003: Research DAG Map-Reduce as a "Free Eval" (Anonymized DGX Spark Study)
 
 ### Why the Research DAG Doubles as an Eval Harness
 Because [research-dag.yaml](../../deploy/k8s/base/files/research-dag.yaml) already emits strict `eval-dag-v1` (`dag.json`) and `ATIF-v1.8` (`evidence/atif.json`) across a `strategy.matrix` fan-out and routes results through an independent verifier (`foundry-reviewer`), **any real research question can act as a zero-extra-harness model evaluation** when desirable:

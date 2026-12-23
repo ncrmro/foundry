@@ -1,4 +1,4 @@
-# ChatOps Pattern: `/slash` Commands & `@mentions` (Reference Design)
+# USC-0002: ChatOps Pattern: `/slash` Commands & `@mentions` (Reference Design)
 
 > **Note:** Comment-driven ChatOps is documented here as a reference pattern for downstream repositories rather than exercised in the core Foundry smoke suite.
 

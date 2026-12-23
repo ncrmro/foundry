@@ -1,4 +1,4 @@
-# Daily Database → DuckDB Parquet Sync on RustFS
+# USC-0006: Daily Database → DuckDB Parquet Sync on RustFS
 
 To give Foundry's analytical layer (eval scorecards, release velocity, Actions failure trends) zero-overhead SQL access to operational Forgejo data without querying the live database:
 
