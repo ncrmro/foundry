@@ -83,8 +83,34 @@ jobs:
           docker buildx build \
             --builder foundry-builder \
             --file "$DOCKERFILE" \
+            --provenance=mode=max \
+            --sbom=true \
             --cache-from "${CACHE_BASE}" \
             --cache-to "${CACHE_BASE},mode=max,compression=${CACHE_COMP}" \
             --output "type=image,name=${FULL_REF},push=${PUSH_FLAG},compression=zstd,oci-mediatypes=true,force-compression=true" \
+            --metadata-file /tmp/buildx-meta.json \
             "$BUILD_CTX"
-          echo "[buildx-oci] Completed ${FULL_REF} (push=${PUSH_FLAG})"
+          echo "[buildx-oci] Completed ${FULL_REF} (push=${PUSH_FLAG}, provenance=max, sbom=true)"
+
+      - name: Private KMS provenance attestation (stub until OpenBao Transit KMS is wired)
+        if: ${{ inputs.push != false }}
+        env:
+          COSIGN_KEY: ${{ secrets.COSIGN_KEY }}
+          REPO_SLUG: ${{ github.repository }}
+          IMAGE_NAME: ${{ inputs.image_name }}
+          IMAGE_TAG: ${{ inputs.tag || 'latest' }}
+          REGISTRY_HOST: ${{ vars.FORGEJO_REGISTRY_HOST || 'forgejo:3000' }}
+        run: |
+          set -eu
+          NAME="${IMAGE_NAME:-${REPO_SLUG#*/}}"
+          OWNER="${REPO_SLUG%%/*}"
+          FULL_REF="${REGISTRY_HOST}/${OWNER}/${NAME}:${IMAGE_TAG}"
+          if [ -z "${COSIGN_KEY:-}" ] || ! command -v cosign >/dev/null 2>&1; then
+            echo "[buildx-oci:attest] STUB: skipping private KMS attestation for ${FULL_REF} (set secrets.COSIGN_KEY=hashivault://foundry-ci-signer to enable OpenBao Transit KMS signing with --tlog-upload=false)"
+            exit 0
+          fi
+          DIGEST="$(node -e "const m=JSON.parse(require('node:fs').readFileSync('/tmp/buildx-meta.json','utf8')); console.log(m['containerimage.digest']||'');")"
+          cosign attest --yes --key "$COSIGN_KEY" --tlog-upload=false \
+            --type https://foundry.ks.systems/build-provenance/v1 \
+            --predicate /tmp/buildx-meta.json \
+            "${REGISTRY_HOST}/${OWNER}/${NAME}@${DIGEST}"

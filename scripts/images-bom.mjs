@@ -134,14 +134,20 @@ function runMirror(bom, opts) {
         source_commit: bom.source_commit,
         policy: 'retag-only',
       });
+      const cosignKey = process.env.COSIGN_KEY || '';
+      const cosignArgs = [
+        'attest', '--yes',
+        ...(cosignKey ? ['--key', cosignKey, '--tlog-upload=false'] : []),
+        '--type', 'https://foundry.ks.systems/mirror-provenance/v1',
+        '--predicate', '-',
+        img.ghcr_pinned_ref,
+      ];
       if (opts.dryRun) {
-        console.log(`[dry-run] cosign attest --type https://foundry.ks.systems/mirror-provenance/v1 --predicate - ${img.ghcr_pinned_ref} <<< '${pred}'`);
+        console.log(`[dry-run] cosign ${cosignArgs.join(' ')} <<< '${pred}'`);
+      } else if (!cosignKey) {
+        console.log(`[images-bom:attest] STUB: set COSIGN_KEY (e.g. hashivault://foundry-ci-signer) to sign ${img.ghcr_pinned_ref} privately from Forgejo Actions, or use .github/workflows/release-images-bom.yml (actions/attest@v4) on GitHub.`);
       } else {
-        execFileSync(
-          'cosign',
-          ['attest', '--yes', '--type', 'https://foundry.ks.systems/mirror-provenance/v1', '--predicate', '-', img.ghcr_pinned_ref],
-          { input: pred, stdio: ['pipe', 'inherit', 'inherit'] },
-        );
+        execFileSync('cosign', cosignArgs, { input: pred, stdio: ['pipe', 'inherit', 'inherit'] });
       }
     }
   }
