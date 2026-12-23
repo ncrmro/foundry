@@ -1,34 +1,44 @@
-# Foundry Agent Instructions (`AGENTS.md`)
+# Foundry Agent Instructions
 
-Foundry is a narrow, host-agnostic reference distribution for **Forgejo + Docker Compose (`compose/`)** with single-bucket RustFS object storage and DuckDB `httpfs` analytics. Keep it minimal, portable, and free of downstream hostnames, org secrets, or cluster-specific identifiers.
+This is the authoritative contract for repository invariants. Setup and step-by-step recipes are in [`CONTRIBUTING.md`](CONTRIBUTING.md).
 
-## 1. Supported Scope & Anti-Bespokeness Boundary
+## 1. Scope
 
-- **Primary supported runtime:** **Forgejo + Docker Compose (`compose/`)** and local offline **`nektos/act`** validation (`scripts/run-act.sh`).
-- **Reference runbooks only for K8s & Grafana:** Kubernetes Kustomize manifests live under [`docs/runbooks/k8s/`](docs/runbooks/k8s/) and Grafana dashboards under [`docs/runbooks/grafana/`](docs/runbooks/grafana/) as portable reference blueprints for downstream cluster overlays — do not turn Foundry into a cluster-specific Kubernetes installer.
-- **No direct GitHub support at this time:** Do **not** build GitHub-specific features, GitHub Apps, or GitHub-only runtime dependencies (such as `cache-from: type=gha` or GitHub-only REST APIs) into Foundry. Reduce bespokeness with GitHub by keeping every workflow strictly Lowest-Common-Denominator (LCD) — standard `workflow_dispatch`, POSIX shell steps, `type=s3` Buildx caching, and OCI standards — so workflows execute identically on Forgejo Actions and local `nektos/act`. (Any `.github/` workflow is strictly optional release-mirroring glue, never a required runtime dependency.)
+- **Supported:** Forgejo + Docker Compose (`compose/`) and offline `nektos/act` (`scripts/run-act.sh`).
+- **Reference only:** Kubernetes (`docs/runbooks/k8s/`) and Grafana (`docs/runbooks/grafana/`). Keep them portable; do NOT build a cluster-specific installer.
+- **No direct GitHub support:** Do NOT add GitHub Apps, GitHub-only APIs, or GitHub-only features such as `type=gha` caching. `.github/` is optional release automation only, never a runtime dependency.
+- **Lowest-common-denominator (LCD) workflows:** Use `workflow_dispatch`, POSIX shell, `type=s3` Buildx caching, and OCI standards. Follow [`docs/action-platforms.md`](docs/action-platforms.md).
 
-## 2. Usecase & Workflow Convention
+## 2. Use Case & Workflow Contract
 
-Every capability shipped in Foundry MUST follow this four-part contract:
+Every capability MUST meet all four rules:
 
-1. **Single source of truth for workflows:** Author all Forgejo/Foundry workflows in `docs/runbooks/k8s/base/files/<name>.yaml`. When a workflow is exercised locally by `nektos/act`, expose it at `actions/workflows/<name>.yaml` via a relative symlink (`../../docs/runbooks/k8s/base/files/<name>.yaml`) and register a fixture event under `examples/act-events/<name>.json` + `scripts/run-act.sh`.
-2. **Document every use case under `docs/usecases/` with a monotonic `USC-NNNN` ID:** Assign the next zero-padded identifier (`USC-0001`, `USC-0002`, …; never renumber or reuse an ID), create `docs/usecases/USC-NNNN-<slug>.md` headed `# USC-NNNN: <Title>` describing the trigger/flow, storage/security boundaries, and operational value, and register it in the Use Cases table in `README.md` before considering the feature complete. Human-facing contributor guidance lives in [`CONTRIBUTING.md`](CONTRIBUTING.md).
-3. **Zero personal or host identifiers:** Never commit personal domains, cluster names, Tailscale IPs, or downstream overlay details into `foundry`. Downstream clusters consume Foundry via thin Kustomize overlays.
-4. **Deterministic verification gate:** Every change must pass its corresponding local gate (`pnpm images:check`, `pnpm sql:check`, `pnpm act:release-bom`, `pnpm validate:atif`, or `pnpm test:e2e`).
+1. **One workflow source:** Author workflows in `docs/runbooks/k8s/base/files/<name>.yaml`. For `act`, add a relative symlink at `actions/workflows/<name>.yaml`, a fixture at `examples/act-events/<name>.json`, and a case in `scripts/run-act.sh`. Edit canonical files; never replace a symlink with a copy.
+2. **One use-case ID:** Create `docs/usecases/USC-NNNN-<slug>.md`, headed `# USC-NNNN: <Title>`, with the next unused ID. Cover trigger/flow, storage/security boundaries, and operational value. Register it in the `README.md` table. Never renumber or reuse an ID.
+3. **No private identifiers:** Never commit personal domains, hostnames, cluster names, private IPs, secrets, or downstream overlay details. Use generic placeholders such as `example.com` and `model-a`.
+4. **Deterministic verification:** Run every gate that matches the change and report the results.
 
-## 3. Retag-Only Image Pinning, BOM & Attestation Convention
+| Change | Gate |
+| --- | --- |
+| Container images | `pnpm images:check` |
+| DuckDB SQL | `pnpm sql:check` |
+| ATIF or DAG examples, validator | `pnpm validate:atif` |
+| Workflows | `pnpm act:<name>` or `pnpm act:all` |
+| Kubernetes manifests | `kubectl kustomize docs/runbooks/k8s/overlays/dev` |
+| E2E code | `pnpm typecheck` and `pnpm test:e2e` |
+| Compose or bootstrap | `pnpm test:e2e` |
 
-- **Retag, never rebuild:** Foundry ships zero custom Dockerfiles. All container images in `compose/`, `docs/runbooks/k8s/`, and `examples/` MUST be pinned by exact multi-arch `@sha256:` digest and registered in [`config/images.json`](config/images.json). Enforce with `pnpm images:check`.
-- **Lossless OCI mirror URI hierarchy:** Mirror upstream images bit-for-bit (`crane copy`, preserving upstream `@sha256:` digests) under:
-  ```text
-  ghcr.io/<owner>/foundry/<upstream-registry>/<upstream-path>:<tag>@<digest>
-  ```
-- **Private-first provenance & attestation:**
-  - **Forgejo Actions (primary — [`buildx-oci.yaml`](docs/runbooks/k8s/base/files/buildx-oci.yaml), [`release-images-bom.yaml`](docs/runbooks/k8s/base/files/release-images-bom.yaml)):** Emit BuildKit `--provenance=mode=max --sbom=true` automatically on build/push, and sign privately via KMS `cosign attest --key "$COSIGN_KEY" --tlog-upload=false` (avoiding public transparency-log leaks; cleanly stubbed when `secrets.COSIGN_KEY` is unset).
-  - **Optional public mirror releases ([`.github/workflows/release-images-bom.yml`](.github/workflows/release-images-bom.yml)):** Uses `actions/attest@v4` (`push-to-registry: true`, `subject-name`, `subject-digest`) when publishing public release mirrors to GHCR.
+**Destructive:** `pnpm smoke` wipes Docker volumes and `.local/dev-auth.env`. Do NOT run it without explicit user approval.
 
-## 4. Storage & Analytics Defaults
+## 3. Container Images
 
-- **Single RustFS bucket (`foundry`):** Store `ATIF-v1.8` (`atif*.json`), minimal HAR (`recordHar: { mode: "minimal", content: "omit" }`), and HTML/PNG evidence **uncompressed** so ZFS handles disk compression, Envoy handles on-the-fly `zstd`/`br`/`gzip` on the wire, and DuckDB `httpfs` queries `s3://foundry/pages/**/atif*.json` with zero decompression flags.
-- **SQL macro library:** Keep DuckDB analytics queries under `docs/runbooks/duckdb/evals/*.sql` and verify syntax/macros with `pnpm sql:check`.
+- **Retag, never rebuild:** Do NOT add Dockerfiles. Copy upstream images unchanged and preserve their digests.
+- Pin every image in `compose/`, `docs/runbooks/k8s/`, and `examples/` to a multi-arch `@sha256:` digest. The reference MUST exactly match a `pinned_ref` in [`config/images.json`](config/images.json).
+- Mirror naming, BOM, signing, and attestation rules: [`USC-0011`](docs/usecases/USC-0011-retag-image-bom-attestation.md). Private signing MUST NOT write to public transparency logs.
+
+## 4. Storage & Analytics
+
+- Store Forgejo assets and evidence in the single RustFS bucket `foundry`. The optional registry mirror is the only exception (`foundry-mirror`).
+- Store ATIF, HAR, HTML, and PNG evidence **uncompressed** so DuckDB `httpfs` can read it directly. Leave compression to the filesystem and HTTP edge.
+- Record HAR with `{ mode: "minimal", content: "omit" }`. Objects under `pages/` are publicly readable; never write secrets there.
+- Keep reusable DuckDB queries as macros in `docs/runbooks/duckdb/evals/*.sql`.

@@ -1,35 +1,59 @@
 # Contributing to Foundry
 
-Welcome to Foundry — a narrow, host-agnostic reference distribution for **Forgejo + Docker Compose (`compose/`)** with single-bucket RustFS object storage and DuckDB `httpfs` analytics.
+[`AGENTS.md`](AGENTS.md) is the single authoritative contract for repository rules, for people as well as coding agents. Read it first; this guide covers how to do the work.
 
-> **Agent & Automation Contract:** Coding agents automatically read [`AGENTS.md`](AGENTS.md). Human contributors and agents follow the same rules below so docs, workflows, and image pins never drift.
+## Development loop
 
-## 1. Scope & Development Principles
+1. Install the [README prerequisites](README.md#prerequisites), then run `pnpm install`.
+2. Start the stack with `pnpm bootstrap`. It is safe to re-run.
+3. Load credentials into your shell when you need the API or S3: `source .local/dev-auth.env`.
+4. Make your change and run the matching checks below.
+5. Open a pull request with a [Conventional Commits](https://www.conventionalcommits.org/) title, such as `fix(compose): …`, and list the checks you ran.
 
-- **Forgejo + Docker Compose first:** The directly supported local runtime is [`compose/`](compose/) + Forgejo Actions (`nektos/act`). Kubernetes manifests ([`docs/runbooks/k8s/`](docs/runbooks/k8s/)) and Grafana dashboards ([`docs/runbooks/grafana/`](docs/runbooks/grafana/)) live under `docs/runbooks/` as reference blueprints for downstream cluster overlays.
-- **No direct GitHub support at this time:** Keep workflows portable and Lowest-Common-Denominator (LCD) — standard `workflow_dispatch`, POSIX shell steps, `type=s3` Buildx caching, and OCI standards — to reduce bespokeness with GitHub without taking on GitHub-specific runtime dependencies.
-- **Keep Foundry narrow & portable:** Never commit personal domains, cluster names, Tailscale IPs, or downstream overlay specifics.
-- **Retag, never rebuild:** Foundry ships zero custom Dockerfiles. Every container image in `compose/`, `docs/runbooks/k8s/`, and `examples/` must be pinned by exact multi-arch `@sha256:` digest in [`config/images.json`](config/images.json).
-- **Single source of truth for workflows:** Author Forgejo/Foundry workflows in `docs/runbooks/k8s/base/files/<name>.yaml`. For workflows exercised locally by `nektos/act`, add a relative symlink under `actions/workflows/<name>.yaml`, an event fixture in `examples/act-events/<name>.json`, and wire it in `scripts/run-act.sh`.
+To stop or reset the stack, see [Stop or reset](README.md#4-stop-or-reset).
 
-## 2. Documenting New Use Cases (`USC-NNNN`)
+## Verification gates
 
-Every new capability must be documented before merging:
-1. Assign the next monotonic zero-padded identifier (`USC-0012`, `USC-0013`, … — never renumber or reuse an ID).
-2. Create `docs/usecases/USC-NNNN-<slug>.md` headed `# USC-NNNN: <Title>` covering the trigger/flow, storage & security boundaries, and operational value.
-3. Register the new `USC-NNNN` entry in the Use Cases table in [`README.md`](README.md).
-4. Record significant engineering milestones or benchmark results as timestamped notes under [`docs/changelog/`](docs/changelog/).
+| Command | Run it when you change | Needs the stack |
+| --- | --- | --- |
+| `pnpm images:check` | Any container image reference | No |
+| `pnpm sql:check` | DuckDB macros (needs the `duckdb` CLI) | No |
+| `pnpm validate:atif` | Trace examples or the validator | No |
+| `pnpm act:all` | Workflows; use `pnpm act:<name>` for just one | No |
+| `kubectl kustomize docs/runbooks/k8s/overlays/dev` | Kubernetes manifests or files they load | No |
+| `pnpm typecheck` | Playwright tests | No |
+| `pnpm test:e2e` | Compose, bootstrap, or Forgejo behavior | Yes |
+| `pnpm smoke` | Cold-start behavior | Creates a new one |
 
-## 3. Local Verification Gates
+> **`pnpm smoke` is destructive: it wipes Docker volumes and `.local/dev-auth.env`.** All local Forgejo and RustFS data is lost. It then rebuilds the stack and runs the browser tests.
 
-Run the checks relevant to your change before pushing:
+## Recipes
 
-```bash
-pnpm images:check      # Verify all compose/, docs/runbooks/k8s/, and examples/ images are @sha256:-pinned in config/images.json
-pnpm sql:check         # Verify DuckDB httpfs analytics SQL macros under docs/runbooks/duckdb/evals/
-pnpm validate:atif     # Validate ATIF-v1.8 / eval-dag-v1 schemas
-pnpm act:release-bom   # Exercise release-images-bom workflow offline via nektos/act
-pnpm act:all           # Exercise all LCD Actions workflows offline via nektos/act
-pnpm typecheck         # Type-check Playwright E2E workspace
-pnpm test:e2e          # Run native Playwright E2E suite against local Compose stack
-```
+### Add a use case
+
+1. Find the highest ID in the [README use-case table](README.md#use-cases) and take the next unused one. Check open pull requests for a clash.
+2. Create `docs/usecases/USC-NNNN-<slug>.md` with the heading `# USC-NNNN: <Title>`.
+3. Describe the trigger and flow, the storage and security boundaries, and why it is useful.
+4. Add a row to the README table.
+
+### Add a workflow
+
+Canonical files live in `docs/runbooks/k8s/base/files/` because Kustomize forbids `..` parent-directory traversal, so shared files are kept there and symlinked out to `actions/workflows/`, `config/`, and `scripts/`.
+
+1. Create `docs/runbooks/k8s/base/files/<name>.yaml`, following the [portable workflow rules](docs/action-platforms.md).
+2. To install it in a Forgejo repository, add it to that repository's `file_refs` in [`config/repos.json`](config/repos.json) and to `configMapGenerator` in [`docs/runbooks/k8s/base/kustomization.yaml`](docs/runbooks/k8s/base/kustomization.yaml).
+3. To run it offline, link it and add an event fixture at `examples/act-events/<name>.json`:
+
+   ```bash
+   ln -s ../../docs/runbooks/k8s/base/files/<name>.yaml actions/workflows/<name>.yaml
+   ```
+
+4. Add a case to [`scripts/run-act.sh`](scripts/run-act.sh), then add an `act:<name>` script to `package.json` and include it in `act:all`.
+5. Run `pnpm act:<name>` and document the use case.
+
+### Add or update an image digest
+
+1. Get the top-level multi-platform digest, not a per-platform one: `docker buildx imagetools inspect <image>:<tag>`.
+2. Add or update the entry in [`config/images.json`](config/images.json). Keep `upstream`, `upstream_tag`, `digest`, and `pinned_ref` in agreement.
+3. Copy `pinned_ref` exactly into every `image:` line that uses it.
+4. Run `pnpm images:check`, then test the affected service.
