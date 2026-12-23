@@ -16,6 +16,7 @@
     "validate:atif": "node scripts/validate-atif.mjs examples/atif/*.json",
     "validate:map-reduce": "node scripts/validate-map-reduce.mjs examples/map-reduce/*.json",
     "validate:persona-panel": "node scripts/validate-persona-panel.mjs examples/usecases/persona-panel-review/wave*.json examples/usecases/research-paper-panel/wave*.json",
+    "validate:usecases": "node scripts/validate-usecases.mjs",
     "act:deep": "./scripts/run-act.sh deep-research",
     "act:contemporary": "./scripts/run-act.sh contemporary-research",
     "act:reaper": "./scripts/run-act.sh code-reaper",

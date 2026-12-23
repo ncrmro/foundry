@@ -10,7 +10,7 @@ on:
         required: false
         default: "feat(examples): pin WSA-0043-v1.2.0 release asset in sources.yaml"
       sources_path:
-        description: "Optional sources.yaml path to validate sha256 + release URL pins"
+        description: "Path to sources.yaml to validate immutable release URLs and 64-hex sha256 pins"
         required: false
         default: "examples/usecases/product-asset-pin-sync/sources.yaml"
 
@@ -32,32 +32,47 @@ jobs:
           fi
           echo "OK: Conventional Commit title verified: $PR_TITLE"
 
-  lfs-and-pins:
-    name: lfs-and-pins
+  release-pins:
+    name: release-pins
+    needs: [conventional-commits]
     runs-on: self-hosted
     steps:
-      - name: Validate sources.yaml pins and guard oversized raw binaries
+      - name: Validate every release URL and sha256 pin in sources.yaml
         shell: sh
         env:
-          SOURCES_PATH: ${{ inputs.sources_path || 'examples/usecases/product-asset-pin-sync/sources.yaml' }}
-          OUT_DIR: ${{ env.ACT_OUT_DIR }}
-          REPO_ROOT: ${{ env.FOUNDRY_REPO_ROOT }}
+          SOURCES_PATH: "${{ inputs.sources_path || 'sources.yaml' }}"
+          EVENT_NAME: "${{ github.event_name }}"
+          OUT_DIR: "${{ env.ACT_OUT_DIR }}"
+          REPO_ROOT: "${{ env.FOUNDRY_REPO_ROOT }}"
         run: |
           set -eu
           ROOT="${REPO_ROOT:-.}"
           SRC="${ROOT}/${SOURCES_PATH}"
-          if [ -f "$SRC" ]; then
-            if ! grep -Eq 'url: .*/releases/download/' "$SRC"; then
-              echo "ERROR: ${SOURCES_PATH} must pin immutable /releases/download/<tag>/<file> URLs" >&2
+          if [ ! -f "$SRC" ]; then
+            if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+              echo "ERROR: Explicitly requested ${SOURCES_PATH} not found at ${SRC}" >&2
               exit 1
             fi
-            if ! grep -Eq 'sha256:[[:space:]]*"?[0-9a-f]{64}"?' "$SRC"; then
-              echo "ERROR: ${SOURCES_PATH} must pin 64-hex sha256 digests" >&2
-              exit 1
-            fi
-            echo "OK: Verified immutable release URL and sha256 pin in ${SOURCES_PATH}"
+            echo "INFO: No ${SOURCES_PATH} in workspace; pin validation not applicable."
           else
-            echo "INFO: No ${SOURCES_PATH} present in repository; skipping pin check."
+            # Validate every release_url/url and sha256 entry structurally (count must match and be >= 1)
+            URLS="$(grep -E '^[[:space:]]*(-[[:space:]]*)?(release_)?url:[[:space:]]*' "$SRC" || true)"
+            SHAS="$(grep -E '^[[:space:]]*(-[[:space:]]*)?sha256:[[:space:]]*' "$SRC" || true)"
+            URL_COUNT="$(printf '%s\n' "$URLS" | grep -c 'url:' || true)"
+            SHA_COUNT="$(printf '%s\n' "$SHAS" | grep -c 'sha256:' || true)"
+            if [ "$URL_COUNT" -eq 0 ] || [ "$URL_COUNT" -ne "$SHA_COUNT" ]; then
+              echo "ERROR: ${SOURCES_PATH} must pair every url: with a sha256: (urls=${URL_COUNT}, sha256s=${SHA_COUNT})" >&2
+              exit 1
+            fi
+            if printf '%s\n' "$URLS" | grep -Evq '/releases/download/[^[:space:]]+'; then
+              echo "ERROR: Every url: in ${SOURCES_PATH} must point to an immutable /releases/download/<tag>/<file> URL" >&2
+              exit 1
+            fi
+            if printf '%s\n' "$SHAS" | grep -Evq 'sha256:[[:space:]]*"?[0-9a-f]{64}"?[[:space:]]*$'; then
+              echo "ERROR: Every sha256: in ${SOURCES_PATH} must be a 64-char lowercase hex digest" >&2
+              exit 1
+            fi
+            echo "OK: Verified ${URL_COUNT} immutable release pin(s) in ${SOURCES_PATH}"
           fi
 
           if [ -n "${OUT_DIR:-}" ]; then
@@ -71,8 +86,8 @@ jobs:
               {
                 "step_id": 1,
                 "source": "agent",
-                "message": "Validated Conventional Commits subject, immutable release URL, and 64-hex sha256 pin.",
-                "extra": { "checks": ["conventional-commits", "lfs-and-pins"], "verdict": "PASS" }
+                "message": "Validated Conventional Commits subject and every immutable release URL + 64-hex sha256 pin.",
+                "extra": { "checks": ["conventional-commits", "release-pins"], "verdict": "PASS" }
               }
             ],
             "final_metrics": {

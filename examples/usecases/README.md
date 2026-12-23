@@ -1,14 +1,17 @@
 # Self-Contained Composable Use Cases
 
-Each folder below is a **self-contained use case** with its own `README.md`, runnable workflow `workflow.yaml`, JSON payload (`payload.json`), and `eval-dag-v1` manifest (`dag.json`) side-by-side. Playwright injects these folders directly into a local Forgejo test repository ([`e2e/tests/usecase-folders.spec.ts`](../../e2e/tests/usecase-folders.spec.ts)) to keep a clean boundary between Foundry's minimal core and each domain use case.
+Each folder below is a **self-contained customer use case** with its own `README.md`, runnable workflow `workflow.yaml` (where applicable), and example payloads/configs side-by-side. All folders are discovered and validated automatically by `pnpm validate:usecases` ([`scripts/validate-usecases.mjs`](../../scripts/validate-usecases.mjs)), while live Forgejo governance, workflow catalogs, and release postures are verified by [`e2e/tests/repo-governance.spec.ts`](../../e2e/tests/repo-governance.spec.ts).
 
 ## Use-Case Patterns
 
-| Use Case Folder | Pattern | What `map` Fans Out Over | Output / Gate |
+| Use Case Folder | Pattern | What `map` / Pipeline Covers | Output / Gate |
 | --- | --- | --- | --- |
 | [`deep-research/`](deep-research/README.md) | Classify → scan → brief → PR | Evidence dimensions for one research question | Structured `findings.md` PR + `ATIF-v1.8` |
 | [`persona-panel-review/`](persona-panel-review/README.md) | `map-reduce` (`use_case: persona-review`) | Contrasting personas (`skeptical-buyer`, `design-critic`, `principal-engineer`) | Fail-closed `conclusion.json` (`APPROVE` / `REQUEST_CHANGES` / `INCOMPLETE`) |
+| [`persona-generator/`](persona-generator/README.md) | Issue-anchored persona synthesis | Generates full bio-grounded persona sets from a research question | Validated `foundry-persona-set-v1` JSON (`blind_node_stripped: true`) |
+| [`research-paper-panel/`](research-paper-panel/README.md) | 2-wave panel critique | Wave 1 title-only vs. Wave 2 full-paper reactions + HN/Reddit framing | `social-reactions.json` + `faq.md` |
 | [`cots-multi-harness-eval/`](cots-multi-harness-eval/README.md) | `map-reduce` (`use_case: cots-research`) | Multiple harnesses × models implementing the same COTS part (`WCT-0042`) | Per-cell geometry checks + `ATIF-v1.8` traces in RustFS |
-| [`cots-eval-to-panel-gate/`](cots-eval-to-panel-gate/README.md) | Chained Eval → `workflow_call` Panel Review | Stage 1: multi-harness COTS eval → Stage 2: automated persona panel review of the COTS outputs | Single automated eval-to-panel promotion verdict |
+| [`cots-eval-to-panel-gate/`](cots-eval-to-panel-gate/README.md) | Chained Eval → `workflow_call` Panel Review | Stage 1: multi-harness COTS eval → Stage 2: automated persona panel review | Single automated eval-to-panel promotion verdict |
+| [`product-asset-pin-sync/`](product-asset-pin-sync/README.md) | Cross-Repo Forgejo Release Asset Pins | Pins upstream `workshop` / `marketing` release assets in `sources.yaml` | Immutable `/releases/download/<tag>/<file>` + 64-hex `sha256` |
 | [`duckdb-eval-analytics/`](duckdb-eval-analytics/README.md) | Out-of-band DuckDB over RustFS | Reads uncompressed `ATIF-v1.8` & panel verdicts from S3 | Tokens used, jobs ran, jobs by repo, and Parquet feature snapshot |
 | [`datalake-sqlite-snapshot-etl/`](datalake-sqlite-snapshot-etl/README.md) | Scheduled Forgejo SQLite/libSQL Snapshot ETL | Safe read-only backup of `forgejo.db` → Silver Parquet | Operational `action_run` / `repository` Parquet joinable with ATIF |

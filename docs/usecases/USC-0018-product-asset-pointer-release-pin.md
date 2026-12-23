@@ -22,22 +22,21 @@ Foundry's declarative repository reconciler ([`scripts/reconcile-repos.mjs`](../
 
 | Surface | Pattern | Purpose & Examples | Policy |
 | --- | --- | --- | --- |
-| Default branch | `main` | Primary integration branch | PR required, `required_approvals >= 1`, merge whitelist, no force-push |
-| Release / revision branches | `release/*` | Stabilization & hardware revision backports (`release/v1.2`, `release/WSA-0043-rev2`) | PR required, `required_approvals >= 1`, merge whitelist, no force-push |
-| Hotfix branches | `hotfix/*` | Urgent production or hardware errata patches (`hotfix/v1.2.1`, `hotfix/WSA-0043-v1.2.1`) | PR required, `required_approvals >= 1`, push/merge whitelist so maintainers can patch & cherry-pick back to `main` |
+| Default branch | `main` | Primary integration branch | `required_approvals >= 1`, merge whitelist, direct push limited to whitelisted maintainers |
+| Release / revision branches | `release/*` | Stabilization & hardware revision backports (`release/v1.2`, `release/WSA-0043-rev2`) | `required_approvals >= 1`, merge whitelist, direct push limited to whitelisted maintainers |
+| Hotfix branches | `hotfix/*` | Urgent production or hardware errata patches (`hotfix/v1.2.1`, `hotfix/WSA-0043-v1.2.1`) | `required_approvals >= 1`, maintainer push/merge whitelist for rapid patches & cherry-picks |
 | SemVer & hotfix tags | `v*` | Repo-wide releases & hotfixes (`v1.2.0`, `v1.2.1`, `v1.2.0-hotfix.1`) | Tag protection: only whitelisted maintainers/release bots can create, move, or delete |
-| Artifact-scoped release tags | `*-v*` | Issue-anchored releases & CAD/marketing drops (`WSA-0043-v1.2.0`, `WSA-0043-v1.2.1`, `WSA-0043-v1.2.0-rev2`, `MKT-0045-v1.0.0`) | Tag protection: immutable once cut so downstream `sources.yaml` pins never silently break |
-| Standalone revision tags | `*-rev*` | Hardware/CAD/BOM revisions out of `workshop` (`WSA-0043-rev2`) | Tag protection: only whitelisted maintainers/release bots can create, move, or delete |
+| Artifact-scoped release tags | `*-v*` | Issue-anchored drops (`WSA-0043-v1.2.0`, `WSA-0043-v1.2.0-rev2`, `MKT-0045-v1.0.0`) | Tag protection + `sha256` pin in `sources.yaml` (digest verification catches any unexpected change) |
+| Standalone revision tags | `*-rev*` | Hardware/CAD/BOM revisions out of `workshop` (`WSA-0043-rev2`) | Tag protection: restricted to whitelisted maintainers/release bots |
 
-### Granular Security Postures (`profiles` + `owners`)
+### Granular Security Postures (`profiles`)
 
-Different owners, orgs, and repositories have different security postures. [`config/repos.json`](../../config/repos.json) layers policies in order: **`defaults` → `profiles[owner.profile]` → `owners[owner]` → `profiles[repo.profile]` → `repo`**:
+Different repositories have different security postures. [`config/repos.json`](../../config/repos.json) layers policies in three steps: **`defaults` → `profiles[repo.profile]` → `repo`** (unknown profile names fail closed):
 
 | Posture (`profile`) | `apply_to_admins` | `protected_file_patterns` | `enable_status_check` (`status_check_contexts`) | `require_signed_commits` |
 | --- | --- | --- | --- | --- |
-| `personal` | `false` | `""` | `false` | `false` |
 | `knowledge` (`wiki`, `research`) | `false` | `CODEOWNERS` | `false` | `false` |
-| `release` (`workshop`, `marketing`, `product`) | `true` (`main`, `release/*`), `false` (`hotfix/*`) | `CODEOWNERS;.forgejo/workflows/*;sources.yaml;releases/*` | `true` (`PR Policy Gate / conventional-commits`, `PR Policy Gate / lfs-and-pins`) | `true` |
+| `release` (org / release repos) | `true` (`main`, `release/*`), `false` (`hotfix/*`) | `CODEOWNERS;.forgejo/workflows/*;sources.yaml;releases/*` | `true` (`PR Policy Gate / conventional-commits (pull_request)`, `PR Policy Gate / release-pins (pull_request)`) + auto-seeds `pr-policy-gate.yaml` | `true` |
 
 The reference PR gate workflow lives at [`docs/runbooks/k8s/base/files/pr-policy-gate.yaml`](../runbooks/k8s/base/files/pr-policy-gate.yaml) (`pnpm act:pr-policy-gate`).
 
@@ -59,4 +58,4 @@ Never copy a human's long-lived master GPG/SSH key into CI—that destroys human
 ## Reference Implementation & Verification
 
 - **Use-Case Example:** [`examples/usecases/product-asset-pin-sync/`](../../examples/usecases/product-asset-pin-sync/README.md) (`workflow.yaml` + `sources.yaml`).
-- **E2E Verification:** Validated and injected into Forgejo by [`e2e/tests/usecase-folders.spec.ts`](../../e2e/tests/usecase-folders.spec.ts).
+- **E2E Verification:** Validated offline by `pnpm validate:usecases` ([`scripts/validate-usecases.mjs`](../../scripts/validate-usecases.mjs)) and live on Forgejo by [`e2e/tests/repo-governance.spec.ts`](../../e2e/tests/repo-governance.spec.ts).

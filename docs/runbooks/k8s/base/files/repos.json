@@ -1,14 +1,5 @@
 {
   "profiles": {
-    "personal": {
-      "branch_protection": {
-        "apply_to_admins": false,
-        "protected_file_patterns": "",
-        "enable_status_check": false,
-        "status_check_contexts": [],
-        "require_signed_commits": false
-      }
-    },
     "knowledge": {
       "branch_protection": {
         "apply_to_admins": false,
@@ -19,13 +10,16 @@
       }
     },
     "release": {
+      "file_refs": {
+        ".forgejo/workflows/pr-policy-gate.yaml": "pr-policy-gate.yaml"
+      },
       "branch_protection": {
         "apply_to_admins": true,
         "protected_file_patterns": "CODEOWNERS;.forgejo/workflows/*;sources.yaml;releases/*",
         "enable_status_check": true,
         "status_check_contexts": [
-          "PR Policy Gate / conventional-commits",
-          "PR Policy Gate / lfs-and-pins"
+          "PR Policy Gate / conventional-commits (pull_request)",
+          "PR Policy Gate / release-pins (pull_request)"
         ],
         "require_signed_commits": true
       },
@@ -36,8 +30,8 @@
           "protected_file_patterns": "CODEOWNERS;.forgejo/workflows/*;sources.yaml;releases/*",
           "enable_status_check": true,
           "status_check_contexts": [
-            "PR Policy Gate / conventional-commits",
-            "PR Policy Gate / lfs-and-pins"
+            "PR Policy Gate / conventional-commits (pull_request)",
+            "PR Policy Gate / release-pins (pull_request)"
           ],
           "require_signed_commits": true
         },
@@ -47,20 +41,16 @@
           "protected_file_patterns": "CODEOWNERS;.forgejo/workflows/*",
           "enable_status_check": true,
           "status_check_contexts": [
-            "PR Policy Gate / conventional-commits",
-            "PR Policy Gate / lfs-and-pins"
+            "PR Policy Gate / conventional-commits (pull_request)",
+            "PR Policy Gate / release-pins (pull_request)"
           ],
           "require_signed_commits": true
         }
       ]
     }
   },
-  "owners": {
-    "foundry-admin": {
-      "profile": "knowledge"
-    }
-  },
   "defaults": {
+    "profile": "knowledge",
     "owner": "foundry-admin",
     "private": false,
     "default_branch": "main",

@@ -45,6 +45,15 @@ function mergeByKey(defaultsList, repoList, keyFn) {
 function applyLayer(base, layer) {
   if (!layer) return base;
   const merged = { ...base, ...layer };
+  if (base.files || layer.files) {
+    merged.files = { ...(base.files ?? {}), ...(layer.files ?? {}) };
+  }
+  if (base.file_refs || layer.file_refs) {
+    merged.file_refs = { ...(base.file_refs ?? {}), ...(layer.file_refs ?? {}) };
+  }
+  if (base.labels || layer.labels) {
+    merged.labels = mergeByKey(base.labels, layer.labels, (l) => l.name);
+  }
   if (base.branch_protection || layer.branch_protection) {
     merged.branch_protection = {
       ...(base.branch_protection ?? {}),
@@ -68,18 +77,17 @@ function applyLayer(base, layer) {
   return merged;
 }
 
-function mergeSpec(defaults, repo, profiles = {}, owners = {}) {
-  const ownerName = repo.owner ?? defaults.owner;
-  const ownerSpec = ownerName ? owners[ownerName] : null;
-  const defaultProfile = defaults.profile ? profiles[defaults.profile] : null;
-  const ownerProfile = ownerSpec?.profile ? profiles[ownerSpec.profile] : null;
-  const repoProfile = repo.profile ? profiles[repo.profile] : null;
-
+function mergeSpec(defaults, repo, profiles = {}) {
+  const profileName = repo.profile ?? defaults.profile ?? null;
+  let profile = null;
+  if (profileName) {
+    profile = profiles[profileName];
+    if (!profile) {
+      throw new Error(`Unknown profile "${profileName}" referenced by repo "${repo.name ?? "defaults"}"`);
+    }
+  }
   let merged = applyLayer({}, defaults);
-  merged = applyLayer(merged, defaultProfile);
-  merged = applyLayer(merged, ownerProfile);
-  merged = applyLayer(merged, ownerSpec);
-  merged = applyLayer(merged, repoProfile);
+  merged = applyLayer(merged, profile);
   merged = applyLayer(merged, repo);
   return merged;
 }
@@ -313,8 +321,7 @@ async function main() {
   const doc = JSON.parse(fs.readFileSync(realSpec, "utf-8"));
   const defaults = doc.defaults ?? {};
   const profiles = doc.profiles ?? {};
-  const owners = doc.owners ?? {};
-  const repos = (doc.repositories ?? []).map((r) => mergeSpec(defaults, r, profiles, owners));
+  const repos = (doc.repositories ?? []).map((r) => mergeSpec(defaults, r, profiles));
   if (repos.length === 0) {
     console.error(`ERROR: No repositories defined in ${values.spec}.`);
     process.exit(1);

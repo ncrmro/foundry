@@ -51,12 +51,10 @@ jobs:
           PRODUCT_RELEASE_PATH: ${{ inputs.product_release_path }}
         run: |
           set -eu
-          case "$ASSET_SHA256" in
-            *[!a-f0-9]*)
-              echo "ERROR: asset_sha256 must be lowercase hex" >&2
-              exit 1
-              ;;
-          esac
+          if ! printf '%s\n' "$ASSET_SHA256" | grep -Eq '^[0-9a-f]{64}$'; then
+            echo "ERROR: asset_sha256 must be a 64-char lowercase hex SHA-256 digest" >&2
+            exit 1
+          fi
           PIN_URL="${FORGEJO_URL%/}/${SOURCE_REPO}/releases/download/${VERSION_TAG}/${ASSET_FILENAME}"
           LATEST_URL="${FORGEJO_URL%/}/${SOURCE_REPO}/releases/latest/download/${ASSET_FILENAME}"
           echo "Pinned release asset: ${PIN_URL}"
