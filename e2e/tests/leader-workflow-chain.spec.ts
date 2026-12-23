@@ -208,30 +208,145 @@ test.describe("Leader Agent -> Child 3-Step Map-Reduce Analysis Workflow Chain",
         cwd: REPO_ROOT,
         encoding: "utf-8",
       }).trim();
+      const shots = [
+        {
+          file: "01-actions-overview.png",
+          title: "1. Forgejo Actions Overview",
+          caption:
+            "Both leader-dispatch.yaml and its dynamically invoked child map-reduce-analysis.yaml completed green.",
+        },
+        {
+          file: "02-leader-run.png",
+          title: "2. Leader Agent Dispatch Run",
+          caption:
+            "leader-dispatch.yaml invokes map-reduce-analysis.yaml via Forgejo workflow_dispatch API and waits for analyze=success.",
+        },
+        {
+          file: "03-child-mapreduce-run.png",
+          title: "3. 3-Step Child Map-Reduce Analysis Run",
+          caption:
+            "plan validates the 3-cell matrix -> 3 parallel map workers (mcp, tea, fj) -> analyze reduces the outputs.",
+        },
+      ];
       const walkthroughMeta = {
         run_tag: runTag,
         commit_sha: commitSha,
         leader_status: "success",
         child_summary: `plan + ${mapCount}x map + analyze (success)`,
+        inference_tiers: {
+          quick_chat: "workstation-4b",
+          tool_calls: "workstation-14b / spark",
+        },
         iframe_preview: "artifact-preview.html",
-        screenshots: [
+        screenshots: shots,
+        edges: [
+          { from: "leader-dispatch", to: "child-plan", color_track: "child", dashed: false },
+          { from: "leader-dispatch", to: "leader-synthesize", color_track: "leader", dashed: true },
+          { from: "child-analyze", to: "leader-synthesize", color_track: "leader", dashed: false },
+        ],
+        nodes: [
           {
-            file: "01-actions-overview.png",
-            title: "1. Forgejo Actions Overview",
-            caption:
-              "Both leader-dispatch.yaml and its dynamically invoked child map-reduce-analysis.yaml completed green.",
+            id: "leader-dispatch",
+            track: "leader",
+            view: "leader-dispatch",
+            sidebar: true,
+            title: "1. Leader Dispatch",
+            subtitle: "leader-dispatch.yaml · HTTP 204",
+            summary:
+              "Quick 4B chat triages user intent and escalates to 14B/Spark tool-call dispatch for map-reduce-analysis.yaml.",
+            iframe_url: "./artifact-preview.html",
+            media_source: "pages-s3 / direct-rustfs",
+            screenshot: shots[1],
+            step_ids: [1, 2],
+            har_patterns: ["/dispatches", "leader-dispatch"],
           },
           {
-            file: "02-leader-run.png",
-            title: "2. Leader Agent Dispatch Run",
-            caption:
-              "leader-dispatch.yaml invokes map-reduce-analysis.yaml via Forgejo workflow_dispatch API and waits for analyze=success.",
+            id: "child-plan",
+            track: "child",
+            view: "map-reduce-plan",
+            sidebar: true,
+            title: "2. Child Plan",
+            subtitle: "map-reduce-analysis / plan",
+            summary:
+              "Validates the non-empty 3-cell JSON matrix [mcp, tea, fj] and fans out 3 parallel orange map workers rightward.",
+            iframe_url: "./artifact-preview.html",
+            media_source: "pages-s3 / direct-rustfs",
+            screenshot: shots[0],
+            step_ids: [2],
+            har_patterns: ["/actions/tasks", "map-reduce-analysis"],
           },
           {
-            file: "03-child-mapreduce-run.png",
-            title: "3. 3-Step Child Map-Reduce Analysis Run",
-            caption:
-              "plan validates the 3-cell matrix -> 3 parallel map workers (mcp, tea, fj) -> analyze reduces the outputs.",
+            id: "map-mcp",
+            track: "map",
+            view: "map-worker",
+            sidebar: false,
+            cell: "mcp",
+            title: "Forgejo MCP Agent",
+            subtitle: "tool_surface=mcp",
+            summary: "Parallel map worker evaluating the Forgejo MCP tool surface.",
+            iframe_url: null,
+            media_source: "forgejo-lfs / actions-png",
+            screenshot: shots[2],
+            step_ids: [3],
+            har_patterns: [],
+          },
+          {
+            id: "map-tea",
+            track: "map",
+            view: "map-worker",
+            sidebar: false,
+            cell: "tea",
+            title: "tea CLI Agent",
+            subtitle: "tool_surface=tea",
+            summary: "Parallel map worker evaluating the tea CLI tool surface.",
+            iframe_url: null,
+            media_source: "forgejo-lfs / actions-png",
+            screenshot: shots[2],
+            step_ids: [4],
+            har_patterns: [],
+          },
+          {
+            id: "map-fj",
+            track: "map",
+            view: "map-worker",
+            sidebar: false,
+            cell: "fj",
+            title: "fj CLI Agent",
+            subtitle: "tool_surface=fj",
+            summary: "Parallel map worker evaluating the fj CLI tool surface.",
+            iframe_url: null,
+            media_source: "forgejo-lfs / actions-png",
+            screenshot: shots[2],
+            step_ids: [5],
+            har_patterns: [],
+          },
+          {
+            id: "child-analyze",
+            track: "child",
+            view: "map-reduce-analyze",
+            sidebar: true,
+            title: "4. Reduce & Analyze",
+            subtitle: "map-reduce-analysis / analyze",
+            summary: "Fans in all 3 parallel map worker outputs (mcp, tea, fj) into a unified verdict (APPROVE).",
+            iframe_url: "./artifact-preview.html",
+            media_source: "pages-s3 / direct-rustfs",
+            screenshot: shots[2],
+            step_ids: [6],
+            har_patterns: ["/actions/tasks"],
+          },
+          {
+            id: "leader-synthesize",
+            track: "leader",
+            view: "leader-synthesize",
+            sidebar: true,
+            title: "5. Leader Synthesize",
+            subtitle: "leader-dispatch.yaml · final",
+            summary: "Leader confirms child analyze=success and publishes the unified ATIF-v1.8 + HAR evidence bundle.",
+            iframe_url: "./artifact-preview.html",
+            media_source: "pages-s3 / direct-rustfs",
+            screenshot: shots[0],
+            step_ids: [7],
+            har_patterns: ["*"],
           },
         ],
       };
@@ -345,12 +460,18 @@ test.describe("Leader Agent -> Child 3-Step Map-Reduce Analysis Workflow Chain",
         )
         .toBe(true);
 
-      // Verify Session Chat & Tools, HAR Network, and ATIF JSON tabs render real node evidence
+      // Verify Session Chat & Tools, HAR Network, ATIF JSON tabs, and deep-link hash routing (#/<node>/<tab>)
       await page.locator('#tab-seg button[data-tab="chat"]').click();
       await expect(page.locator(".tool-box")).toContainText("forgejo_dispatch_workflow");
+      expect(await page.evaluate(() => window.location.hash)).toBe("#/leader-dispatch/chat");
       await page.locator('#tab-seg button[data-tab="har"]').click();
       await expect(page.locator(".har-table tbody tr").first()).toBeVisible();
       await page.locator('#tab-seg button[data-tab="atif"]').click();
+      await expect(page.locator(".section-card pre")).toContainText("leader-dispatch");
+      expect(await page.evaluate(() => window.location.hash)).toBe("#/leader-dispatch/atif");
+
+      // Reload deep-linked hash URL directly to prove URL state persistence
+      await page.reload({ waitUntil: "networkidle" });
       await expect(page.locator(".section-card pre")).toContainText("leader-dispatch");
 
       // Mobile 390x844: verify zero horizontal overflow and pane toggle
