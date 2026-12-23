@@ -172,5 +172,6 @@ These visuals are planned for `docs/assets/readme/` (and the Foundry lab page) s
 - [docs/action-platforms.md](docs/action-platforms.md) — Workflow portability and platform differences
 - [docs/storage.md](docs/storage.md) — Bucket layout, compression, and ZFS guidance
 - [docs/runbook.md](docs/runbook.md) — Telemetry, AI gateway, and measurement operations
+- [docs/runbooks/openbao-github-integration.md](docs/runbooks/openbao-github-integration.md) — OpenBao-backed Foundry ↔ GitHub mirroring (`auth/jwt-forgejo`), unified PAT/GitHub App secret contract, attested Tier-0 GHCR releases, and inbound webhook verification
 - [docs/ci-limits.md](docs/ci-limits.md) — Runner sizing and CI resource budgets
 - [docs/changelog/](docs/changelog/) — Engineering notes and benchmark results

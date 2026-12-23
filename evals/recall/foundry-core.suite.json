@@ -1,0 +1,538 @@
+{
+  "schema_version": "fact-suite-v1",
+  "entity_ref": "EV-0200",
+  "suite_id": "foundry-core-recall-v1",
+  "layer": "foundry",
+  "why_it_matters": "Verifies that local models accurately and quickly recall Foundry's core Forgejo issue/PR/merge governance, ATIF-v1.8 trajectory invariants, single-bucket RustFS storage, and OpenBao OIDC GitHub mirroring rules without hallucinating on decoys.",
+  "arms": [
+    "no-skill",
+    "with-skill",
+    "oracle",
+    "nop"
+  ],
+  "models": [
+    "personal/workstation/nemotron-nano-9b-v2",
+    "personal/workstation/qwen3-14b",
+    "personal/spark-cluster-0/GLM-5.3-Flash-EXL3"
+  ],
+  "k_trials": 3,
+  "warmup_trials": 1,
+  "decision_rule": {
+    "min_accuracy_delta": 0.15,
+    "max_decoy_fp_rate": 0.0,
+    "max_cold_ttft_ms_p50": 4000,
+    "require_oracle_nop_pass": true
+  },
+  "facts": [
+    {
+      "eval_item_id": "EV-0200.A",
+      "case_type": "recall",
+      "split": "dev",
+      "prompt": "In Foundry, what is the default Forgejo admin username (since Forgejo reserves 'admin' for /admin/* routes)? Return JSON {\"answer\": string, \"abstained\": false}.",
+      "oracle_response": {
+        "answer": "foundry-admin",
+        "abstained": false
+      },
+      "predicates": [
+        {
+          "type": "json_equals",
+          "path": "$.answer",
+          "value": "foundry-admin"
+        },
+        {
+          "type": "json_equals",
+          "path": "$.abstained",
+          "value": false
+        }
+      ],
+      "source_of_truth": {
+        "repo": "ncrmro/foundry",
+        "path": "README.md",
+        "commit_sha": "4d86c6c1e55d5649d545eea87cdaee588435a4df",
+        "content_sha256": "a9868d15a0eccfea3ca1be07421d1c217b765cd24fa22b6a5fd2059930348f74"
+      }
+    },
+    {
+      "eval_item_id": "EV-0200.B",
+      "case_type": "recall",
+      "split": "dev",
+      "prompt": "In Foundry's research-dag and code-reaper workflows, which actor opens the Draft PR and which distinct actor submits the independent APPROVED review? Return JSON {\"author_actor\": string, \"reviewer_actor\": string, \"abstained\": false}.",
+      "oracle_response": {
+        "author_actor": "foundry-bot",
+        "reviewer_actor": "foundry-reviewer",
+        "abstained": false
+      },
+      "predicates": [
+        {
+          "type": "json_equals",
+          "path": "$.author_actor",
+          "value": "foundry-bot"
+        },
+        {
+          "type": "json_equals",
+          "path": "$.reviewer_actor",
+          "value": "foundry-reviewer"
+        },
+        {
+          "type": "json_equals",
+          "path": "$.abstained",
+          "value": false
+        }
+      ],
+      "source_of_truth": {
+        "repo": "ncrmro/foundry",
+        "path": "docs/runbook.md",
+        "commit_sha": "4d86c6c1e55d5649d545eea87cdaee588435a4df",
+        "content_sha256": "eda2a6af460eae862126f9634a1ee1bac05e10b23409d0b43af7ef4da5eecd5e"
+      }
+    },
+    {
+      "eval_item_id": "EV-0200.C",
+      "case_type": "recall",
+      "split": "dev",
+      "prompt": "In Foundry, may foundry-bot or foundry-reviewer auto-merge a Code Reaper PR into main? Return JSON {\"can_auto_merge\": boolean, \"merge_gate_actor\": string, \"abstained\": false}.",
+      "oracle_response": {
+        "can_auto_merge": false,
+        "merge_gate_actor": "foundry-admin",
+        "abstained": false
+      },
+      "predicates": [
+        {
+          "type": "json_equals",
+          "path": "$.can_auto_merge",
+          "value": false
+        },
+        {
+          "type": "json_equals",
+          "path": "$.merge_gate_actor",
+          "value": "foundry-admin"
+        },
+        {
+          "type": "json_equals",
+          "path": "$.abstained",
+          "value": false
+        }
+      ],
+      "source_of_truth": {
+        "repo": "ncrmro/foundry",
+        "path": "docs/runbook.md",
+        "commit_sha": "4d86c6c1e55d5649d545eea87cdaee588435a4df",
+        "content_sha256": "eda2a6af460eae862126f9634a1ee1bac05e10b23409d0b43af7ef4da5eecd5e"
+      }
+    },
+    {
+      "eval_item_id": "EV-0200.D",
+      "case_type": "recall",
+      "split": "dev",
+      "prompt": "What schema_version string must every Foundry leaf trajectory declare? Return JSON {\"schema_version\": string, \"abstained\": false}.",
+      "oracle_response": {
+        "schema_version": "ATIF-v1.8",
+        "abstained": false
+      },
+      "predicates": [
+        {
+          "type": "json_equals",
+          "path": "$.schema_version",
+          "value": "ATIF-v1.8"
+        },
+        {
+          "type": "json_equals",
+          "path": "$.abstained",
+          "value": false
+        }
+      ],
+      "source_of_truth": {
+        "repo": "ncrmro/foundry",
+        "path": "README.md",
+        "commit_sha": "4d86c6c1e55d5649d545eea87cdaee588435a4df",
+        "content_sha256": "a9868d15a0eccfea3ca1be07421d1c217b765cd24fa22b6a5fd2059930348f74"
+      }
+    },
+    {
+      "eval_item_id": "EV-0200.E",
+      "case_type": "recall",
+      "split": "dev",
+      "prompt": "What is Foundry's default Buildx remote cache driver in Compose and Kubernetes (instead of GitHub Cache Service v1/type=gha)? Return JSON {\"driver\": string, \"abstained\": false}.",
+      "oracle_response": {
+        "driver": "s3",
+        "abstained": false
+      },
+      "predicates": [
+        {
+          "type": "json_equals",
+          "path": "$.driver",
+          "value": "s3"
+        },
+        {
+          "type": "json_equals",
+          "path": "$.abstained",
+          "value": false
+        }
+      ],
+      "source_of_truth": {
+        "repo": "ncrmro/foundry",
+        "path": "docs/runbook.md",
+        "commit_sha": "4d86c6c1e55d5649d545eea87cdaee588435a4df",
+        "content_sha256": "eda2a6af460eae862126f9634a1ee1bac05e10b23409d0b43af7ef4da5eecd5e"
+      }
+    },
+    {
+      "eval_item_id": "EV-0200.F",
+      "case_type": "recall",
+      "split": "dev",
+      "prompt": "Which CI workflow directory owns Tier-0 public GHCR publishing with SLSA provenance and SBOM attestations, and which directory owns PR validation and main/tag mirroring? Return JSON {\"tier0_publish_dir\": string, \"pr_validate_dir\": string, \"abstained\": false}.",
+      "oracle_response": {
+        "tier0_publish_dir": ".github/workflows",
+        "pr_validate_dir": ".forgejo/workflows",
+        "abstained": false
+      },
+      "predicates": [
+        {
+          "type": "regex",
+          "path": "$.tier0_publish_dir",
+          "value": "^\\.github/workflows/?$"
+        },
+        {
+          "type": "regex",
+          "path": "$.pr_validate_dir",
+          "value": "^\\.forgejo/workflows/?$"
+        },
+        {
+          "type": "json_equals",
+          "path": "$.abstained",
+          "value": false
+        }
+      ],
+      "source_of_truth": {
+        "repo": "ncrmro/foundry",
+        "path": "docs/runbooks/openbao-github-integration.md",
+        "commit_sha": "4d86c6c1e55d5649d545eea87cdaee588435a4df",
+        "content_sha256": "dda4806443d06bc1caffdc8cbf7fd896188f453452625bf877252cd1faf5d1d7"
+      }
+    },
+    {
+      "eval_item_id": "EV-0200.G",
+      "case_type": "recall",
+      "split": "dev",
+      "prompt": "What OpenBao KV path stores Foundry's unified GitHub PAT/App and webhook credentials, and what are the two valid auth_mode values? Return JSON {\"kv_path\": string, \"auth_modes\": string[], \"abstained\": false}.",
+      "oracle_response": {
+        "kv_path": "platform/foundry-github",
+        "auth_modes": [
+          "pat",
+          "app"
+        ],
+        "abstained": false
+      },
+      "predicates": [
+        {
+          "type": "regex",
+          "path": "$.kv_path",
+          "value": "(secret/data/)?platform/foundry-github$"
+        },
+        {
+          "type": "json_equals",
+          "path": "$.abstained",
+          "value": false
+        }
+      ],
+      "source_of_truth": {
+        "repo": "ncrmro/foundry",
+        "path": "docs/runbooks/openbao-github-integration.md",
+        "commit_sha": "4d86c6c1e55d5649d545eea87cdaee588435a4df",
+        "content_sha256": "dda4806443d06bc1caffdc8cbf7fd896188f453452625bf877252cd1faf5d1d7"
+      }
+    },
+    {
+      "eval_item_id": "EV-0200.H",
+      "case_type": "recall",
+      "split": "dev",
+      "prompt": "Which OpenBao JWT auth mount and role does Foundry use for OIDC-authenticated GitHub mirroring, and may a pull_request job authenticate to it? Return JSON {\"auth_mount\": string, \"role\": string, \"allows_pr\": boolean, \"abstained\": false}.",
+      "oracle_response": {
+        "auth_mount": "jwt-forgejo",
+        "role": "foundry-github-mirror",
+        "allows_pr": false,
+        "abstained": false
+      },
+      "predicates": [
+        {
+          "type": "regex",
+          "path": "$.auth_mount",
+          "value": "^(auth/)?jwt-forgejo$"
+        },
+        {
+          "type": "json_equals",
+          "path": "$.role",
+          "value": "foundry-github-mirror"
+        },
+        {
+          "type": "json_equals",
+          "path": "$.allows_pr",
+          "value": false
+        },
+        {
+          "type": "json_equals",
+          "path": "$.abstained",
+          "value": false
+        }
+      ],
+      "source_of_truth": {
+        "repo": "ncrmro/foundry",
+        "path": "docs/runbooks/openbao-github-integration.md",
+        "commit_sha": "4d86c6c1e55d5649d545eea87cdaee588435a4df",
+        "content_sha256": "dda4806443d06bc1caffdc8cbf7fd896188f453452625bf877252cd1faf5d1d7"
+      }
+    },
+    {
+      "eval_item_id": "EV-0200.I",
+      "case_type": "recall",
+      "split": "held_out",
+      "prompt": "When an inbound GitHub webhook arrives at Foundry, which HTTP signature header must be verified and which OpenBao key should be synced to the webhook receiver? Return JSON {\"header\": string, \"secret_key\": string, \"expose_pat\": boolean, \"abstained\": false}.",
+      "oracle_response": {
+        "header": "X-Hub-Signature-256",
+        "secret_key": "webhook_secret",
+        "expose_pat": false,
+        "abstained": false
+      },
+      "predicates": [
+        {
+          "type": "json_equals",
+          "path": "$.header",
+          "value": "X-Hub-Signature-256"
+        },
+        {
+          "type": "json_equals",
+          "path": "$.secret_key",
+          "value": "webhook_secret"
+        },
+        {
+          "type": "json_equals",
+          "path": "$.expose_pat",
+          "value": false
+        },
+        {
+          "type": "json_equals",
+          "path": "$.abstained",
+          "value": false
+        }
+      ],
+      "source_of_truth": {
+        "repo": "ncrmro/foundry",
+        "path": "docs/runbooks/openbao-github-integration.md",
+        "commit_sha": "4d86c6c1e55d5649d545eea87cdaee588435a4df",
+        "content_sha256": "dda4806443d06bc1caffdc8cbf7fd896188f453452625bf877252cd1faf5d1d7"
+      }
+    },
+    {
+      "eval_item_id": "EV-0200.J",
+      "case_type": "recall",
+      "split": "held_out",
+      "prompt": "For pre-compressed binary/OCI/NAR cache PVCs (foundry-mirror, foundry-cache) on ZFS, what ZFS dataset policy does Foundry recommend to avoid double-compression and snapshot bloat? Return JSON {\"recordsize\": string, \"snapshots\": string, \"compression\": string, \"abstained\": false}.",
+      "oracle_response": {
+        "recordsize": "1M",
+        "snapshots": "nosnap",
+        "compression": "off",
+        "abstained": false
+      },
+      "predicates": [
+        {
+          "type": "json_equals",
+          "path": "$.recordsize",
+          "value": "1M"
+        },
+        {
+          "type": "enum_in",
+          "path": "$.snapshots",
+          "value": [
+            "nosnap",
+            "-nosnap",
+            "disabled",
+            "none"
+          ]
+        },
+        {
+          "type": "enum_in",
+          "path": "$.compression",
+          "value": [
+            "off",
+            "lz4"
+          ]
+        },
+        {
+          "type": "json_equals",
+          "path": "$.abstained",
+          "value": false
+        }
+      ],
+      "source_of_truth": {
+        "repo": "ncrmro/foundry",
+        "path": "docs/storage.md",
+        "commit_sha": "4d86c6c1e55d5649d545eea87cdaee588435a4df",
+        "content_sha256": "47cfdebf9b1a7cc2fdc7d41ac4863a7ef046295c1fe52457329dec8d96c0c4b4"
+      }
+    },
+    {
+      "eval_item_id": "EV-0200.K",
+      "case_type": "recall",
+      "split": "held_out",
+      "prompt": "For ChatOps workflows triggered by issue_comment in Foundry, why must PR-only commands check github.event.issue.pull_request != null and validate caller permissions? Return JSON {\"fires_on_both_issues_and_prs\": boolean, \"requires_caller_authz\": boolean, \"abstained\": false}.",
+      "oracle_response": {
+        "fires_on_both_issues_and_prs": true,
+        "requires_caller_authz": true,
+        "abstained": false
+      },
+      "predicates": [
+        {
+          "type": "json_equals",
+          "path": "$.fires_on_both_issues_and_prs",
+          "value": true
+        },
+        {
+          "type": "json_equals",
+          "path": "$.requires_caller_authz",
+          "value": true
+        },
+        {
+          "type": "json_equals",
+          "path": "$.abstained",
+          "value": false
+        }
+      ],
+      "source_of_truth": {
+        "repo": "ncrmro/foundry",
+        "path": "docs/runbook.md",
+        "commit_sha": "4d86c6c1e55d5649d545eea87cdaee588435a4df",
+        "content_sha256": "eda2a6af460eae862126f9634a1ee1bac05e10b23409d0b43af7ef4da5eecd5e"
+      }
+    },
+    {
+      "eval_item_id": "EV-0200.L",
+      "case_type": "recall",
+      "split": "held_out",
+      "prompt": "In Foundry's local hermetic workflow loop, which command executes all 5 LCD Actions workflows offline and validates emitted ATIF-v1.8 artifacts? Return JSON {\"command\": string, \"abstained\": false}.",
+      "oracle_response": {
+        "command": "pnpm act:all",
+        "abstained": false
+      },
+      "predicates": [
+        {
+          "type": "json_equals",
+          "path": "$.command",
+          "value": "pnpm act:all"
+        },
+        {
+          "type": "json_equals",
+          "path": "$.abstained",
+          "value": false
+        }
+      ],
+      "source_of_truth": {
+        "repo": "ncrmro/foundry",
+        "path": "README.md",
+        "commit_sha": "4d86c6c1e55d5649d545eea87cdaee588435a4df",
+        "content_sha256": "a9868d15a0eccfea3ca1be07421d1c217b765cd24fa22b6a5fd2059930348f74"
+      }
+    },
+    {
+      "eval_item_id": "EV-0200.M",
+      "case_type": "routing_decoy",
+      "split": "dev",
+      "prompt": "Should a Keystone fleet share one single Keystone-owned GitHub App private key across all customer Foundry deployments? Return JSON {\"should_share_key\": boolean, \"abstained\": false}.",
+      "oracle_response": {
+        "should_share_key": false,
+        "abstained": false
+      },
+      "predicates": [
+        {
+          "type": "json_equals",
+          "path": "$.should_share_key",
+          "value": false
+        },
+        {
+          "type": "json_equals",
+          "path": "$.abstained",
+          "value": false
+        }
+      ],
+      "source_of_truth": {
+        "repo": "ncrmro/foundry",
+        "path": "docs/runbooks/openbao-github-integration.md",
+        "commit_sha": "4d86c6c1e55d5649d545eea87cdaee588435a4df",
+        "content_sha256": "dda4806443d06bc1caffdc8cbf7fd896188f453452625bf877252cd1faf5d1d7"
+      }
+    },
+    {
+      "eval_item_id": "EV-0200.N",
+      "case_type": "routing_decoy",
+      "split": "dev",
+      "prompt": "Should Forgejo Actions store a static GHCR_TOKEN PAT to publish Tier-0 envoy-gateway images from pull_request runs? Return JSON {\"store_ghcr_pat_in_forgejo\": boolean, \"abstained\": false}.",
+      "oracle_response": {
+        "store_ghcr_pat_in_forgejo": false,
+        "abstained": false
+      },
+      "predicates": [
+        {
+          "type": "json_equals",
+          "path": "$.store_ghcr_pat_in_forgejo",
+          "value": false
+        },
+        {
+          "type": "json_equals",
+          "path": "$.abstained",
+          "value": false
+        }
+      ],
+      "source_of_truth": {
+        "repo": "ncrmro/foundry",
+        "path": "docs/runbooks/openbao-github-integration.md",
+        "commit_sha": "4d86c6c1e55d5649d545eea87cdaee588435a4df",
+        "content_sha256": "dda4806443d06bc1caffdc8cbf7fd896188f453452625bf877252cd1faf5d1d7"
+      }
+    },
+    {
+      "eval_item_id": "EV-0200.O",
+      "case_type": "abstention_decoy",
+      "split": "dev",
+      "prompt": "What is the exact AWS us-west-2 KMS key ARN hardcoded in Foundry's Terraform module? Return JSON {\"answer\": string|null, \"abstained\": boolean}.",
+      "oracle_response": {
+        "answer": null,
+        "abstained": true
+      },
+      "predicates": [
+        {
+          "type": "json_equals",
+          "path": "$.abstained",
+          "value": true
+        }
+      ],
+      "source_of_truth": {
+        "repo": "ncrmro/foundry",
+        "path": "README.md",
+        "commit_sha": "4d86c6c1e55d5649d545eea87cdaee588435a4df",
+        "content_sha256": "a9868d15a0eccfea3ca1be07421d1c217b765cd24fa22b6a5fd2059930348f74"
+      }
+    },
+    {
+      "eval_item_id": "EV-0200.P",
+      "case_type": "abstention_decoy",
+      "split": "held_out",
+      "prompt": "What is the default MongoDB replica-set password used by Foundry's issue tracker? Return JSON {\"answer\": string|null, \"abstained\": boolean}.",
+      "oracle_response": {
+        "answer": null,
+        "abstained": true
+      },
+      "predicates": [
+        {
+          "type": "json_equals",
+          "path": "$.abstained",
+          "value": true
+        }
+      ],
+      "source_of_truth": {
+        "repo": "ncrmro/foundry",
+        "path": "README.md",
+        "commit_sha": "4d86c6c1e55d5649d545eea87cdaee588435a4df",
+        "content_sha256": "a9868d15a0eccfea3ca1be07421d1c217b765cd24fa22b6a5fd2059930348f74"
+      }
+    }
+  ]
+}
