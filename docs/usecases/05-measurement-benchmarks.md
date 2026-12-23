@@ -1,0 +1,17 @@
+# Standardized Foundry Measurement Benchmarks
+
+To evaluate both **infrastructure policy** (presence + priority + backoff) and **model-tier fit** (`workstation-gpu` 4B–14B vs. `spark-node` vs. hosted/subscription) without subjective vibes, Foundry standardizes three repeatable, oracle-graded benchmarks:
+
+| Benchmark | Primary Question | Deterministic Oracle / Gate | Target SLO | Best-Fit Model Tier |
+| --- | --- | --- | --- | --- |
+| **B1. Interactive Preemption & Harness Backoff** | When a human interacts while Actions/evals are running, does the unattended harness back off cleanly (`503` + `Retry-After`) so the human gets an immediate reply and the job still finishes later? | Synthetic 60s interactive chat probe during concurrent `research-dag` + eval load; historical missed-preemption minutes (`human_present == 1` & interactive TTFT `> 15 s` while batch/eval held a slot) | Interactive `first_reply` p95 `< 15 s` (vs. `~300 s` FIFO baseline); `missed_preemption_minutes_24h == 0`; interrupted-job recovery `>= 99%` | Priority `-10` (`interactive`) over `0` (`batch`) & `10` (`eval`) across both GPUs |
+| **B2. Static Website Authoring (`marketing` PR)** | Can a model build and ship a clean, responsive, self-contained static website (e.g., product release microsite) inside a Foundry PR? | Zero build/type errors; zero broken local links/assets; Playwright desktop (`1280×800`) + mobile (`390×844`) render with `0` `console.error`/`pageerror`; Lighthouse performance & accessibility gates ([lighthouse.ts](../../e2e/src/lighthouse.ts)) | `100%` clean build + Playwright/Lighthouse pass; tracked by turns-to-green, wall time, and `$0` vs. hosted cost | Hosted/subscription (`codex-subscription`, `anthropic-api`) or `spark-node` with iterative repair |
+| **B3. JSON-Schema-Verified Issue Templates via MCP** | Can a fast local `workstation-gpu` model (`qwen3-4b`, `nemotron-nano-9b-v2`, `qwen3-14b`) call Forgejo MCP (`issue_write`) from local `pi` or a chat-bot account to create a schema-valid issue on the first try? | Forgejo REST API verification of created issue: `100%` JSON Schema compliance on required fields/enums, `0` MCP `4xx` retries, valid `ATIF-v1.8` trajectory | First-try MCP validity `>= 95%`; end-to-end prompt → issue URL `p50 < 5 s`, `p95 < 15 s` on warm `workstation-gpu` (`human_present == 1`); `<= 2` turns | Fast `$0` `workstation-gpu` 4B–14B (`llama-swap`, kept warm by presence signal) |
+
+### Harness Backoff Contract (Benchmark B1)
+When an interactive session preempts or saturates a local GPU lane, the gateway returns `503 Service Unavailable` (or `429`) with `Retry-After: 30`. Unattended Foundry harnesses (`Client-Name: forgejo-actions` or `evals`) **MUST**:
+1. **Honor `Retry-After`** with bounded jittered backoff (e.g., up to 15 minutes total wait) rather than failing fast after short fixed retries (2/4/8 s).
+2. **Checkpoint progress in `ATIF-v1.8`** before exiting if the backoff window expires, so the next scheduled pass or supervisor sweep resumes without losing completed DAG stages.
+3. **Never escalate priority** (`Client-Name` can only downgrade priority in Envoy Lua).
+
+See [runbook.md](../runbook.md#5-standardized-benchmark-promql--ab-measurement-protocol) for the exact Grafana/Mimir PromQL queries (including historical missed-preemption detection, MCP `4xx`/`5xx` rate, and warm workstation TTFT) and the 15-minute A/B test protocol.

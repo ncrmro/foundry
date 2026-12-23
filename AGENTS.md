@@ -7,7 +7,7 @@ Foundry is a narrow, host-agnostic reference distribution for self-hosted Git + 
 Every capability shipped in Foundry MUST follow this four-part contract:
 
 1. **Single source of truth for workflows:** Author all Forgejo/Foundry workflows in `deploy/k8s/base/files/<name>.yaml`. When a workflow is exercised locally by `nektos/act`, expose it at `actions/workflows/<name>.yaml` via a relative symlink (`../../deploy/k8s/base/files/<name>.yaml`) and register a fixture event under `examples/act-events/<name>.json` + `scripts/run-act.sh`.
-2. **Document every use case in `docs/usecases.md`:** Add a numbered section describing the trigger/flow, storage/security boundaries, and operational value before considering the feature complete.
+2. **Document every use case under `docs/usecases/`:** Add a standalone numbered file `docs/usecases/<NN>-<slug>.md` describing the trigger/flow, storage/security boundaries, and operational value, and register it in `docs/usecases/README.md` (and the pointer table in `docs/usecases.md`) before considering the feature complete.
 3. **Zero personal or host identifiers:** Never commit personal domains, cluster names, Tailscale IPs, or downstream overlay details into `foundry`. Downstream clusters consume Foundry via thin Kustomize overlays.
 4. **Deterministic verification gate:** Every change must pass its corresponding local gate (`pnpm images:check`, `pnpm sql:check`, `pnpm act:release-bom`, `pnpm validate:atif`, or `pnpm test:e2e`).
 
