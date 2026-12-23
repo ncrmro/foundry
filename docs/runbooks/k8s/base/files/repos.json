@@ -30,6 +30,7 @@
       },
       "file_refs": {
         ".forgejo/workflows/code-reaper.yaml": "code-reaper.yaml",
+        ".forgejo/workflows/map-reduce.yaml": "map-reduce.yaml",
         ".forgejo/workflows/pages-publish.yaml": "pages-publish.yaml",
         ".forgejo/workflows/repos-audit.yaml": "repos-audit.yaml"
       }
