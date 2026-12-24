@@ -18,6 +18,8 @@
     "validate:persona-panel": "node scripts/validate-persona-panel.mjs examples/usecases/persona-panel-review/wave*.json examples/usecases/research-paper-panel/wave*.json",
     "validate:eval-request": "node scripts/validate-eval-request.mjs examples/usecases/eval-tool-surface-matrix/eval-request.json",
     "validate:usecases": "node scripts/validate-usecases.mjs",
+    "workflows:check": "node scripts/check-workflows.mjs",
+    "test:actions": "node --test actions/s3-raw-artifact/index.test.mjs actions/agent-cell/index.test.mjs actions/map-reduce/plan/index.test.mjs actions/map-reduce/reduce/index.test.mjs",
     "eval:recall": "node --test evals/recall/recall.test.mjs",
     "act:deep": "./scripts/run-act.sh deep-research",
     "act:contemporary": "./scripts/run-act.sh contemporary-research",
@@ -27,6 +29,7 @@
     "act:release-bom": "./scripts/run-act.sh release-images-bom",
     "act:k3s-oidc-deploy": "./scripts/run-act.sh k3s-oidc-deploy",
     "act:map-reduce": "./scripts/run-act.sh map-reduce",
+    "act:agent": "./scripts/run-act.sh agent",
     "act:pr-policy-gate": "./scripts/run-act.sh pr-policy-gate",
     "act:agent-intake": "./scripts/run-act.sh agent-intake",
     "act:leader-dispatch": "./scripts/run-act.sh leader-dispatch",
@@ -38,6 +41,7 @@
     "test:e2e:evals": "pnpm --filter @foundry/e2e test:evals",
     "adversarial:dispatch": "pnpm --filter @foundry/e2e exec playwright test --project=chromium tests/adversarial-prompt-dispatch.spec.ts",
     "smoke": "./scripts/smoke.sh",
-    "typecheck": "pnpm --filter @foundry/e2e typecheck"
+    "typecheck:actions": "pnpm --filter @foundry/e2e exec tsc -p ../tsconfig.actions.json",
+    "typecheck": "pnpm --filter @foundry/e2e typecheck && pnpm typecheck:actions"
   }
 }

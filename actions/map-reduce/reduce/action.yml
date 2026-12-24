@@ -1,0 +1,87 @@
+name: Foundry Map-Reduce Reduce
+description: Collect and validate all map cell receipts, emit ATIF-v1.8 + conclusion.json, and fail closed on missing receipts or upload errors.
+
+inputs:
+  items_json:
+    description: "Validated JSON array of expected cell IDs"
+    required: true
+  use_case:
+    description: "Caller use case label"
+    required: false
+    default: "map-reduce"
+  target:
+    description: "Target resource evaluated"
+    required: false
+    default: ""
+  run_id:
+    description: "Correlation run identifier"
+    required: true
+  transport:
+    description: "Resolved transport (s3-raw or shared-disk)"
+    required: false
+    default: "shared-disk"
+  out_dir:
+    description: "Local output directory (defaults to ACT_OUT_DIR or .foundry-out)"
+    required: false
+    default: ""
+  s3_endpoint:
+    description: "S3/RustFS endpoint URL (required when transport=s3-raw)"
+    required: false
+    default: ""
+  s3_bucket:
+    description: "S3 bucket name"
+    required: false
+    default: "foundry"
+  s3_region:
+    description: "S3 region"
+    required: false
+    default: "us-east-1"
+  s3_access_key:
+    description: "S3 access key"
+    required: false
+    default: ""
+  s3_secret_key:
+    description: "S3 secret key"
+    required: false
+    default: ""
+  s3_prefix:
+    description: "Caller-scoped S3 prefix"
+    required: false
+    default: ""
+
+outputs:
+  verdict:
+    description: "Aggregate verdict (APPROVE | REJECT | DRY_RUN)"
+    value: ${{ steps.run.outputs.verdict }}
+  atif_path:
+    description: "Local path to emitted ATIF-v1.8 JSON"
+    value: ${{ steps.run.outputs.atif_path }}
+  conclusion_path:
+    description: "Local path to emitted conclusion.json"
+    value: ${{ steps.run.outputs.conclusion_path }}
+
+runs:
+  using: composite
+  steps:
+    - id: run
+      shell: sh
+      env:
+        INPUT_ITEMS_JSON: ${{ inputs.items_json }}
+        INPUT_USE_CASE: ${{ inputs.use_case }}
+        INPUT_TARGET: ${{ inputs.target }}
+        INPUT_RUN_ID: ${{ inputs.run_id }}
+        INPUT_TRANSPORT: ${{ inputs.transport }}
+        INPUT_OUT_DIR: ${{ inputs.out_dir }}
+        INPUT_S3_ENDPOINT: ${{ inputs.s3_endpoint }}
+        INPUT_S3_BUCKET: ${{ inputs.s3_bucket }}
+        INPUT_S3_REGION: ${{ inputs.s3_region }}
+        INPUT_S3_ACCESS_KEY: ${{ inputs.s3_access_key }}
+        INPUT_S3_SECRET_KEY: ${{ inputs.s3_secret_key }}
+        INPUT_S3_PREFIX: ${{ inputs.s3_prefix }}
+      run: |
+        set -eu
+        if ! command -v node >/dev/null 2>&1; then
+          echo "ERROR: node (>=20) is required on PATH (or run this job in a pinned node:22-alpine container)." >&2
+          exit 1
+        fi
+        node "${{ github.action_path }}/index.mjs"

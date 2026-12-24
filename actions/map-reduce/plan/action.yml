@@ -1,0 +1,76 @@
+name: Foundry Map-Reduce Plan
+description: Validate map items, select artifact transport, and enforce caller-scoped S3 prefix jailing.
+
+inputs:
+  items:
+    description: "Non-empty JSON array of cell identifiers"
+    required: true
+  use_case:
+    description: "Caller use case label"
+    required: false
+    default: "map-reduce"
+  repository:
+    description: "Caller repository slug (owner/repo)"
+    required: false
+    default: ""
+  run_id:
+    description: "Correlation run identifier"
+    required: false
+    default: ""
+  artifact_transport:
+    description: "Artifact transport: auto, s3-raw, or shared-disk"
+    required: false
+    default: "auto"
+  s3_prefix:
+    description: "Optional S3 prefix override (must stay within runs/<repository>/)"
+    required: false
+    default: ""
+  s3_endpoint:
+    description: "S3/RustFS endpoint URL (used to detect s3-raw availability)"
+    required: false
+    default: ""
+  s3_access_key:
+    description: "S3 access key (used to detect s3-raw availability)"
+    required: false
+    default: ""
+  s3_secret_key:
+    description: "S3 secret key (used to detect s3-raw availability)"
+    required: false
+    default: ""
+
+outputs:
+  items_json:
+    description: "Validated JSON array of unique cell IDs"
+    value: ${{ steps.run.outputs.items_json }}
+  run_id:
+    description: "Sanitized correlation run ID"
+    value: ${{ steps.run.outputs.run_id }}
+  transport:
+    description: "Resolved transport (s3-raw or shared-disk)"
+    value: ${{ steps.run.outputs.transport }}
+  s3_prefix:
+    description: "Caller-scoped S3 prefix (never pages/)"
+    value: ${{ steps.run.outputs.s3_prefix }}
+
+runs:
+  using: composite
+  steps:
+    - id: run
+      shell: sh
+      env:
+        INPUT_ITEMS: ${{ inputs.items }}
+        INPUT_USE_CASE: ${{ inputs.use_case }}
+        INPUT_REPOSITORY: ${{ inputs.repository }}
+        INPUT_RUN_ID: ${{ inputs.run_id }}
+        INPUT_ARTIFACT_TRANSPORT: ${{ inputs.artifact_transport }}
+        INPUT_S3_PREFIX: ${{ inputs.s3_prefix }}
+        INPUT_S3_ENDPOINT: ${{ inputs.s3_endpoint }}
+        INPUT_S3_ACCESS_KEY: ${{ inputs.s3_access_key }}
+        INPUT_S3_SECRET_KEY: ${{ inputs.s3_secret_key }}
+      run: |
+        set -eu
+        if ! command -v node >/dev/null 2>&1; then
+          echo "ERROR: node (>=20) is required on PATH (or run this job in a pinned node:22-alpine container)." >&2
+          exit 1
+        fi
+        node "${{ github.action_path }}/index.mjs"

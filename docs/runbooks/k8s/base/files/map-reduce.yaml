@@ -1,1 +1,150 @@
-../../../../../.forgejo/workflows/map-reduce.yaml
+name: Foundry Map-Reduce
+
+on:
+  workflow_call:
+    inputs:
+      use_case:
+        description: "Caller use case label (e.g. persona-review, research-fanout, eval-ablation)"
+        required: true
+        type: string
+      target:
+        description: "Target file, URL, or resource under evaluation"
+        required: false
+        type: string
+        default: ""
+      items:
+        description: "Non-empty JSON array of cell identifiers"
+        required: true
+        type: string
+      prompt:
+        description: "Optional prompt text forwarded to each agent cell"
+        required: false
+        type: string
+        default: ""
+      model:
+        description: "Model ID requested from AI Gateway"
+        required: false
+        type: string
+        default: "model-a"
+      priority_class:
+        description: "Queue priority header (interactive-high | actions-medium | batch-deferrable | evals-low)"
+        required: false
+        type: string
+        default: "actions-medium"
+      runner:
+        description: "Runner label"
+        required: false
+        type: string
+        default: "self-hosted"
+      artifact_transport:
+        description: "Artifact transport: auto, s3-raw, or shared-disk"
+        required: false
+        type: string
+        default: "auto"
+      s3_prefix:
+        description: "Optional S3 prefix override (jailed to runs/<repo>/)"
+        required: false
+        type: string
+        default: ""
+    secrets:
+      AI_GATEWAY_URL:
+        required: false
+      AI_GATEWAY_TOKEN:
+        required: false
+      S3_ENDPOINT:
+        required: false
+      S3_ACCESS_KEY:
+        required: false
+      S3_SECRET_KEY:
+        required: false
+  workflow_dispatch:
+    inputs:
+      use_case:
+        description: "Caller use case label"
+        required: false
+        default: "persona-review"
+      target:
+        description: "Target file or resource"
+        required: false
+        default: "wiki/preview/index.html"
+      items:
+        description: "Non-empty JSON array of cell identifiers"
+        required: false
+        default: '["skeptical-buyer","design-critic","principal-engineer"]'
+      model:
+        description: "Model ID"
+        required: false
+        default: "model-a"
+      artifact_transport:
+        description: "Artifact transport: auto, s3-raw, or shared-disk"
+        required: false
+        default: "auto"
+
+jobs:
+  plan:
+    runs-on: ${{ inputs.runner || vars.CI_RUNNER || 'self-hosted' }}
+    outputs:
+      items_json: ${{ steps.plan.outputs.items_json }}
+      run_id: ${{ steps.plan.outputs.run_id }}
+      transport: ${{ steps.plan.outputs.transport }}
+      s3_prefix: ${{ steps.plan.outputs.s3_prefix }}
+    steps:
+      - id: plan
+        uses: ncrmro/foundry/actions/map-reduce/plan@main
+        with:
+          items: ${{ inputs.items || '["skeptical-buyer","design-critic","principal-engineer"]' }}
+          use_case: ${{ inputs.use_case || 'persona-review' }}
+          repository: ${{ github.repository || 'local/foundry' }}
+          run_id: ${{ github.run_id || 'local-run' }}
+          artifact_transport: ${{ inputs.artifact_transport || 'auto' }}
+          s3_prefix: ${{ inputs.s3_prefix || '' }}
+          s3_endpoint: ${{ secrets.S3_ENDPOINT }}
+          s3_access_key: ${{ secrets.S3_ACCESS_KEY }}
+          s3_secret_key: ${{ secrets.S3_SECRET_KEY }}
+
+  map:
+    needs: [plan]
+    runs-on: ${{ inputs.runner || vars.CI_RUNNER || 'self-hosted' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        cell: ${{ fromJSON(needs.plan.outputs.items_json) }}
+    steps:
+      - id: cell
+        uses: ncrmro/foundry/actions/agent-cell@main
+        with:
+          cell: ${{ matrix.cell }}
+          use_case: ${{ inputs.use_case || 'persona-review' }}
+          target: ${{ inputs.target || '' }}
+          prompt: ${{ inputs.prompt || '' }}
+          model: ${{ inputs.model || 'model-a' }}
+          priority_class: ${{ inputs.priority_class || 'actions-medium' }}
+          gateway_url: ${{ secrets.AI_GATEWAY_URL }}
+          gateway_token: ${{ secrets.AI_GATEWAY_TOKEN }}
+          run_id: ${{ needs.plan.outputs.run_id }}
+          s3_endpoint: ${{ needs.plan.outputs.transport == 's3-raw' && secrets.S3_ENDPOINT || '' }}
+          s3_bucket: ${{ vars.FOUNDRY_S3_BUCKET || 'foundry' }}
+          s3_region: ${{ vars.FOUNDRY_S3_REGION || 'us-east-1' }}
+          s3_access_key: ${{ secrets.S3_ACCESS_KEY }}
+          s3_secret_key: ${{ secrets.S3_SECRET_KEY }}
+          s3_key: ${{ needs.plan.outputs.s3_prefix }}/cells/cell-${{ matrix.cell }}.json
+          s3_allowed_prefix: ${{ needs.plan.outputs.s3_prefix }}/cells/cell-${{ matrix.cell }}.json
+
+  reduce:
+    needs: [plan, map]
+    runs-on: ${{ inputs.runner || vars.CI_RUNNER || 'self-hosted' }}
+    steps:
+      - id: reduce
+        uses: ncrmro/foundry/actions/map-reduce/reduce@main
+        with:
+          items_json: ${{ needs.plan.outputs.items_json }}
+          use_case: ${{ inputs.use_case || 'persona-review' }}
+          target: ${{ inputs.target || '' }}
+          run_id: ${{ needs.plan.outputs.run_id }}
+          transport: ${{ needs.plan.outputs.transport }}
+          s3_endpoint: ${{ needs.plan.outputs.transport == 's3-raw' && secrets.S3_ENDPOINT || '' }}
+          s3_bucket: ${{ vars.FOUNDRY_S3_BUCKET || 'foundry' }}
+          s3_region: ${{ vars.FOUNDRY_S3_REGION || 'us-east-1' }}
+          s3_access_key: ${{ secrets.S3_ACCESS_KEY }}
+          s3_secret_key: ${{ secrets.S3_SECRET_KEY }}
+          s3_prefix: ${{ needs.plan.outputs.s3_prefix }}

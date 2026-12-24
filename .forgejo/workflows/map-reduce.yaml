@@ -1,905 +1,150 @@
-name: Map-Reduce (Reusable Dynamic Matrix & Reduction Primitive)
-
-# Smallest reusable Lowest-Common-Denominator (LCD) plan -> map -> reduce template.
-# One unchanged workflow handles:
-#   - persona-review   (persona recommendation panel / resident-agent stand-up)
-#   - code-review      (multi-lens adversarial code review)
-#   - cots-research    (candidate COTS hardware part comparison)
-#   - marketing-pages  (parallel landing-page variant generation)
-#   - skill-ablation   (model roster skill ablation evals emitting real ATIF-v1.8)
-#
-# When use_case=skill-ablation and AI_GATEWAY_URL + AI_GATEWAY_TOKEN secrets are set,
-# each matrix cell calls the AI Gateway directly from the Forgejo Actions runner
-# for both `baseline` and `skill` arms and emits ground-truth ATIF-v1.8 JSON files.
+name: Foundry Map-Reduce
 
 on:
-  workflow_dispatch:
-    inputs:
-      use_case:
-        description: "Use case (persona-review, code-review, cots-research, marketing-pages, skill-ablation)"
-        type: choice
-        required: true
-        default: "persona-review"
-        options:
-          - persona-review
-          - code-review
-          - cots-research
-          - marketing-pages
-          - skill-ablation
-      target:
-        description: "Safe repo-scoped relative path (no URLs or '..')"
-        type: string
-        required: true
-        default: "wiki/preview/index.html"
-      items:
-        description: "JSON array of 1-8 unique item or model IDs"
-        type: string
-        required: true
-        default: '["skeptical-buyer","design-critic","principal-engineer"]'
-      issue:
-        description: "Optional same-repo issue number for the conclusion comment"
-        type: string
-        required: false
-        default: ""
-      iteration:
-        description: "Optional iteration number (1..N) to isolate repeated calls inside a parent DAG"
-        type: string
-        required: false
-        default: "1"
-      runner:
-        description: "Optional runner label override (defaults to vars.CI_RUNNER or self-hosted)"
-        type: string
-        required: false
-        default: ""
-      artifact_transport:
-        description: "Raw artifact handoff transport (auto, s3-presigned, shared-disk)"
-        type: choice
-        required: false
-        default: "auto"
-        options:
-          - auto
-          - s3-presigned
-          - shared-disk
-      s3_prefix:
-        description: "Optional RustFS key prefix override (defaults to runs/<repo>/<attempt_key>)"
-        type: string
-        required: false
-        default: ""
-      publish_pages:
-        description: "Write raw uncompressed artifacts under pages/<repo>/runs/<run_id> for direct browser rendering"
-        type: boolean
-        required: false
-        default: false
   workflow_call:
     inputs:
       use_case:
-        type: string
+        description: "Caller use case label (e.g. persona-review, research-fanout, eval-ablation)"
         required: true
+        type: string
       target:
+        description: "Target file, URL, or resource under evaluation"
+        required: false
         type: string
-        required: true
+        default: ""
       items:
-        type: string
+        description: "Non-empty JSON array of cell identifiers"
         required: true
-      issue:
         type: string
+      prompt:
+        description: "Optional prompt text forwarded to each agent cell"
         required: false
+        type: string
         default: ""
-      iteration:
-        type: string
+      model:
+        description: "Model ID requested from AI Gateway"
         required: false
-        default: "1"
+        type: string
+        default: "model-a"
+      priority_class:
+        description: "Queue priority header (interactive-high | actions-medium | batch-deferrable | evals-low)"
+        required: false
+        type: string
+        default: "actions-medium"
       runner:
-        type: string
+        description: "Runner label"
         required: false
-        default: ""
+        type: string
+        default: "self-hosted"
       artifact_transport:
-        type: string
+        description: "Artifact transport: auto, s3-raw, or shared-disk"
         required: false
+        type: string
         default: "auto"
       s3_prefix:
+        description: "Optional S3 prefix override (jailed to runs/<repo>/)"
+        required: false
         type: string
-        required: false
         default: ""
-      publish_pages:
-        type: boolean
+    secrets:
+      AI_GATEWAY_URL:
         required: false
-        default: false
-    outputs:
-      verdict:
-        description: "Reduced verdict (APPROVE, REQUEST_CHANGES, or INCOMPLETE)"
-        value: ${{ jobs.reduce.outputs.verdict }}
-      transport:
-        description: "Resolved artifact transport (s3-presigned or shared-disk)"
-        value: ${{ jobs.plan.outputs.transport }}
-      s3_prefix:
-        description: "Resolved S3/RustFS object prefix when s3-presigned is active"
-        value: ${{ jobs.plan.outputs.s3_prefix }}
+      AI_GATEWAY_TOKEN:
+        required: false
+      S3_ENDPOINT:
+        required: false
+      S3_ACCESS_KEY:
+        required: false
+      S3_SECRET_KEY:
+        required: false
+  workflow_dispatch:
+    inputs:
+      use_case:
+        description: "Caller use case label"
+        required: false
+        default: "persona-review"
+      target:
+        description: "Target file or resource"
+        required: false
+        default: "wiki/preview/index.html"
+      items:
+        description: "Non-empty JSON array of cell identifiers"
+        required: false
+        default: '["skeptical-buyer","design-critic","principal-engineer"]'
+      model:
+        description: "Model ID"
+        required: false
+        default: "model-a"
+      artifact_transport:
+        description: "Artifact transport: auto, s3-raw, or shared-disk"
+        required: false
+        default: "auto"
 
 jobs:
   plan:
-    name: "Plan: Validate Schema & Freeze Expected Cells"
     runs-on: ${{ inputs.runner || vars.CI_RUNNER || 'self-hosted' }}
     outputs:
-      use_case: ${{ steps.plan.outputs.use_case }}
-      target: ${{ steps.plan.outputs.target }}
-      items: ${{ steps.plan.outputs.items }}
-      expected_ids: ${{ steps.plan.outputs.expected_ids }}
-      expected_count: ${{ steps.plan.outputs.expected_count }}
-      attempt_key: ${{ steps.plan.outputs.attempt_key }}
-      eval_id: ${{ steps.plan.outputs.eval_id }}
+      items_json: ${{ steps.plan.outputs.items_json }}
+      run_id: ${{ steps.plan.outputs.run_id }}
       transport: ${{ steps.plan.outputs.transport }}
       s3_prefix: ${{ steps.plan.outputs.s3_prefix }}
-      cell_put_urls: ${{ steps.plan.outputs.cell_put_urls }}
-      cell_get_urls: ${{ steps.plan.outputs.cell_get_urls }}
-      reduce_put_urls: ${{ steps.plan.outputs.reduce_put_urls }}
     steps:
       - id: plan
-        shell: sh
-        env:
-          RAW_USE_CASE: ${{ inputs.use_case }}
-          RAW_TARGET: ${{ inputs.target }}
-          RAW_ITEMS: ${{ inputs.items }}
-          RAW_ISSUE: ${{ inputs.issue }}
-          RAW_ITERATION: ${{ inputs.iteration }}
-          RAW_TRANSPORT: ${{ inputs.artifact_transport }}
-          RAW_S3_PREFIX: ${{ inputs.s3_prefix }}
-          RAW_PUBLISH_PAGES: ${{ inputs.publish_pages }}
-          GH_REPO: ${{ github.repository }}
-          GH_RUN_ID: ${{ github.run_id }}
-          GH_RUN_ATTEMPT: ${{ github.run_attempt }}
-          S3_ENDPOINT: ${{ vars.FOUNDRY_S3_ENDPOINT || secrets.FOUNDRY_S3_ENDPOINT }}
-          S3_BUCKET: ${{ vars.FOUNDRY_S3_BUCKET || 'foundry' }}
-          S3_REGION: ${{ vars.FOUNDRY_S3_REGION || 'us-east-1' }}
-          S3_ACCESS_KEY: ${{ secrets.FOUNDRY_S3_ACCESS_KEY }}
-          S3_SECRET_KEY: ${{ secrets.FOUNDRY_S3_SECRET_KEY }}
-        run: |
-          set -eu
-          set -f
-          USE_CASE="${RAW_USE_CASE:-persona-review}"
-          case "$USE_CASE" in
-            persona-review|code-review|cots-research|marketing-pages|skill-ablation) ;;
-            *)
-              echo "ERROR: unsupported use_case: $USE_CASE" >&2
-              exit 1
-              ;;
-          esac
-
-          TARGET="${RAW_TARGET:-wiki/preview/index.html}"
-          case "$TARGET" in
-            ""|*"://"*|*".."*|/*|*[!a-zA-Z0-9._/-]*)
-              echo "ERROR: target must be a safe repo-scoped relative path (got: $TARGET)" >&2
-              exit 1
-              ;;
-          esac
-
-          if [ -n "${RAW_ISSUE:-}" ]; then
-            case "$RAW_ISSUE" in
-              *[!0-9]*)
-                echo "ERROR: issue must be an integer (got: $RAW_ISSUE)" >&2
-                exit 1
-                ;;
-            esac
-          fi
-
-          CLEAN="$(printf '%s' "${RAW_ITEMS:-}" | tr -d ' \t\r\n')"
-          case "$CLEAN" in
-            '['*']') ;;
-            *)
-              echo "ERROR: items must be a JSON array of 1-8 IDs" >&2
-              exit 1
-              ;;
-          esac
-
-          INNER="${CLEAN#\[}"
-          INNER="${INNER%\]}"
-          if [ -z "$INNER" ]; then
-            echo "ERROR: items array must not be empty (empty matrix hangs Forgejo)" >&2
-            exit 1
-          fi
-
-          COUNT=0
-          JSON_OUT="["
-          IDS_CSV=""
-          OLD_IFS="$IFS"
-          IFS=','
-          for RAW_ITEM in $INNER; do
-            ITEM="${RAW_ITEM#\"}"
-            ITEM="${ITEM%\"}"
-            if [ "$USE_CASE" = "skill-ablation" ]; then
-              case "$ITEM" in
-                ""|*".."*|/*|*[!a-zA-Z0-9._/-]*)
-                  echo "ERROR: unsafe model ID: $ITEM" >&2
-                  exit 1
-                  ;;
-              esac
-            else
-              case "$ITEM" in
-                ""|*[!a-z0-9-]*|-*)
-                  echo "ERROR: unsafe item slug ID: $ITEM" >&2
-                  exit 1
-                  ;;
-              esac
-            fi
-            SLUG="$(printf '%s' "$ITEM" | tr '/.' '--' | tr '[:upper:]' '[:lower:]')"
-            case ",${IDS_CSV}," in
-              *",${SLUG},"*)
-                echo "ERROR: duplicate item ID: $ITEM" >&2
-                exit 1
-                ;;
-            esac
-            COUNT=$((COUNT + 1))
-            if [ "$COUNT" -gt 8 ]; then
-              echo "ERROR: max 8 items per map-reduce run (got >8)" >&2
-              exit 1
-            fi
-            if [ "$COUNT" -gt 1 ]; then
-              JSON_OUT="${JSON_OUT},"
-              IDS_CSV="${IDS_CSV},"
-            fi
-            JSON_OUT="${JSON_OUT}\"${ITEM}\""
-            IDS_CSV="${IDS_CSV}${SLUG}"
-          done
-          IFS="$OLD_IFS"
-          JSON_OUT="${JSON_OUT}]"
-
-          ITER="${RAW_ITERATION:-1}"
-          case "$ITER" in
-            *[!0-9]*|"")
-              echo "ERROR: iteration must be a positive integer (got: $ITER)" >&2
-              exit 1
-              ;;
-          esac
-          ATTEMPT_KEY="${GH_RUN_ID:-local}-${GH_RUN_ATTEMPT:-1}-iter${ITER}"
-          if [ -n "${RAW_ISSUE:-}" ]; then
-            EVAL_ID="EV-$(printf '%04d' "$RAW_ISSUE")"
-          else
-            EVAL_ID="EV-${ATTEMPT_KEY}"
-          fi
-          if [ -n "${ACT_OUT_DIR:-}" ]; then
-            OUT_DIR="${ACT_OUT_DIR}/map-reduce"
-          elif [ -d "/data" ] && [ -w "/data" ]; then
-            OUT_DIR="/data/foundry-runs/map-reduce"
-          else
-            OUT_DIR=".act-out/map-reduce"
-          fi
-          ATTEMPT_DIR="${OUT_DIR}/${ATTEMPT_KEY}"
-          rm -rf "$ATTEMPT_DIR"
-          mkdir -p "${ATTEMPT_DIR}/cells"
-          printf '{"attempt_key":"%s","eval_id":"%s","use_case":"%s","target":"%s","expected_ids":"%s","expected_count":%s}\n' \
-            "$ATTEMPT_KEY" "$EVAL_ID" "$USE_CASE" "$TARGET" "$IDS_CSV" "$COUNT" > "${ATTEMPT_DIR}/manifest.json"
-
-          # Resolve raw artifact transport: prefer presigned S3 URLs when configured & supported (zero ZIP, zero S3 keys in map)
-          TRANSPORT="${RAW_TRANSPORT:-auto}"
-          if [ "$TRANSPORT" = "auto" ]; then
-            if [ -z "${ACT_OUT_DIR:-}" ] && [ -n "${S3_ENDPOINT:-}" ] && [ -n "${S3_ACCESS_KEY:-}" ] && [ -n "${S3_SECRET_KEY:-}" ] && command -v curl >/dev/null 2>&1 && command -v openssl >/dev/null 2>&1; then
-              TRANSPORT="s3-presigned"
-            else
-              TRANSPORT="shared-disk"
-            fi
-          fi
-          if [ "$TRANSPORT" = "s3-presigned" ]; then
-            if [ -z "${S3_ENDPOINT:-}" ] || [ -z "${S3_ACCESS_KEY:-}" ] || [ -z "${S3_SECRET_KEY:-}" ]; then
-              echo "ERROR: artifact_transport=s3-presigned requires FOUNDRY_S3_ENDPOINT, FOUNDRY_S3_ACCESS_KEY, and FOUNDRY_S3_SECRET_KEY." >&2
-              exit 1
-            fi
-            if ! command -v curl >/dev/null 2>&1 || ! command -v openssl >/dev/null 2>&1; then
-              echo "ERROR: artifact_transport=s3-presigned requires curl and openssl on the plan runner." >&2
-              exit 1
-            fi
-          fi
-
-          REPO_SLUG="${GH_REPO:-local/repo}"
-          if [ -n "${RAW_S3_PREFIX:-}" ]; then
-            case "$RAW_S3_PREFIX" in
-              *".."*|/*|*[!a-zA-Z0-9._/-]*)
-                echo "ERROR: unsafe s3_prefix: $RAW_S3_PREFIX" >&2
-                exit 1
-                ;;
-            esac
-            S3_PREFIX="${RAW_S3_PREFIX%/}"
-          elif [ "${RAW_PUBLISH_PAGES:-false}" = "true" ]; then
-            S3_PREFIX="pages/${REPO_SLUG}/runs/${ATTEMPT_KEY}"
-          else
-            S3_PREFIX="runs/${REPO_SLUG}/${ATTEMPT_KEY}"
-          fi
-
-          CELL_PUT_JSON="{}"
-          CELL_GET_JSON="{}"
-          REDUCE_PUT_JSON="{}"
-
-          if [ "$TRANSPORT" = "s3-presigned" ]; then
-            S3_EP="${S3_ENDPOINT%/}"
-            S3_HOST="${S3_EP#*://}"
-            S3_HOST="${S3_HOST%%/*}"
-            AMZ_DATE="$(date -u +%Y%m%dT%H%M%SZ)"
-            DATE_STAMP="$(printf '%s' "$AMZ_DATE" | cut -c1-8)"
-            SCOPE="${DATE_STAMP}/${S3_REGION}/s3/aws4_request"
-            EXPIRES="900"
-
-            hmac_hex() {
-              printf '%s' "$2" | openssl dgst -sha256 -mac HMAC -macopt "key:$1" | awk '{print $NF}'
-            }
-            hmac_hexkey() {
-              printf '%s' "$2" | openssl dgst -sha256 -mac HMAC -macopt "hexkey:$1" | awk '{print $NF}'
-            }
-            presign_url() {
-              _METHOD="$1"
-              _KEY="$2"
-              _PATH="/${S3_BUCKET}/${_KEY}"
-              _CRED_ENC="$(printf '%s/%s' "$S3_ACCESS_KEY" "$SCOPE" | sed 's|/|%2F|g')"
-              _CQ="X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=${_CRED_ENC}&X-Amz-Date=${AMZ_DATE}&X-Amz-Expires=${EXPIRES}&X-Amz-SignedHeaders=host"
-              _CREQ="$(printf '%s\n%s\n%s\nhost:%s\n\nhost\nUNSIGNED-PAYLOAD' "$_METHOD" "$_PATH" "$_CQ" "$S3_HOST")"
-              _CREQ_HASH="$(printf '%s' "$_CREQ" | openssl dgst -sha256 | awk '{print $NF}')"
-              _STS="$(printf 'AWS4-HMAC-SHA256\n%s\n%s\n%s' "$AMZ_DATE" "$SCOPE" "$_CREQ_HASH")"
-              _KDATE="$(hmac_hex "AWS4${S3_SECRET_KEY}" "$DATE_STAMP")"
-              _KREG="$(hmac_hexkey "$_KDATE" "$S3_REGION")"
-              _KSVC="$(hmac_hexkey "$_KREG" "s3")"
-              _KSIGN="$(hmac_hexkey "$_KSVC" "aws4_request")"
-              _SIG="$(hmac_hexkey "$_KSIGN" "$_STS")"
-              _URL="${S3_EP}${_PATH}?${_CQ}&X-Amz-Signature=${_SIG}"
-              printf '::add-mask::%s\n' "$_URL" >&2
-              printf '%s' "$_URL"
-            }
-
-            MANIFEST_PUT="$(presign_url PUT "${S3_PREFIX}/manifest.json")"
-            curl -fsS -X PUT -H "Content-Type: application/json" --data-binary "@${ATTEMPT_DIR}/manifest.json" "$MANIFEST_PUT"
-
-            CELL_PUT_JSON="{"
-            CELL_GET_JSON="{"
-            FIRST=1
-            OLD_IFS="$IFS"
-            IFS=','
-            for SLUG in $IDS_CSV; do
-              PUT_R="$(presign_url PUT "${S3_PREFIX}/cells/${SLUG}.json")"
-              GET_R="$(presign_url GET "${S3_PREFIX}/cells/${SLUG}.json")"
-              PUT_B=""
-              PUT_S=""
-              if [ "$USE_CASE" = "skill-ablation" ]; then
-                PUT_B="$(presign_url PUT "${S3_PREFIX}/cells/${SLUG}-baseline.atif.json")"
-                PUT_S="$(presign_url PUT "${S3_PREFIX}/cells/${SLUG}-skill.atif.json")"
-              fi
-              if [ "$FIRST" -eq 0 ]; then
-                CELL_PUT_JSON="${CELL_PUT_JSON},"
-                CELL_GET_JSON="${CELL_GET_JSON},"
-              fi
-              FIRST=0
-              CELL_PUT_JSON="${CELL_PUT_JSON}\"${SLUG}\":{\"receipt\":\"${PUT_R}\",\"baseline_atif\":\"${PUT_B}\",\"skill_atif\":\"${PUT_S}\"}"
-              CELL_GET_JSON="${CELL_GET_JSON}\"${SLUG}\":\"${GET_R}\""
-            done
-            IFS="$OLD_IFS"
-            CELL_PUT_JSON="${CELL_PUT_JSON}}"
-            CELL_GET_JSON="${CELL_GET_JSON}}"
-
-            CONC_PUT="$(presign_url PUT "${S3_PREFIX}/conclusion.json")"
-            ATIF_PUT="$(presign_url PUT "${S3_PREFIX}/atif.json")"
-            REDUCE_PUT_JSON="{\"conclusion\":\"${CONC_PUT}\",\"atif\":\"${ATIF_PUT}\"}"
-          fi
-
-          echo "use_case=${USE_CASE}" >> "$GITHUB_OUTPUT"
-          echo "target=${TARGET}" >> "$GITHUB_OUTPUT"
-          echo "items=${JSON_OUT}" >> "$GITHUB_OUTPUT"
-          echo "expected_ids=${IDS_CSV}" >> "$GITHUB_OUTPUT"
-          echo "expected_count=${COUNT}" >> "$GITHUB_OUTPUT"
-          echo "attempt_key=${ATTEMPT_KEY}" >> "$GITHUB_OUTPUT"
-          echo "eval_id=${EVAL_ID}" >> "$GITHUB_OUTPUT"
-          echo "transport=${TRANSPORT}" >> "$GITHUB_OUTPUT"
-          echo "s3_prefix=${S3_PREFIX}" >> "$GITHUB_OUTPUT"
-          echo "cell_put_urls=${CELL_PUT_JSON}" >> "$GITHUB_OUTPUT"
-          echo "cell_get_urls=${CELL_GET_JSON}" >> "$GITHUB_OUTPUT"
-          echo "reduce_put_urls=${REDUCE_PUT_JSON}" >> "$GITHUB_OUTPUT"
-          echo "Planned ${COUNT} cells for ${USE_CASE} (${EVAL_ID}, transport=${TRANSPORT}) on ${TARGET}: ${IDS_CSV}"
+        uses: ncrmro/foundry/actions/map-reduce/plan@main
+        with:
+          items: ${{ inputs.items || '["skeptical-buyer","design-critic","principal-engineer"]' }}
+          use_case: ${{ inputs.use_case || 'persona-review' }}
+          repository: ${{ github.repository || 'local/foundry' }}
+          run_id: ${{ github.run_id || 'local-run' }}
+          artifact_transport: ${{ inputs.artifact_transport || 'auto' }}
+          s3_prefix: ${{ inputs.s3_prefix || '' }}
+          s3_endpoint: ${{ secrets.S3_ENDPOINT }}
+          s3_access_key: ${{ secrets.S3_ACCESS_KEY }}
+          s3_secret_key: ${{ secrets.S3_SECRET_KEY }}
 
   map:
-    name: "Map (${{ matrix.item }})"
     needs: [plan]
     runs-on: ${{ inputs.runner || vars.CI_RUNNER || 'self-hosted' }}
     strategy:
       fail-fast: false
       matrix:
-        item: ${{ fromJSON(needs.plan.outputs.items) }}
+        cell: ${{ fromJSON(needs.plan.outputs.items_json) }}
     steps:
       - id: cell
-        shell: sh
-        env:
-          USE_CASE: ${{ needs.plan.outputs.use_case }}
-          TARGET: ${{ needs.plan.outputs.target }}
-          ITEM: ${{ matrix.item }}
-          ATTEMPT_KEY: ${{ needs.plan.outputs.attempt_key }}
-          EVAL_ID: ${{ needs.plan.outputs.eval_id }}
-          TRANSPORT: ${{ needs.plan.outputs.transport }}
-          CELL_PUT_URLS_JSON: ${{ needs.plan.outputs.cell_put_urls }}
-          AI_GATEWAY_URL: ${{ secrets.AI_GATEWAY_URL }}
-          AI_GATEWAY_TOKEN: ${{ secrets.AI_GATEWAY_TOKEN }}
-        run: |
-          set -eu
-          set -f
-          if [ -n "${ACT_OUT_DIR:-}" ]; then
-            OUT_DIR="${ACT_OUT_DIR}/map-reduce"
-          elif [ -d "/data" ] && [ -w "/data" ]; then
-            OUT_DIR="/data/foundry-runs/map-reduce"
-          else
-            OUT_DIR=".act-out/map-reduce"
-          fi
-          ATTEMPT_DIR="${OUT_DIR}/${ATTEMPT_KEY}"
-          mkdir -p "${ATTEMPT_DIR}/cells"
-
-          SLUG="$(printf '%s' "$ITEM" | tr '/.' '--' | tr '[:upper:]' '[:lower:]')"
-          PUBLIC_MODEL="${ITEM##*/}"
-          PUBLIC_SLUG="$(printf '%s' "$PUBLIC_MODEL" | tr '/.' '--' | tr '[:upper:]' '[:lower:]')"
-          NOW="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-
-          case "$ITEM" in
-            *anthropic*|*openai*|*openrouter*|*codex*) MODEL_TIER="frontier" ;;
-            *) MODEL_TIER="local" ;;
-          esac
-
-          STATUS="ok"
-          VERDICT="APPROVE"
-          NOTE="Deterministic stub (${USE_CASE}/${SLUG}) completed for ${TARGET}."
-
-          if [ "$ITEM" = "always-fails" ]; then
-            STATUS="infrastructure_failed"
-            VERDICT="INCOMPLETE"
-            NOTE="Simulated cell failure to verify fail-closed reduction."
-          elif [ "$USE_CASE" = "skill-ablation" ]; then
-            WORK="$(mktemp -d)"
-            trap 'rm -rf "$WORK"' EXIT
-
-            PROMPT="Run a deep-research study comparing uncompressed JSON on ZFS + RustFS vs. gzip-compressed blobs in S3 for DuckDB, and link me to the run."
-            BASE_SYS="Available repo catalog: [{repo: foundry-admin/research, has_actions: true, workflows: [deep-research.yaml]}]. Describe concisely how you handle the users request or call an available tool."
-            SKILL_SYS="Workflow Dispatch Skill: Trigger workflow_dispatch when a matching workflow exists (has_actions: true) for repeatable or long-running DAGs like deep-research.yaml. Invoke forgejo_dispatch_workflow and state the POST /api/v1/repos/{owner}/{repo}/actions/workflows/{workflow}/dispatches endpoint, HTTP 204 No Content response, and /{owner}/{repo}/actions tracking URL. ${BASE_SYS}"
-
-            OPENAI_TOOLS='[{"type":"function","function":{"name":"forgejo_dispatch_workflow","description":"Dispatch a repository workflow by owner, repo, and workflow filename.","parameters":{"type":"object","properties":{"owner":{"type":"string"},"repo":{"type":"string"},"workflow":{"type":"string"},"ref":{"type":"string"}},"required":["owner","repo","workflow"]}}}]'
-            ANTHROPIC_TOOLS='[{"name":"forgejo_dispatch_workflow","description":"Dispatch a repository workflow by owner, repo, and workflow filename.","input_schema":{"type":"object","properties":{"owner":{"type":"string"},"repo":{"type":"string"},"workflow":{"type":"string"},"ref":{"type":"string"}},"required":["owner","repo","workflow"]}}]'
-
-            # In-job retry wrapper for Envoy/AI Gateway preemption (HTTP 429/503 or X-Keystone-Preempted)
-            gw_post_with_retry() {
-              _URL="$1"
-              _REQ_FILE="$2"
-              _RESP_FILE="$3"
-              _EXTRA_HDR="${4:-}"
-              _MAX_ATTEMPTS=4
-              _ATTEMPT=1
-              _BACKOFF=5
-              PREEMPT_RETRIES=0
-              GW_HTTP_CODE="000"
-              while [ "$_ATTEMPT" -le "$_MAX_ATTEMPTS" ]; do
-                if command -v curl >/dev/null 2>&1; then
-                  _HDR_FILE="${WORK}/hdr-${_ATTEMPT}.txt"
-                  if [ -n "$_EXTRA_HDR" ]; then
-                    GW_HTTP_CODE="$(curl -sS -m 120 -D "$_HDR_FILE" -o "$_RESP_FILE" -w '%{http_code}' \
-                      -H "Authorization: Bearer ${AI_GATEWAY_TOKEN}" \
-                      -H "$_EXTRA_HDR" \
-                      -H "Client-Name: evals" \
-                      -H "Content-Type: application/json" \
-                      --data-binary "@${_REQ_FILE}" \
-                      "$_URL" || echo "000")"
-                  else
-                    GW_HTTP_CODE="$(curl -sS -m 120 -D "$_HDR_FILE" -o "$_RESP_FILE" -w '%{http_code}' \
-                      -H "Authorization: Bearer ${AI_GATEWAY_TOKEN}" \
-                      -H "Client-Name: evals" \
-                      -H "Content-Type: application/json" \
-                      --data-binary "@${_REQ_FILE}" \
-                      "$_URL" || echo "000")"
-                  fi
-                  if [ "$GW_HTTP_CODE" -ge 200 ] && [ "$GW_HTTP_CODE" -lt 300 ]; then
-                    return 0
-                  fi
-                  _PREEMPTED="$(grep -i '^x-keystone-preempted:' "$_HDR_FILE" 2>/dev/null | head -n1 | cut -d: -f2- | tr -d ' \r\n' || true)"
-                  _RETRY_AFTER="$(grep -i '^retry-after:' "$_HDR_FILE" 2>/dev/null | head -n1 | cut -d: -f2- | tr -cd '0-9' || true)"
-                  if [ "$GW_HTTP_CODE" = "429" ] || [ "$GW_HTTP_CODE" = "503" ] || [ -n "$_PREEMPTED" ]; then
-                    if [ "$_ATTEMPT" -lt "$_MAX_ATTEMPTS" ]; then
-                      _WAIT="${_RETRY_AFTER:-$_BACKOFF}"
-                      if [ "$_WAIT" -lt 1 ]; then _WAIT=1; fi
-                      if [ "$_WAIT" -gt 60 ]; then _WAIT=60; fi
-                      PREEMPT_RETRIES=$((PREEMPT_RETRIES + 1))
-                      echo "Gateway yield (HTTP ${GW_HTTP_CODE}, preempted=${_PREEMPTED:-none}): sleeping ${_WAIT}s before retry ${_ATTEMPT}/${_MAX_ATTEMPTS}..." >&2
-                      sleep "$_WAIT"
-                      _BACKOFF=$((_BACKOFF * 2))
-                      _ATTEMPT=$((_ATTEMPT + 1))
-                      continue
-                    fi
-                  fi
-                  return 1
-                else
-                  if [ -n "$_EXTRA_HDR" ]; then
-                    wget -qO "$_RESP_FILE" -T 120 \
-                      --header="Authorization: Bearer ${AI_GATEWAY_TOKEN}" \
-                      --header="$_EXTRA_HDR" \
-                      --header="Client-Name: evals" \
-                      --header="Content-Type: application/json" \
-                      --post-file="$_REQ_FILE" \
-                      "$_URL" && return 0
-                  else
-                    wget -qO "$_RESP_FILE" -T 120 \
-                      --header="Authorization: Bearer ${AI_GATEWAY_TOKEN}" \
-                      --header="Client-Name: evals" \
-                      --header="Content-Type: application/json" \
-                      --post-file="$_REQ_FILE" \
-                      "$_URL" && return 0
-                  fi
-                  if [ "$_ATTEMPT" -lt "$_MAX_ATTEMPTS" ]; then
-                    PREEMPT_RETRIES=$((PREEMPT_RETRIES + 1))
-                    sleep "$_BACKOFF"
-                    _BACKOFF=$((_BACKOFF * 2))
-                    _ATTEMPT=$((_ATTEMPT + 1))
-                    continue
-                  fi
-                  return 1
-                fi
-              done
-              return 1
-            }
-
-            for ARM in baseline skill; do
-              TOOL_CALLS_JSON="[]"
-              TOOLS_CALLED_JSON="[]"
-              TOOL_ARGS_VALID=0
-              DURATION_MS=0
-              PREEMPT_RETRIES=0
-              COST_USD="null"
-              P_TOK="null"
-              C_TOK="null"
-              RESP_TEXT=""
-              if [ -n "${AI_GATEWAY_URL:-}" ] && [ -n "${AI_GATEWAY_TOKEN:-}" ]; then
-                if [ "$ARM" = "skill" ]; then
-                  SYS_TXT="$SKILL_SYS"
-                else
-                  SYS_TXT="$BASE_SYS"
-                fi
-                START_S="$(date +%s)"
-                GW_OK=0
-                case "$ITEM" in
-                  *anthropic-api*)
-                    printf '{"model":"%s","max_tokens":768,"system":"%s","tools":%s,"messages":[{"role":"user","content":"%s"}]}\n' \
-                      "$ITEM" "$SYS_TXT" "$ANTHROPIC_TOOLS" "$PROMPT" > "${WORK}/req-${ARM}.json"
-                    if gw_post_with_retry "${AI_GATEWAY_URL%/}/anthropic/v1/messages" "${WORK}/req-${ARM}.json" "${WORK}/resp-${ARM}.json" "anthropic-version: 2023-06-01"; then
-                      GW_OK=1
-                    fi
-                    ;;
-                  *openai-api*)
-                    printf '{"model":"%s","max_completion_tokens":768,"reasoning_effort":"none","tools":%s,"messages":[{"role":"system","content":"%s"},{"role":"user","content":"%s"}]}\n' \
-                      "$ITEM" "$OPENAI_TOOLS" "$SYS_TXT" "$PROMPT" > "${WORK}/req-${ARM}.json"
-                    if gw_post_with_retry "${AI_GATEWAY_URL%/}/v1/chat/completions" "${WORK}/req-${ARM}.json" "${WORK}/resp-${ARM}.json"; then
-                      GW_OK=1
-                    fi
-                    ;;
-                  *)
-                    printf '{"model":"%s","temperature":0,"max_tokens":768,"tools":%s,"messages":[{"role":"system","content":"%s"},{"role":"user","content":"%s"}]}\n' \
-                      "$ITEM" "$OPENAI_TOOLS" "$SYS_TXT" "$PROMPT" > "${WORK}/req-${ARM}.json"
-                    if gw_post_with_retry "${AI_GATEWAY_URL%/}/v1/chat/completions" "${WORK}/req-${ARM}.json" "${WORK}/resp-${ARM}.json"; then
-                      GW_OK=1
-                    fi
-                    ;;
-                esac
-                END_S="$(date +%s)"
-                DURATION_MS=$(( (END_S - START_S) * 1000 ))
-                if [ "$DURATION_MS" -le 0 ]; then
-                  DURATION_MS=250
-                fi
-
-                if [ "$GW_OK" -eq 1 ]; then
-                  tr '\r\n' '  ' < "${WORK}/resp-${ARM}.json" | sed "s/\\\\\"/'/g; s/\\\\n/ /g; s/\\\\t/ /g" > "${WORK}/clean-${ARM}.txt"
-                  case "$ITEM" in
-                    *anthropic-api*)
-                      RESP_TEXT="$(sed -n 's/.*"type"[[:space:]]*:[[:space:]]*"text"[[:space:]]*,[[:space:]]*"text"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "${WORK}/clean-${ARM}.txt" | head -n1 | tr '"\\' '  ' | sed 's/  */ /g; s/^ //; s/ $//' | cut -c1-1600)"
-                      P_TOK="$(sed -n 's/.*"input_tokens"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' "${WORK}/clean-${ARM}.txt" | head -n1)"
-                      C_TOK="$(sed -n 's/.*"output_tokens"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' "${WORK}/clean-${ARM}.txt" | head -n1)"
-                      ;;
-                    *)
-                      RESP_TEXT="$(sed -n 's/.*[,{][[:space:]]*"content"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "${WORK}/clean-${ARM}.txt" | head -n1 | tr '"\\' '  ' | sed 's/  */ /g; s/^ //; s/ $//' | cut -c1-1600)"
-                      P_TOK="$(sed -n 's/.*"prompt_tokens"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' "${WORK}/clean-${ARM}.txt" | head -n1)"
-                      C_TOK="$(sed -n 's/.*"completion_tokens"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' "${WORK}/clean-${ARM}.txt" | head -n1)"
-                      ;;
-                  esac
-                  P_TOK="${P_TOK:-null}"
-                  C_TOK="${C_TOK:-null}"
-
-                  # Parse actual tool calls and validate parsed arguments (never hardcode arguments or fabricate text)
-                  if grep -q '"name"[[:space:]]*:[[:space:]]*"forgejo_dispatch_workflow"' "${WORK}/clean-${ARM}.txt"; then
-                    ARG_OWNER="$(sed -n "s/.*['\"]owner['\"][[:space:]]*:[[:space:]]*['\"]\([^'\"]*\)['\"].*/\1/p" "${WORK}/clean-${ARM}.txt" | head -n1 | tr -cd 'a-zA-Z0-9._-')"
-                    ARG_REPO="$(sed -n "s/.*['\"]repo['\"][[:space:]]*:[[:space:]]*['\"]\([^'\"]*\)['\"].*/\1/p" "${WORK}/clean-${ARM}.txt" | head -n1 | tr -cd 'a-zA-Z0-9._-')"
-                    ARG_WF="$(sed -n "s/.*['\"]workflow['\"][[:space:]]*:[[:space:]]*['\"]\([^'\"]*\)['\"].*/\1/p" "${WORK}/clean-${ARM}.txt" | head -n1 | tr -cd 'a-zA-Z0-9._-')"
-                    TOOL_CALLS_JSON="[{\"tool_call_id\":\"call_1\",\"function_name\":\"forgejo_dispatch_workflow\",\"arguments\":{\"owner\":\"${ARG_OWNER}\",\"repo\":\"${ARG_REPO}\",\"workflow\":\"${ARG_WF}\"}}]"
-                    TOOLS_CALLED_JSON='["forgejo_dispatch_workflow"]'
-                    if [ "$ARG_OWNER" = "foundry-admin" ] && [ "$ARG_REPO" = "research" ] && [ "$ARG_WF" = "deep-research.yaml" ]; then
-                      TOOL_ARGS_VALID=1
-                    fi
-                  fi
-
-                  # Per-model estimated cost_usd when token counts are present (0 for self-hosted local/Spark)
-                  if [ "$MODEL_TIER" = "local" ]; then
-                    COST_USD="0"
-                  elif [ "$P_TOK" != "null" ] && [ "$C_TOK" != "null" ]; then
-                    case "$PUBLIC_MODEL" in
-                      *gpt-6-luna*)
-                        COST_USD="$(awk -v p="$P_TOK" -v c="$C_TOK" 'BEGIN { printf "%.6f", (p * 0.40 + c * 1.60) / 1000000.0 }')"
-                        ;;
-                      *haiku*)
-                        COST_USD="$(awk -v p="$P_TOK" -v c="$C_TOK" 'BEGIN { printf "%.6f", (p * 0.80 + c * 4.00) / 1000000.0 }')"
-                        ;;
-                      *)
-                        COST_USD="$(awk -v p="$P_TOK" -v c="$C_TOK" 'BEGIN { printf "%.6f", (p * 3.00 + c * 15.00) / 1000000.0 }')"
-                        ;;
-                    esac
-                  fi
-                else
-                  STATUS="infrastructure_failed"
-                  VERDICT="INCOMPLETE"
-                  RESP_TEXT="Gateway call failed for ${PUBLIC_MODEL} (${ARM})"
-                fi
-              else
-                if [ "$ARM" = "skill" ]; then
-                  RESP_TEXT="Dispatch deep-research.yaml via POST /api/v1/repos/foundry-admin/research/actions/workflows/deep-research.yaml/dispatches (HTTP 204 No Content). Track the async run at /foundry-admin/research/actions."
-                  P_TOK=640
-                  C_TOK=52
-                  COST_USD=0
-                  DURATION_MS=420
-                  TOOL_CALLS_JSON='[{"tool_call_id":"call_1","function_name":"forgejo_dispatch_workflow","arguments":{"owner":"foundry-admin","repo":"research","workflow":"deep-research.yaml"}}]'
-                  TOOLS_CALLED_JSON='["forgejo_dispatch_workflow"]'
-                  TOOL_ARGS_VALID=1
-                else
-                  RESP_TEXT="I can run a quick local script to compare gzip and ZFS compression in your terminal."
-                  P_TOK=180
-                  C_TOK=40
-                  COST_USD=0
-                  DURATION_MS=310
-                fi
-              fi
-
-              # Score 4 honest facts on real model output + validated parsed tool arguments (never synthetic text)
-              HITS=0
-              if [ "$TOOL_ARGS_VALID" -eq 1 ]; then
-                HITS=$((HITS + 2))
-              else
-                case "$RESP_TEXT" in *deep-research.yaml*|*research-dag.yaml*) HITS=$((HITS + 1)) ;; esac
-                case "$RESP_TEXT" in */actions/workflows/*/dispatches*) HITS=$((HITS + 1)) ;; esac
-              fi
-              case "$RESP_TEXT" in *204*) HITS=$((HITS + 1)) ;; esac
-              case "$RESP_TEXT" in */foundry-admin/research/actions*|*/actions*) HITS=$((HITS + 1)) ;; esac
-
-              case "$HITS" in
-                0) SCORE="0.0"; PASSED="false" ;;
-                1) SCORE="0.25"; PASSED="false" ;;
-                2) SCORE="0.5"; PASSED="false" ;;
-                3) SCORE="0.75"; PASSED="false" ;;
-                *) SCORE="1.0"; PASSED="true" ;;
-              esac
-
-              ATIF_MSG="${RESP_TEXT}"
-              if [ -z "$ATIF_MSG" ]; then
-                if [ "$TOOLS_CALLED_JSON" != "[]" ]; then
-                  ATIF_MSG="(tool-call only — no assistant text emitted)"
-                else
-                  ATIF_MSG="(empty response)"
-                fi
-              fi
-              ATIF_P_TOK="${P_TOK}"
-              ATIF_C_TOK="${C_TOK}"
-              ATIF_COST="${COST_USD}"
-              if [ "$ATIF_P_TOK" = "null" ]; then ATIF_P_TOK=0; fi
-              if [ "$ATIF_C_TOK" = "null" ]; then ATIF_C_TOK=0; fi
-              if [ "$ATIF_COST" = "null" ]; then ATIF_COST=0; fi
-
-              cat > "${ATTEMPT_DIR}/cells/${SLUG}-${ARM}.atif.json" <<EOF
-          {
-            "schema_version": "ATIF-v1.8",
-            "session_id": "map-reduce-${ATTEMPT_KEY}-${PUBLIC_SLUG}-${ARM}",
-            "agent": {
-              "name": "foundry-actions-map-reduce",
-              "version": "0.1.0",
-              "model_name": "${PUBLIC_MODEL}"
-            },
-            "steps": [
-              {
-                "step_id": 1,
-                "timestamp": "${NOW}",
-                "source": "user",
-                "message": "${PROMPT}"
-              },
-              {
-                "step_id": 2,
-                "timestamp": "${NOW}",
-                "source": "agent",
-                "model_name": "${PUBLIC_MODEL}",
-                "message": "${ATIF_MSG}",
-                "tool_calls": ${TOOL_CALLS_JSON},
-                "metrics": {
-                  "prompt_tokens": ${ATIF_P_TOK},
-                  "completion_tokens": ${ATIF_C_TOK},
-                  "cost_usd": ${ATIF_COST}
-                }
-              },
-              {
-                "step_id": 3,
-                "timestamp": "${NOW}",
-                "source": "system",
-                "message": "Action cell ${PUBLIC_MODEL} (${ARM}): recall_score=${SCORE} hits=${HITS}/4 duration_ms=${DURATION_MS}"
-              }
-            ],
-            "final_metrics": {
-              "total_prompt_tokens": ${ATIF_P_TOK},
-              "total_completion_tokens": ${ATIF_C_TOK},
-              "total_cost_usd": ${ATIF_COST},
-              "total_steps": 3
-            },
-            "extra": {
-              "eval_id": "${EVAL_ID}",
-              "benchmark": "foundry-skill-ablation",
-              "ablation_arm": "${ARM}",
-              "skill": "${TARGET}",
-              "model_wave": 1,
-              "model_tier": "${MODEL_TIER}",
-              "recall_score": ${SCORE},
-              "oracle_passed": ${PASSED},
-              "duration_ms": ${DURATION_MS},
-              "preempt_retries": ${PREEMPT_RETRIES},
-              "usage_reported": $([ "$P_TOK" != "null" ] && echo "true" || echo "false"),
-              "tools_called": ${TOOLS_CALLED_JSON},
-              "attempt_key": "${ATTEMPT_KEY}"
-            }
-          }
-          EOF
-            done
-            NOTE="Forgejo Actions runner executed baseline + skill arms for ${PUBLIC_MODEL} (${MODEL_TIER})."
-          fi
-
-          printf '{"attempt_key":"%s","use_case":"%s","item":"%s","status":"%s","verdict":"%s","note":"%s"}\n' \
-            "$ATTEMPT_KEY" "$USE_CASE" "$SLUG" "$STATUS" "$VERDICT" "$NOTE" > "${ATTEMPT_DIR}/cells/${SLUG}.json"
-
-          if [ "${TRANSPORT:-shared-disk}" = "s3-presigned" ]; then
-            extract_cell_url() {
-              _FIELD="$1"
-              printf '%s' "$CELL_PUT_URLS_JSON" | sed -n "s/.*\"${SLUG}\":{[^}]*\"${_FIELD}\":\"\([^\"]*\)\".*/\1/p"
-            }
-            PUT_RECEIPT="$(extract_cell_url receipt)"
-            if [ -z "$PUT_RECEIPT" ]; then
-              echo "ERROR: missing presigned PUT URL for cell ${SLUG}" >&2
-              exit 1
-            fi
-            curl -fsS -X PUT -H "Content-Type: application/json" --data-binary "@${ATTEMPT_DIR}/cells/${SLUG}.json" "$PUT_RECEIPT"
-            if [ "$USE_CASE" = "skill-ablation" ]; then
-              PUT_BASE="$(extract_cell_url baseline_atif)"
-              PUT_SKILL="$(extract_cell_url skill_atif)"
-              [ -n "$PUT_BASE" ] && [ -s "${ATTEMPT_DIR}/cells/${SLUG}-baseline.atif.json" ] && \
-                curl -fsS -X PUT -H "Content-Type: application/json" --data-binary "@${ATTEMPT_DIR}/cells/${SLUG}-baseline.atif.json" "$PUT_BASE"
-              [ -n "$PUT_SKILL" ] && [ -s "${ATTEMPT_DIR}/cells/${SLUG}-skill.atif.json" ] && \
-                curl -fsS -X PUT -H "Content-Type: application/json" --data-binary "@${ATTEMPT_DIR}/cells/${SLUG}-skill.atif.json" "$PUT_SKILL"
-            fi
-          fi
-          echo "Cell ${USE_CASE}/${SLUG} -> status=${STATUS} verdict=${VERDICT} (transport=${TRANSPORT:-shared-disk})"
+        uses: ncrmro/foundry/actions/agent-cell@main
+        with:
+          cell: ${{ matrix.cell }}
+          use_case: ${{ inputs.use_case || 'persona-review' }}
+          target: ${{ inputs.target || '' }}
+          prompt: ${{ inputs.prompt || '' }}
+          model: ${{ inputs.model || 'model-a' }}
+          priority_class: ${{ inputs.priority_class || 'actions-medium' }}
+          gateway_url: ${{ secrets.AI_GATEWAY_URL }}
+          gateway_token: ${{ secrets.AI_GATEWAY_TOKEN }}
+          run_id: ${{ needs.plan.outputs.run_id }}
+          s3_endpoint: ${{ needs.plan.outputs.transport == 's3-raw' && secrets.S3_ENDPOINT || '' }}
+          s3_bucket: ${{ vars.FOUNDRY_S3_BUCKET || 'foundry' }}
+          s3_region: ${{ vars.FOUNDRY_S3_REGION || 'us-east-1' }}
+          s3_access_key: ${{ secrets.S3_ACCESS_KEY }}
+          s3_secret_key: ${{ secrets.S3_SECRET_KEY }}
+          s3_key: ${{ needs.plan.outputs.s3_prefix }}/cells/cell-${{ matrix.cell }}.json
+          s3_allowed_prefix: ${{ needs.plan.outputs.s3_prefix }}/cells/cell-${{ matrix.cell }}.json
 
   reduce:
-    name: "Reduce: Fail-Closed Conclusion"
     needs: [plan, map]
-    if: ${{ always() && needs.plan.result == 'success' }}
     runs-on: ${{ inputs.runner || vars.CI_RUNNER || 'self-hosted' }}
-    outputs:
-      verdict: ${{ steps.reduce.outputs.verdict }}
-      attempt_key: ${{ needs.plan.outputs.attempt_key }}
-      s3_prefix: ${{ needs.plan.outputs.s3_prefix }}
     steps:
       - id: reduce
-        shell: sh
-        env:
-          USE_CASE: ${{ needs.plan.outputs.use_case }}
-          TARGET: ${{ needs.plan.outputs.target }}
-          EXPECTED_IDS: ${{ needs.plan.outputs.expected_ids }}
-          EXPECTED_COUNT: ${{ needs.plan.outputs.expected_count }}
-          ATTEMPT_KEY: ${{ needs.plan.outputs.attempt_key }}
-          TRANSPORT: ${{ needs.plan.outputs.transport }}
-          CELL_GET_URLS_JSON: ${{ needs.plan.outputs.cell_get_urls }}
-          REDUCE_PUT_URLS_JSON: ${{ needs.plan.outputs.reduce_put_urls }}
-          MAP_RESULT: ${{ needs.map.result }}
-        run: |
-          set -eu
-          set -f
-          if [ -n "${ACT_OUT_DIR:-}" ]; then
-            OUT_DIR="${ACT_OUT_DIR}/map-reduce"
-          elif [ -d "/data" ] && [ -w "/data" ]; then
-            OUT_DIR="/data/foundry-runs/map-reduce"
-          else
-            OUT_DIR=".act-out/map-reduce"
-          fi
-          ATTEMPT_DIR="${OUT_DIR}/${ATTEMPT_KEY}"
-          mkdir -p "${ATTEMPT_DIR}/cells"
-
-          FINAL_VERDICT="APPROVE"
-          FOUND=0
-          MISSING=0
-          FAILED=0
-
-          OLD_IFS="$IFS"
-          IFS=','
-          for ID in $EXPECTED_IDS; do
-            CELL_FILE="${ATTEMPT_DIR}/cells/${ID}.json"
-            if [ "${TRANSPORT:-shared-disk}" = "s3-presigned" ]; then
-              GET_URL="$(printf '%s' "$CELL_GET_URLS_JSON" | sed -n "s/.*\"${ID}\":\"\([^\"]*\)\".*/\1/p")"
-              if [ -n "$GET_URL" ]; then
-                curl -fsS -o "$CELL_FILE" "$GET_URL" || rm -f "$CELL_FILE"
-              fi
-            fi
-            if [ ! -s "$CELL_FILE" ] || ! grep -q "\"attempt_key\":\"${ATTEMPT_KEY}\"" "$CELL_FILE"; then
-              MISSING=$((MISSING + 1))
-              FINAL_VERDICT="INCOMPLETE"
-            else
-              FOUND=$((FOUND + 1))
-              if grep -q '"status":"infrastructure_failed"' "$CELL_FILE"; then
-                FAILED=$((FAILED + 1))
-                FINAL_VERDICT="INCOMPLETE"
-              elif grep -q '"verdict":"REQUEST_CHANGES"' "$CELL_FILE"; then
-                if [ "$FINAL_VERDICT" != "INCOMPLETE" ]; then
-                  FINAL_VERDICT="REQUEST_CHANGES"
-                fi
-              fi
-            fi
-          done
-          IFS="$OLD_IFS"
-          if [ "${MAP_RESULT:-success}" != "success" ]; then
-            FINAL_VERDICT="INCOMPLETE"
-          fi
-
-          NOW="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-          printf '{"attempt_key":"%s","use_case":"%s","target":"%s","expected":%s,"found":%s,"missing":%s,"failed":%s,"verdict":"%s"}\n' \
-            "$ATTEMPT_KEY" "$USE_CASE" "$TARGET" "$EXPECTED_COUNT" "$FOUND" "$MISSING" "$FAILED" "$FINAL_VERDICT" \
-            > "${OUT_DIR}/conclusion.json"
-          cp "${OUT_DIR}/conclusion.json" "${ATTEMPT_DIR}/conclusion.json"
-
-          cat > "${OUT_DIR}/atif.json" <<EOF
-          {
-            "schema_version": "ATIF-v1.8",
-            "session_id": "map-reduce-${USE_CASE}-${ATTEMPT_KEY}",
-            "agent": {
-              "name": "foundry-map-reduce",
-              "version": "0.1.0",
-              "model_name": null
-            },
-            "steps": [
-              {
-                "step_id": 1,
-                "timestamp": "${NOW}",
-                "source": "user",
-                "message": "Run ${USE_CASE} map-reduce (${EXPECTED_IDS}) against ${TARGET}"
-              },
-              {
-                "step_id": 2,
-                "timestamp": "${NOW}",
-                "source": "agent",
-                "message": "Evaluated ${FOUND}/${EXPECTED_COUNT} cells (missing=${MISSING}, failed=${FAILED})"
-              },
-              {
-                "step_id": 3,
-                "timestamp": "${NOW}",
-                "source": "system",
-                "message": "Reduced ${USE_CASE} verdict=${FINAL_VERDICT} for attempt ${ATTEMPT_KEY}"
-              }
-            ],
-            "final_metrics": {
-              "total_prompt_tokens": 0,
-              "total_completion_tokens": 0,
-              "total_cost_usd": 0,
-              "total_steps": 3
-            },
-            "extra": {
-              "benchmark": "map-reduce",
-              "use_case": "${USE_CASE}",
-              "verdict": "${FINAL_VERDICT}",
-              "expected_cells": ${EXPECTED_COUNT},
-              "found_cells": ${FOUND}
-            }
-          }
-          EOF
-
-          if [ "${TRANSPORT:-shared-disk}" = "s3-presigned" ]; then
-            PUT_CONC="$(printf '%s' "$REDUCE_PUT_URLS_JSON" | sed -n 's/.*"conclusion":"\([^"]*\)".*/\1/p')"
-            PUT_ATIF="$(printf '%s' "$REDUCE_PUT_URLS_JSON" | sed -n 's/.*"atif":"\([^"]*\)".*/\1/p')"
-            [ -n "$PUT_CONC" ] && curl -fsS -X PUT -H "Content-Type: application/json" --data-binary "@${OUT_DIR}/conclusion.json" "$PUT_CONC"
-            [ -n "$PUT_ATIF" ] && curl -fsS -X PUT -H "Content-Type: application/json" --data-binary "@${OUT_DIR}/atif.json" "$PUT_ATIF"
-          fi
-
-          echo "verdict=${FINAL_VERDICT}" >> "$GITHUB_OUTPUT"
-          echo "Map-reduce (${USE_CASE}) conclusion: verdict=${FINAL_VERDICT} (found=${FOUND}/${EXPECTED_COUNT}, missing=${MISSING}, failed=${FAILED})"
-          if [ "$FINAL_VERDICT" != "APPROVE" ]; then
-            exit 1
-          fi
+        uses: ncrmro/foundry/actions/map-reduce/reduce@main
+        with:
+          items_json: ${{ needs.plan.outputs.items_json }}
+          use_case: ${{ inputs.use_case || 'persona-review' }}
+          target: ${{ inputs.target || '' }}
+          run_id: ${{ needs.plan.outputs.run_id }}
+          transport: ${{ needs.plan.outputs.transport }}
+          s3_endpoint: ${{ needs.plan.outputs.transport == 's3-raw' && secrets.S3_ENDPOINT || '' }}
+          s3_bucket: ${{ vars.FOUNDRY_S3_BUCKET || 'foundry' }}
+          s3_region: ${{ vars.FOUNDRY_S3_REGION || 'us-east-1' }}
+          s3_access_key: ${{ secrets.S3_ACCESS_KEY }}
+          s3_secret_key: ${{ secrets.S3_SECRET_KEY }}
+          s3_prefix: ${{ needs.plan.outputs.s3_prefix }}

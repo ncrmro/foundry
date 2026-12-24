@@ -1,0 +1,8 @@
+{
+  "inputs": {
+    "cell": "agent-1",
+    "use_case": "agent-cell",
+    "target": "README.md",
+    "model": "model-a"
+  }
+}

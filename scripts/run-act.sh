@@ -53,6 +53,11 @@ case "$FLOW" in
     WORKFLOW_FILE="actions/workflows/map-reduce.yaml"
     VALIDATE_FILES=(".act-out/${FLOW}/atif.json")
     ;;
+  agent)
+    EVENT_NAME="workflow_dispatch"
+    WORKFLOW_FILE="actions/workflows/agent.yaml"
+    VALIDATE_FILES=()
+    ;;
   pr-policy-gate)
     EVENT_NAME="workflow_dispatch"
     WORKFLOW_FILE="actions/workflows/pr-policy-gate.yaml"
@@ -86,13 +91,17 @@ echo "==> Running ${WORKFLOW_FILE} locally via nektos/act (event=${EVENT_NAME}, 
   -W "$WORKFLOW_FILE" \
   -e "$EVENT_FILE" \
   -P self-hosted=-self-hosted \
+  --local-repository "ncrmro/foundry@main=${REPO_ROOT}" \
   --env "ACT_OUT_DIR=${REPO_ROOT}/.act-out" \
-  --env "FOUNDRY_REPO_ROOT=${REPO_ROOT}" \
   --action-offline-mode
 
 if [ "${#VALIDATE_FILES[@]}" -gt 0 ]; then
   echo "==> Validating emitted ATIF-v1.8 / eval-dag-v1 artifacts..."
   node scripts/validate-atif.mjs "${VALIDATE_FILES[@]}"
+elif [ "$FLOW" = "agent" ]; then
+  echo "==> Verifying emitted agent-cell receipt..."
+  test -s ".act-out/1/cells/cell-agent-1.json"
+  echo "OK: .act-out/1/cells/cell-agent-1.json verified."
 else
   echo "==> Verifying emitted BOM artifact..."
   test -s ".act-out/${FLOW}/foundry-images-bom.json"

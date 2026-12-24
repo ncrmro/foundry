@@ -1,0 +1,101 @@
+name: Foundry Raw S3 Artifact
+description: Zero-dependency uncompressed S3/RustFS artifact upload, download, and SigV4 presign with prefix jailing.
+
+inputs:
+  operation:
+    description: "Operation to perform: presign, put, or get"
+    required: true
+  endpoint:
+    description: "S3/RustFS endpoint URL (required for presign or credentialed put/get)"
+    required: false
+    default: ""
+  bucket:
+    description: "S3 bucket name"
+    required: false
+    default: "foundry"
+  region:
+    description: "S3 region"
+    required: false
+    default: "us-east-1"
+  access_key:
+    description: "S3 access key ID"
+    required: false
+    default: ""
+  secret_key:
+    description: "S3 secret access key"
+    required: false
+    default: ""
+  key:
+    description: "Object key inside the bucket"
+    required: false
+    default: ""
+  allowed_prefix:
+    description: "Mandatory key prefix jail (e.g. runs/<repo>/<run_id>/); rejects pages/ and traversal"
+    required: false
+    default: ""
+  method:
+    description: "HTTP method for presign (GET, PUT, HEAD)"
+    required: false
+    default: "PUT"
+  expires_seconds:
+    description: "Presigned URL TTL in seconds (default 3600)"
+    required: false
+    default: "3600"
+  url:
+    description: "Pre-minted presigned URL for credential-free put/get"
+    required: false
+    default: ""
+  file:
+    description: "Local file path (source for put, destination for get)"
+    required: false
+    default: ""
+  content_type:
+    description: "Content-Type header for put (auto-detected from extension if omitted)"
+    required: false
+    default: ""
+  mask_output:
+    description: "Emit ::add-mask:: to stdout for minted presigned URLs"
+    required: false
+    default: "true"
+
+outputs:
+  url:
+    description: "Minted presigned URL (for operation=presign)"
+    value: ${{ steps.run.outputs.url }}
+  sha256:
+    description: "SHA-256 hex digest of transferred bytes"
+    value: ${{ steps.run.outputs.sha256 }}
+  bytes:
+    description: "Byte length of transferred artifact"
+    value: ${{ steps.run.outputs.bytes }}
+  status:
+    description: "HTTP status code (or 'presigned')"
+    value: ${{ steps.run.outputs.status }}
+
+runs:
+  using: composite
+  steps:
+    - id: run
+      shell: sh
+      env:
+        INPUT_OPERATION: ${{ inputs.operation }}
+        INPUT_ENDPOINT: ${{ inputs.endpoint }}
+        INPUT_BUCKET: ${{ inputs.bucket }}
+        INPUT_REGION: ${{ inputs.region }}
+        INPUT_ACCESS_KEY: ${{ inputs.access_key }}
+        INPUT_SECRET_KEY: ${{ inputs.secret_key }}
+        INPUT_KEY: ${{ inputs.key }}
+        INPUT_ALLOWED_PREFIX: ${{ inputs.allowed_prefix }}
+        INPUT_METHOD: ${{ inputs.method }}
+        INPUT_EXPIRES_SECONDS: ${{ inputs.expires_seconds }}
+        INPUT_URL: ${{ inputs.url }}
+        INPUT_FILE: ${{ inputs.file }}
+        INPUT_CONTENT_TYPE: ${{ inputs.content_type }}
+        INPUT_MASK_OUTPUT: ${{ inputs.mask_output }}
+      run: |
+        set -eu
+        if ! command -v node >/dev/null 2>&1; then
+          echo "ERROR: node (>=20) is required on PATH (or run this job in a pinned node:22-alpine container)." >&2
+          exit 1
+        fi
+        node "${{ github.action_path }}/index.mjs"
