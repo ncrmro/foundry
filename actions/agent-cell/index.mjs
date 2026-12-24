@@ -8,7 +8,8 @@ import { mintForgejoOidcToken, presignS3Url, putOidcArtifact, putRawArtifact } f
 export const sanitizeCellId = (raw) => String(raw).replace(/[^a-zA-Z0-9._-]+/g, "_").replace(/^_+|_+$/g, "") || "cell";
 
 /**
- * Call an OpenAI-compatible AI Gateway with bounded retry on 429/503/X-Keystone-Preempted.
+ * Call an OpenAI-compatible chat completions endpoint with bounded retry on 429/503/X-Keystone-Preempted.
+ * Uses static `OPENAI_API_KEY` when provided, or transparently refreshes a Forgejo OIDC JWT per attempt.
  * Intentionally does NOT retry AbortError/timeouts to avoid double-spending model tokens.
  * @param {{ gatewayUrl: string, token?: string, oidcAudience?: string, model: string, prompt: string, priorityClass?: string, clientName?: string, maxRetries?: number, baseDelayMs?: number, timeoutMs?: number, fetchImpl?: typeof fetch, sleep?: (ms: number) => Promise<void> }} opts
  */
@@ -20,14 +21,7 @@ export async function callGatewayWithRetry(opts) {
   const sleep = opts.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
   const cleanBase = opts.gatewayUrl.replace(/\/$/, "");
   const url = cleanBase.endsWith("/v1") ? `${cleanBase}/chat/completions` : `${cleanBase}/v1/chat/completions`;
-  const token =
-    opts.token ||
-    (process.env.ACTIONS_ID_TOKEN_REQUEST_URL
-      ? await mintForgejoOidcToken({
-          audience: opts.oidcAudience || new URL(cleanBase).host,
-          fetchImpl,
-        })
-      : "");
+  const oidcAudience = opts.oidcAudience || new URL(cleanBase).host;
   const payload = JSON.stringify({
     model: opts.model,
     messages: [{ role: "user", content: opts.prompt }],
@@ -40,6 +34,13 @@ export async function callGatewayWithRetry(opts) {
 
   for (let attempt = 1; attempt <= maxRetries; attempt++) {
     attempts = attempt;
+    // Standard OPENAI_API_KEY if supplied; otherwise transparently mint a fresh OIDC JWT per attempt
+    // so long 429/503 preemption backoffs never fail with an expired short-lived JWT.
+    const token =
+      opts.token ||
+      (process.env.ACTIONS_ID_TOKEN_REQUEST_URL
+        ? await mintForgejoOidcToken({ audience: oidcAudience, fetchImpl })
+        : "");
     const headers = {
       "content-type": "application/json",
       ...(token ? { authorization: `Bearer ${token}` } : {}),
@@ -191,6 +192,14 @@ export async function runCli(env = process.env) {
   const artifactBaseUrl = env.INPUT_ARTIFACT_URL || env.FOUNDRY_ARTIFACT_URL || "";
   const isOidcArtifact = (transport === "oidc-http" || transport === "oidc-pages") && Boolean(artifactBaseUrl);
 
+  const apiKey = env.INPUT_OPENAI_API_KEY || env.INPUT_GATEWAY_TOKEN || env.OPENAI_API_KEY || "";
+  const baseUrl =
+    env.INPUT_OPENAI_BASE_URL ||
+    env.INPUT_GATEWAY_URL ||
+    env.OPENAI_BASE_URL ||
+    env.AI_GATEWAY_URL ||
+    (apiKey ? "https://api.openai.com/v1" : "");
+
   const { receipt, receiptPath } = await runAgentCell({
     cell: env.INPUT_CELL ?? "",
     useCase: env.INPUT_USE_CASE || "agent-cell",
@@ -200,8 +209,8 @@ export async function runCli(env = process.env) {
     priorityClass: env.INPUT_PRIORITY_CLASS || "actions-medium",
     clientName: env.INPUT_CLIENT_NAME || "",
     requireLive: String(env.INPUT_REQUIRE_LIVE ?? "false").toLowerCase() === "true",
-    gatewayUrl: env.INPUT_GATEWAY_URL || env.AI_GATEWAY_URL || "",
-    gatewayToken: env.INPUT_GATEWAY_TOKEN || "",
+    gatewayUrl: baseUrl,
+    gatewayToken: apiKey,
     gatewayOidcAudience: env.INPUT_GATEWAY_OIDC_AUDIENCE || "",
     runId: env.INPUT_RUN_ID || env.GITHUB_RUN_ID || "local-run",
     outDir: env.INPUT_OUT_DIR || env.ACT_OUT_DIR || ".foundry-out",

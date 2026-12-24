@@ -33,12 +33,20 @@ inputs:
     description: "Fail closed when no AI Gateway URL is configured instead of running offline dry-run"
     required: false
     default: "false"
+  openai_base_url:
+    description: "OpenAI-compatible base URL (defaults to OPENAI_BASE_URL, AI_GATEWAY_URL, or https://api.openai.com/v1 when OPENAI_API_KEY is set)"
+    required: false
+    default: ""
+  openai_api_key:
+    description: "Optional standard OPENAI_API_KEY (omit to transparently mint/refresh Forgejo OIDC JWTs per attempt)"
+    required: false
+    default: ""
   gateway_url:
-    description: "OpenAI-compatible AI Gateway base URL (falls back to AI_GATEWAY_URL env)"
+    description: "Alias for openai_base_url"
     required: false
     default: ""
   gateway_token:
-    description: "Optional static bearer token (omit to use Forgejo OIDC automatically)"
+    description: "Alias for openai_api_key"
     required: false
     default: ""
   gateway_oidc_audience:
@@ -144,6 +152,8 @@ runs:
         INPUT_PRIORITY_CLASS: ${{ inputs.priority_class }}
         INPUT_CLIENT_NAME: ${{ inputs.client_name }}
         INPUT_REQUIRE_LIVE: ${{ inputs.require_live }}
+        INPUT_OPENAI_BASE_URL: ${{ inputs.openai_base_url }}
+        INPUT_OPENAI_API_KEY: ${{ inputs.openai_api_key }}
         INPUT_GATEWAY_URL: ${{ inputs.gateway_url }}
         INPUT_GATEWAY_TOKEN: ${{ inputs.gateway_token }}
         INPUT_GATEWAY_OIDC_AUDIENCE: ${{ inputs.gateway_oidc_audience }}

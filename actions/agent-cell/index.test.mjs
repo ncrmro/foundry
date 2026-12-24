@@ -106,3 +106,41 @@ test("runAgentCell writes explicit offline-dry-run receipt and fails closed on u
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("callGatewayWithRetry refreshes Forgejo OIDC JWT per attempt when no static OPENAI_API_KEY is set", async () => {
+  const prevUrl = process.env.ACTIONS_ID_TOKEN_REQUEST_URL;
+  const prevTok = process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN;
+  process.env.ACTIONS_ID_TOKEN_REQUEST_URL = "https://git.example.com/oidc?run=1";
+  process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN = "req-tok";
+  let mints = 0;
+  /** @type {string[]} */
+  const seenAuth = [];
+  try {
+    const res = await callGatewayWithRetry({
+      gatewayUrl: "https://ai-gateway.example.com/v1",
+      model: "model-a",
+      prompt: "hi",
+      baseDelayMs: 1,
+      sleep: async () => {},
+      fetchImpl: async (url, init) => {
+        if (String(url).includes("/oidc")) {
+          mints++;
+          return new Response(JSON.stringify({ value: `jwt-attempt-${mints}` }), { status: 200 });
+        }
+        seenAuth.push(String(/** @type {Record<string, string>} */ (init?.headers)?.authorization));
+        if (seenAuth.length === 1) {
+          return new Response("busy", { status: 429, headers: { "x-keystone-preempted": "true" } });
+        }
+        return new Response(JSON.stringify({ choices: [{ message: { content: "APPROVE" } }] }), { status: 200 });
+      },
+    });
+    assert.equal(res.attempts, 2);
+    assert.equal(mints, 2);
+    assert.deepEqual(seenAuth, ["Bearer jwt-attempt-1", "Bearer jwt-attempt-2"]);
+  } finally {
+    if (prevUrl === undefined) delete process.env.ACTIONS_ID_TOKEN_REQUEST_URL;
+    else process.env.ACTIONS_ID_TOKEN_REQUEST_URL = prevUrl;
+    if (prevTok === undefined) delete process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN;
+    else process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN = prevTok;
+  }
+});
