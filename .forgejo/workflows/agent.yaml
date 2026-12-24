@@ -76,10 +76,14 @@ on:
         description: "Model ID"
         required: false
         default: "model-a"
+      runner:
+        description: "Runner label override"
+        required: false
+        default: ""
 
 jobs:
   agent:
-    runs-on: ${{ inputs.runner || vars.CI_RUNNER || 'self-hosted' }}
+    runs-on: ${{ inputs.runner || vars.CI_RUNNER || vars.AGENT_RUNNER || 'self-hosted' }}
     steps:
       - id: cell
         uses: ncrmro/foundry/actions/agent-cell@main

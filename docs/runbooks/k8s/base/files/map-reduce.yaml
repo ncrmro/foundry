@@ -79,10 +79,14 @@ on:
         description: "Artifact transport: auto, s3-raw, or shared-disk"
         required: false
         default: "auto"
+      runner:
+        description: "Runner label override"
+        required: false
+        default: ""
 
 jobs:
   plan:
-    runs-on: ${{ inputs.runner || vars.CI_RUNNER || 'self-hosted' }}
+    runs-on: ${{ inputs.runner || vars.CI_RUNNER || vars.AGENT_RUNNER || 'self-hosted' }}
     outputs:
       items_json: ${{ steps.plan.outputs.items_json }}
       run_id: ${{ steps.plan.outputs.run_id }}
@@ -104,7 +108,7 @@ jobs:
 
   map:
     needs: [plan]
-    runs-on: ${{ inputs.runner || vars.CI_RUNNER || 'self-hosted' }}
+    runs-on: ${{ inputs.runner || vars.CI_RUNNER || vars.AGENT_RUNNER || 'self-hosted' }}
     strategy:
       fail-fast: false
       matrix:
@@ -132,7 +136,7 @@ jobs:
 
   reduce:
     needs: [plan, map]
-    runs-on: ${{ inputs.runner || vars.CI_RUNNER || 'self-hosted' }}
+    runs-on: ${{ inputs.runner || vars.CI_RUNNER || vars.AGENT_RUNNER || 'self-hosted' }}
     steps:
       - id: reduce
         uses: ncrmro/foundry/actions/map-reduce/reduce@main
