@@ -199,6 +199,9 @@ function applyLayer(base, layer) {
   if (base.file_refs || layer.file_refs) {
     merged.file_refs = { ...(base.file_refs ?? {}), ...(layer.file_refs ?? {}) };
   }
+  if (base.actions_variables || layer.actions_variables) {
+    merged.actions_variables = { ...(base.actions_variables ?? {}), ...(layer.actions_variables ?? {}) };
+  }
   if (base.labels || layer.labels) {
     merged.labels = mergeByKey(base.labels, layer.labels, (l) => l.name);
   }
@@ -435,6 +438,28 @@ async function reconcileRepo(baseUrl, token, spec, currentUser, mode, specDir) {
             result.actions.push(`updated_tag_protection:${pattern}:${keys}`);
           }
         }
+      }
+    }
+  }
+
+  // 5. Actions variables (non-secret workflow defaults like CI_RUNNER, FOUNDRY_S3_BUCKET)
+  const desiredVars = spec.actions_variables ?? {};
+  for (const [varName, rawVal] of Object.entries(desiredVars)) {
+    if (rawVal === undefined || rawVal === null) continue;
+    const wantVal = String(rawVal);
+    const vp = `${rp}/actions/variables/${encodeURIComponent(varName)}`;
+    const existingVar = await api(baseUrl, token, "GET", vp, null, true);
+    if (existingVar === null) {
+      result.drift.push(`actions_var_missing:${varName}`);
+      if (mode === "reconcile") {
+        await api(baseUrl, token, "POST", vp, { name: varName, value: wantVal });
+        result.actions.push(`created_actions_var:${varName}`);
+      }
+    } else if (String(existingVar.data ?? existingVar.value ?? "") !== wantVal) {
+      result.drift.push(`actions_var_drifted:${varName}`);
+      if (mode === "reconcile") {
+        await api(baseUrl, token, "PUT", vp, { name: varName, value: wantVal });
+        result.actions.push(`updated_actions_var:${varName}`);
       }
     }
   }

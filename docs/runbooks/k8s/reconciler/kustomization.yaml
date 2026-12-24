@@ -20,3 +20,4 @@ configMapGenerator:
     files:
       - repos.yaml=repos.example.yaml
       - pr-policy-gate.yaml=files/pr-policy-gate.yaml
+      - map-reduce.yaml=files/map-reduce.yaml

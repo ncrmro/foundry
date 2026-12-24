@@ -3,6 +3,17 @@
 # (`behavior: replace`) so personal repo lists never leak into public `foundry`.
 
 profiles:
+  actions:
+    file_refs:
+      .forgejo/workflows/map-reduce.yaml: map-reduce.yaml
+      .forgejo/workflows/pr-policy-gate.yaml: pr-policy-gate.yaml
+    branch_protection:
+      apply_to_admins: false
+      protected_file_patterns: CODEOWNERS
+      enable_status_check: false
+      status_check_contexts: []
+      require_signed_commits: false
+
   knowledge:
     branch_protection:
       apply_to_admins: false
@@ -46,6 +57,10 @@ defaults:
   private: false
   default_branch: main
   has_actions: true
+  actions_variables:
+    CI_RUNNER: ubuntu-slim
+    FOUNDRY_S3_BUCKET: foundry
+    FOUNDRY_S3_REGION: us-east-1
   branch_protection:
     branch_name: main
     enable_push: true
@@ -96,6 +111,9 @@ defaults:
       whitelist_teams: []
 
 repositories:
+  - name: actions
+    description: Shared reusable Foundry Actions workflow templates (auto-synced by reconciler)
+    profile: actions
   - name: wiki
     description: Foundry knowledge base and operational wiki
     profile: knowledge
