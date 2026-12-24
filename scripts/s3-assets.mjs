@@ -97,6 +97,73 @@ export async function s3Request({
   });
 }
 
+function encodeRfc3986(value) {
+  return encodeURIComponent(value).replace(/[!'()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
+}
+
+/**
+ * Mint a short-lived S3 SigV4 query-string presigned URL (GET or PUT) for one exact object key.
+ * Zero external dependencies; uses UNSIGNED-PAYLOAD so workers can stream files with plain `curl -X PUT`.
+ */
+export function presignS3Url({
+  endpoint,
+  accessKey,
+  secretKey,
+  bucket,
+  key,
+  method = "GET",
+  expiresSeconds = 900,
+  region = process.env.RUSTFS_REGION ?? "us-east-1",
+  now = new Date(),
+}) {
+  const cleanMethod = String(method).toUpperCase();
+  if (cleanMethod !== "GET" && cleanMethod !== "PUT" && cleanMethod !== "HEAD") {
+    throw new Error(`Unsupported presign method "${method}" (expected GET, PUT, or HEAD).`);
+  }
+  const expires = Math.max(1, Math.min(604800, Math.floor(Number(expiresSeconds) || 900)));
+  const cleanBucket = String(bucket ?? "").replace(/^\/+|\/+$/g, "");
+  const cleanKey = String(key ?? "").replace(/^\/+/, "");
+  if (!cleanBucket || !cleanKey) {
+    throw new Error("Both bucket and key are required to mint a presigned S3 URL.");
+  }
+
+  const encodedPath = `/${encodeRfc3986(cleanBucket)}/${cleanKey.split("/").map(encodeRfc3986).join("/")}`;
+  const url = new URL(encodedPath, endpoint);
+  const amzDate = now.toISOString().replace(/[:-]|\.\d{3}/g, "");
+  const dateStamp = amzDate.slice(0, 8);
+  const scope = `${dateStamp}/${region}/s3/aws4_request`;
+
+  const queryParams = [
+    ["X-Amz-Algorithm", "AWS4-HMAC-SHA256"],
+    ["X-Amz-Credential", `${accessKey}/${scope}`],
+    ["X-Amz-Date", amzDate],
+    ["X-Amz-Expires", String(expires)],
+    ["X-Amz-SignedHeaders", "host"],
+  ];
+  const canonicalQuery = queryParams
+    .map(([k, v]) => `${encodeRfc3986(k)}=${encodeRfc3986(v)}`)
+    .sort()
+    .join("&");
+
+  const canonicalRequest = [
+    cleanMethod,
+    url.pathname,
+    canonicalQuery,
+    `host:${url.host}\n`,
+    "host",
+    "UNSIGNED-PAYLOAD",
+  ].join("\n");
+
+  const stringToSign = ["AWS4-HMAC-SHA256", amzDate, scope, sha256(canonicalRequest)].join("\n");
+  const kDate = hmac(`AWS4${secretKey}`, dateStamp);
+  const kRegion = hmac(kDate, region);
+  const kService = hmac(kRegion, "s3");
+  const kSigning = hmac(kService, "aws4_request");
+  const signature = crypto.createHmac("sha256", kSigning).update(stringToSign).digest("hex");
+
+  return `${url.origin}${url.pathname}?${canonicalQuery}&X-Amz-Signature=${signature}`;
+}
+
 export async function ensureBucket({
   endpoint,
   accessKey,
@@ -245,6 +312,30 @@ if (import.meta.url === `file://${process.argv[1]}`) {
       positionals.push(args[i]);
     }
   }
+  const endpoint = flags.endpoint ?? process.env.RUSTFS_ENDPOINT ?? "http://127.0.0.1:9000";
+  const accessKey = process.env.RUSTFS_ACCESS_KEY ?? "foundry";
+  const secretKey = process.env.RUSTFS_SECRET_KEY ?? "foundry-dev-secret";
+  const bucket = flags.bucket ?? process.env.RUSTFS_ASSETS_BUCKET ?? process.env.RUSTFS_BUCKET ?? "foundry";
+
+  if (positionals[0] === "presign") {
+    const key = flags.key ?? positionals[1];
+    if (!key) {
+      console.error("Usage: node scripts/s3-assets.mjs presign --key <object-key> [--method GET|PUT] [--bucket foundry] [--expires 900]");
+      process.exit(1);
+    }
+    const signed = presignS3Url({
+      endpoint,
+      accessKey,
+      secretKey,
+      bucket,
+      key,
+      method: flags.method ?? "GET",
+      expiresSeconds: Number(flags.expires ?? 900),
+    });
+    process.stdout.write(`${signed}\n`);
+    process.exit(0);
+  }
+
   const localDir = flags.dir ?? (flags.kind || flags.owner ? positionals[0] : positionals[1]);
   const rawPrefix = flags.prefix ?? (flags.kind || flags.owner ? undefined : positionals[0]);
   if (!localDir || (!rawPrefix && !flags.kind && !flags.owner)) {
@@ -252,7 +343,8 @@ if (import.meta.url === `file://${process.argv[1]}`) {
       "Usage:\n" +
         "  node scripts/s3-assets.mjs <prefix> <local-dir>\n" +
         "  node scripts/s3-assets.mjs --owner <owner> --repo <repo> --kind site|branch|pr|runs [--ref <id>] <local-dir>\n" +
-        "  node scripts/s3-assets.mjs --kind tmp --ref <slug> <local-dir>"
+        "  node scripts/s3-assets.mjs --kind tmp --ref <slug> <local-dir>\n" +
+        "  node scripts/s3-assets.mjs presign --key <object-key> [--method GET|PUT] [--expires 900]"
     );
     process.exit(1);
   }
@@ -263,10 +355,6 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     kind: flags.kind,
     ref: flags.ref,
   });
-  const endpoint = process.env.RUSTFS_ENDPOINT ?? "http://127.0.0.1:9000";
-  const accessKey = process.env.RUSTFS_ACCESS_KEY ?? "foundry";
-  const secretKey = process.env.RUSTFS_SECRET_KEY ?? "foundry-dev-secret";
-  const bucket = process.env.RUSTFS_ASSETS_BUCKET ?? process.env.RUSTFS_BUCKET ?? "foundry";
   const pagesBasePrefix = process.env.RUSTFS_PAGES_PREFIX ?? "pages";
   await ensureBucket({
     endpoint,

@@ -46,6 +46,30 @@ on:
         type: string
         required: false
         default: "1"
+      runner:
+        description: "Optional runner label override (defaults to vars.CI_RUNNER or self-hosted)"
+        type: string
+        required: false
+        default: ""
+      artifact_transport:
+        description: "Raw artifact handoff transport (auto, s3-presigned, shared-disk)"
+        type: choice
+        required: false
+        default: "auto"
+        options:
+          - auto
+          - s3-presigned
+          - shared-disk
+      s3_prefix:
+        description: "Optional RustFS key prefix override (defaults to runs/<repo>/<attempt_key>)"
+        type: string
+        required: false
+        default: ""
+      publish_pages:
+        description: "Write raw uncompressed artifacts under pages/<repo>/runs/<run_id> for direct browser rendering"
+        type: boolean
+        required: false
+        default: false
   workflow_call:
     inputs:
       use_case:
@@ -65,15 +89,37 @@ on:
         type: string
         required: false
         default: "1"
+      runner:
+        type: string
+        required: false
+        default: ""
+      artifact_transport:
+        type: string
+        required: false
+        default: "auto"
+      s3_prefix:
+        type: string
+        required: false
+        default: ""
+      publish_pages:
+        type: boolean
+        required: false
+        default: false
     outputs:
       verdict:
         description: "Reduced verdict (APPROVE, REQUEST_CHANGES, or INCOMPLETE)"
         value: ${{ jobs.reduce.outputs.verdict }}
+      transport:
+        description: "Resolved artifact transport (s3-presigned or shared-disk)"
+        value: ${{ jobs.plan.outputs.transport }}
+      s3_prefix:
+        description: "Resolved S3/RustFS object prefix when s3-presigned is active"
+        value: ${{ jobs.plan.outputs.s3_prefix }}
 
 jobs:
   plan:
     name: "Plan: Validate Schema & Freeze Expected Cells"
-    runs-on: self-hosted
+    runs-on: ${{ inputs.runner || vars.CI_RUNNER || 'self-hosted' }}
     outputs:
       use_case: ${{ steps.plan.outputs.use_case }}
       target: ${{ steps.plan.outputs.target }}
@@ -82,6 +128,11 @@ jobs:
       expected_count: ${{ steps.plan.outputs.expected_count }}
       attempt_key: ${{ steps.plan.outputs.attempt_key }}
       eval_id: ${{ steps.plan.outputs.eval_id }}
+      transport: ${{ steps.plan.outputs.transport }}
+      s3_prefix: ${{ steps.plan.outputs.s3_prefix }}
+      cell_put_urls: ${{ steps.plan.outputs.cell_put_urls }}
+      cell_get_urls: ${{ steps.plan.outputs.cell_get_urls }}
+      reduce_put_urls: ${{ steps.plan.outputs.reduce_put_urls }}
     steps:
       - id: plan
         shell: sh
@@ -91,8 +142,17 @@ jobs:
           RAW_ITEMS: ${{ inputs.items }}
           RAW_ISSUE: ${{ inputs.issue }}
           RAW_ITERATION: ${{ inputs.iteration }}
+          RAW_TRANSPORT: ${{ inputs.artifact_transport }}
+          RAW_S3_PREFIX: ${{ inputs.s3_prefix }}
+          RAW_PUBLISH_PAGES: ${{ inputs.publish_pages }}
+          GH_REPO: ${{ github.repository }}
           GH_RUN_ID: ${{ github.run_id }}
           GH_RUN_ATTEMPT: ${{ github.run_attempt }}
+          S3_ENDPOINT: ${{ vars.FOUNDRY_S3_ENDPOINT || secrets.FOUNDRY_S3_ENDPOINT }}
+          S3_BUCKET: ${{ vars.FOUNDRY_S3_BUCKET || 'foundry' }}
+          S3_REGION: ${{ vars.FOUNDRY_S3_REGION || 'us-east-1' }}
+          S3_ACCESS_KEY: ${{ secrets.FOUNDRY_S3_ACCESS_KEY }}
+          S3_SECRET_KEY: ${{ secrets.FOUNDRY_S3_SECRET_KEY }}
         run: |
           set -eu
           set -f
@@ -209,6 +269,113 @@ jobs:
           printf '{"attempt_key":"%s","eval_id":"%s","use_case":"%s","target":"%s","expected_ids":"%s","expected_count":%s}\n' \
             "$ATTEMPT_KEY" "$EVAL_ID" "$USE_CASE" "$TARGET" "$IDS_CSV" "$COUNT" > "${ATTEMPT_DIR}/manifest.json"
 
+          # Resolve raw artifact transport: prefer presigned S3 URLs when configured & supported (zero ZIP, zero S3 keys in map)
+          TRANSPORT="${RAW_TRANSPORT:-auto}"
+          if [ "$TRANSPORT" = "auto" ]; then
+            if [ -z "${ACT_OUT_DIR:-}" ] && [ -n "${S3_ENDPOINT:-}" ] && [ -n "${S3_ACCESS_KEY:-}" ] && [ -n "${S3_SECRET_KEY:-}" ] && command -v curl >/dev/null 2>&1 && command -v openssl >/dev/null 2>&1; then
+              TRANSPORT="s3-presigned"
+            else
+              TRANSPORT="shared-disk"
+            fi
+          fi
+          if [ "$TRANSPORT" = "s3-presigned" ]; then
+            if [ -z "${S3_ENDPOINT:-}" ] || [ -z "${S3_ACCESS_KEY:-}" ] || [ -z "${S3_SECRET_KEY:-}" ]; then
+              echo "ERROR: artifact_transport=s3-presigned requires FOUNDRY_S3_ENDPOINT, FOUNDRY_S3_ACCESS_KEY, and FOUNDRY_S3_SECRET_KEY." >&2
+              exit 1
+            fi
+            if ! command -v curl >/dev/null 2>&1 || ! command -v openssl >/dev/null 2>&1; then
+              echo "ERROR: artifact_transport=s3-presigned requires curl and openssl on the plan runner." >&2
+              exit 1
+            fi
+          fi
+
+          REPO_SLUG="${GH_REPO:-local/repo}"
+          if [ -n "${RAW_S3_PREFIX:-}" ]; then
+            case "$RAW_S3_PREFIX" in
+              *".."*|/*|*[!a-zA-Z0-9._/-]*)
+                echo "ERROR: unsafe s3_prefix: $RAW_S3_PREFIX" >&2
+                exit 1
+                ;;
+            esac
+            S3_PREFIX="${RAW_S3_PREFIX%/}"
+          elif [ "${RAW_PUBLISH_PAGES:-false}" = "true" ]; then
+            S3_PREFIX="pages/${REPO_SLUG}/runs/${ATTEMPT_KEY}"
+          else
+            S3_PREFIX="runs/${REPO_SLUG}/${ATTEMPT_KEY}"
+          fi
+
+          CELL_PUT_JSON="{}"
+          CELL_GET_JSON="{}"
+          REDUCE_PUT_JSON="{}"
+
+          if [ "$TRANSPORT" = "s3-presigned" ]; then
+            S3_EP="${S3_ENDPOINT%/}"
+            S3_HOST="${S3_EP#*://}"
+            S3_HOST="${S3_HOST%%/*}"
+            AMZ_DATE="$(date -u +%Y%m%dT%H%M%SZ)"
+            DATE_STAMP="$(printf '%s' "$AMZ_DATE" | cut -c1-8)"
+            SCOPE="${DATE_STAMP}/${S3_REGION}/s3/aws4_request"
+            EXPIRES="900"
+
+            hmac_hex() {
+              printf '%s' "$2" | openssl dgst -sha256 -mac HMAC -macopt "key:$1" | awk '{print $NF}'
+            }
+            hmac_hexkey() {
+              printf '%s' "$2" | openssl dgst -sha256 -mac HMAC -macopt "hexkey:$1" | awk '{print $NF}'
+            }
+            presign_url() {
+              _METHOD="$1"
+              _KEY="$2"
+              _PATH="/${S3_BUCKET}/${_KEY}"
+              _CRED_ENC="$(printf '%s/%s' "$S3_ACCESS_KEY" "$SCOPE" | sed 's|/|%2F|g')"
+              _CQ="X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=${_CRED_ENC}&X-Amz-Date=${AMZ_DATE}&X-Amz-Expires=${EXPIRES}&X-Amz-SignedHeaders=host"
+              _CREQ="$(printf '%s\n%s\n%s\nhost:%s\n\nhost\nUNSIGNED-PAYLOAD' "$_METHOD" "$_PATH" "$_CQ" "$S3_HOST")"
+              _CREQ_HASH="$(printf '%s' "$_CREQ" | openssl dgst -sha256 | awk '{print $NF}')"
+              _STS="$(printf 'AWS4-HMAC-SHA256\n%s\n%s\n%s' "$AMZ_DATE" "$SCOPE" "$_CREQ_HASH")"
+              _KDATE="$(hmac_hex "AWS4${S3_SECRET_KEY}" "$DATE_STAMP")"
+              _KREG="$(hmac_hexkey "$_KDATE" "$S3_REGION")"
+              _KSVC="$(hmac_hexkey "$_KREG" "s3")"
+              _KSIGN="$(hmac_hexkey "$_KSVC" "aws4_request")"
+              _SIG="$(hmac_hexkey "$_KSIGN" "$_STS")"
+              _URL="${S3_EP}${_PATH}?${_CQ}&X-Amz-Signature=${_SIG}"
+              printf '::add-mask::%s\n' "$_URL" >&2
+              printf '%s' "$_URL"
+            }
+
+            MANIFEST_PUT="$(presign_url PUT "${S3_PREFIX}/manifest.json")"
+            curl -fsS -X PUT -H "Content-Type: application/json" --data-binary "@${ATTEMPT_DIR}/manifest.json" "$MANIFEST_PUT"
+
+            CELL_PUT_JSON="{"
+            CELL_GET_JSON="{"
+            FIRST=1
+            OLD_IFS="$IFS"
+            IFS=','
+            for SLUG in $IDS_CSV; do
+              PUT_R="$(presign_url PUT "${S3_PREFIX}/cells/${SLUG}.json")"
+              GET_R="$(presign_url GET "${S3_PREFIX}/cells/${SLUG}.json")"
+              PUT_B=""
+              PUT_S=""
+              if [ "$USE_CASE" = "skill-ablation" ]; then
+                PUT_B="$(presign_url PUT "${S3_PREFIX}/cells/${SLUG}-baseline.atif.json")"
+                PUT_S="$(presign_url PUT "${S3_PREFIX}/cells/${SLUG}-skill.atif.json")"
+              fi
+              if [ "$FIRST" -eq 0 ]; then
+                CELL_PUT_JSON="${CELL_PUT_JSON},"
+                CELL_GET_JSON="${CELL_GET_JSON},"
+              fi
+              FIRST=0
+              CELL_PUT_JSON="${CELL_PUT_JSON}\"${SLUG}\":{\"receipt\":\"${PUT_R}\",\"baseline_atif\":\"${PUT_B}\",\"skill_atif\":\"${PUT_S}\"}"
+              CELL_GET_JSON="${CELL_GET_JSON}\"${SLUG}\":\"${GET_R}\""
+            done
+            IFS="$OLD_IFS"
+            CELL_PUT_JSON="${CELL_PUT_JSON}}"
+            CELL_GET_JSON="${CELL_GET_JSON}}"
+
+            CONC_PUT="$(presign_url PUT "${S3_PREFIX}/conclusion.json")"
+            ATIF_PUT="$(presign_url PUT "${S3_PREFIX}/atif.json")"
+            REDUCE_PUT_JSON="{\"conclusion\":\"${CONC_PUT}\",\"atif\":\"${ATIF_PUT}\"}"
+          fi
+
           echo "use_case=${USE_CASE}" >> "$GITHUB_OUTPUT"
           echo "target=${TARGET}" >> "$GITHUB_OUTPUT"
           echo "items=${JSON_OUT}" >> "$GITHUB_OUTPUT"
@@ -216,12 +383,17 @@ jobs:
           echo "expected_count=${COUNT}" >> "$GITHUB_OUTPUT"
           echo "attempt_key=${ATTEMPT_KEY}" >> "$GITHUB_OUTPUT"
           echo "eval_id=${EVAL_ID}" >> "$GITHUB_OUTPUT"
-          echo "Planned ${COUNT} cells for ${USE_CASE} (${EVAL_ID}) on ${TARGET}: ${IDS_CSV}"
+          echo "transport=${TRANSPORT}" >> "$GITHUB_OUTPUT"
+          echo "s3_prefix=${S3_PREFIX}" >> "$GITHUB_OUTPUT"
+          echo "cell_put_urls=${CELL_PUT_JSON}" >> "$GITHUB_OUTPUT"
+          echo "cell_get_urls=${CELL_GET_JSON}" >> "$GITHUB_OUTPUT"
+          echo "reduce_put_urls=${REDUCE_PUT_JSON}" >> "$GITHUB_OUTPUT"
+          echo "Planned ${COUNT} cells for ${USE_CASE} (${EVAL_ID}, transport=${TRANSPORT}) on ${TARGET}: ${IDS_CSV}"
 
   map:
     name: "Map (${{ matrix.item }})"
     needs: [plan]
-    runs-on: self-hosted
+    runs-on: ${{ inputs.runner || vars.CI_RUNNER || 'self-hosted' }}
     strategy:
       fail-fast: false
       matrix:
@@ -235,6 +407,8 @@ jobs:
           ITEM: ${{ matrix.item }}
           ATTEMPT_KEY: ${{ needs.plan.outputs.attempt_key }}
           EVAL_ID: ${{ needs.plan.outputs.eval_id }}
+          TRANSPORT: ${{ needs.plan.outputs.transport }}
+          CELL_PUT_URLS_JSON: ${{ needs.plan.outputs.cell_put_urls }}
           AI_GATEWAY_URL: ${{ secrets.AI_GATEWAY_URL }}
           AI_GATEWAY_TOKEN: ${{ secrets.AI_GATEWAY_TOKEN }}
         run: |
@@ -510,16 +684,38 @@ jobs:
 
           printf '{"attempt_key":"%s","use_case":"%s","item":"%s","status":"%s","verdict":"%s","note":"%s"}\n' \
             "$ATTEMPT_KEY" "$USE_CASE" "$SLUG" "$STATUS" "$VERDICT" "$NOTE" > "${ATTEMPT_DIR}/cells/${SLUG}.json"
-          echo "Cell ${USE_CASE}/${SLUG} -> status=${STATUS} verdict=${VERDICT}"
+
+          if [ "${TRANSPORT:-shared-disk}" = "s3-presigned" ]; then
+            extract_cell_url() {
+              _FIELD="$1"
+              printf '%s' "$CELL_PUT_URLS_JSON" | sed -n "s/.*\"${SLUG}\":{[^}]*\"${_FIELD}\":\"\([^\"]*\)\".*/\1/p"
+            }
+            PUT_RECEIPT="$(extract_cell_url receipt)"
+            if [ -z "$PUT_RECEIPT" ]; then
+              echo "ERROR: missing presigned PUT URL for cell ${SLUG}" >&2
+              exit 1
+            fi
+            curl -fsS -X PUT -H "Content-Type: application/json" --data-binary "@${ATTEMPT_DIR}/cells/${SLUG}.json" "$PUT_RECEIPT"
+            if [ "$USE_CASE" = "skill-ablation" ]; then
+              PUT_BASE="$(extract_cell_url baseline_atif)"
+              PUT_SKILL="$(extract_cell_url skill_atif)"
+              [ -n "$PUT_BASE" ] && [ -s "${ATTEMPT_DIR}/cells/${SLUG}-baseline.atif.json" ] && \
+                curl -fsS -X PUT -H "Content-Type: application/json" --data-binary "@${ATTEMPT_DIR}/cells/${SLUG}-baseline.atif.json" "$PUT_BASE"
+              [ -n "$PUT_SKILL" ] && [ -s "${ATTEMPT_DIR}/cells/${SLUG}-skill.atif.json" ] && \
+                curl -fsS -X PUT -H "Content-Type: application/json" --data-binary "@${ATTEMPT_DIR}/cells/${SLUG}-skill.atif.json" "$PUT_SKILL"
+            fi
+          fi
+          echo "Cell ${USE_CASE}/${SLUG} -> status=${STATUS} verdict=${VERDICT} (transport=${TRANSPORT:-shared-disk})"
 
   reduce:
     name: "Reduce: Fail-Closed Conclusion"
     needs: [plan, map]
     if: ${{ always() && needs.plan.result == 'success' }}
-    runs-on: self-hosted
+    runs-on: ${{ inputs.runner || vars.CI_RUNNER || 'self-hosted' }}
     outputs:
       verdict: ${{ steps.reduce.outputs.verdict }}
       attempt_key: ${{ needs.plan.outputs.attempt_key }}
+      s3_prefix: ${{ needs.plan.outputs.s3_prefix }}
     steps:
       - id: reduce
         shell: sh
@@ -529,6 +725,10 @@ jobs:
           EXPECTED_IDS: ${{ needs.plan.outputs.expected_ids }}
           EXPECTED_COUNT: ${{ needs.plan.outputs.expected_count }}
           ATTEMPT_KEY: ${{ needs.plan.outputs.attempt_key }}
+          TRANSPORT: ${{ needs.plan.outputs.transport }}
+          CELL_GET_URLS_JSON: ${{ needs.plan.outputs.cell_get_urls }}
+          REDUCE_PUT_URLS_JSON: ${{ needs.plan.outputs.reduce_put_urls }}
+          MAP_RESULT: ${{ needs.map.result }}
         run: |
           set -eu
           set -f
@@ -540,7 +740,7 @@ jobs:
             OUT_DIR=".act-out/map-reduce"
           fi
           ATTEMPT_DIR="${OUT_DIR}/${ATTEMPT_KEY}"
-          mkdir -p "$OUT_DIR"
+          mkdir -p "${ATTEMPT_DIR}/cells"
 
           FINAL_VERDICT="APPROVE"
           FOUND=0
@@ -551,6 +751,12 @@ jobs:
           IFS=','
           for ID in $EXPECTED_IDS; do
             CELL_FILE="${ATTEMPT_DIR}/cells/${ID}.json"
+            if [ "${TRANSPORT:-shared-disk}" = "s3-presigned" ]; then
+              GET_URL="$(printf '%s' "$CELL_GET_URLS_JSON" | sed -n "s/.*\"${ID}\":\"\([^\"]*\)\".*/\1/p")"
+              if [ -n "$GET_URL" ]; then
+                curl -fsS -o "$CELL_FILE" "$GET_URL" || rm -f "$CELL_FILE"
+              fi
+            fi
             if [ ! -s "$CELL_FILE" ] || ! grep -q "\"attempt_key\":\"${ATTEMPT_KEY}\"" "$CELL_FILE"; then
               MISSING=$((MISSING + 1))
               FINAL_VERDICT="INCOMPLETE"
@@ -567,6 +773,9 @@ jobs:
             fi
           done
           IFS="$OLD_IFS"
+          if [ "${MAP_RESULT:-success}" != "success" ]; then
+            FINAL_VERDICT="INCOMPLETE"
+          fi
 
           NOW="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
           printf '{"attempt_key":"%s","use_case":"%s","target":"%s","expected":%s,"found":%s,"missing":%s,"failed":%s,"verdict":"%s"}\n' \
@@ -618,6 +827,13 @@ jobs:
             }
           }
           EOF
+
+          if [ "${TRANSPORT:-shared-disk}" = "s3-presigned" ]; then
+            PUT_CONC="$(printf '%s' "$REDUCE_PUT_URLS_JSON" | sed -n 's/.*"conclusion":"\([^"]*\)".*/\1/p')"
+            PUT_ATIF="$(printf '%s' "$REDUCE_PUT_URLS_JSON" | sed -n 's/.*"atif":"\([^"]*\)".*/\1/p')"
+            [ -n "$PUT_CONC" ] && curl -fsS -X PUT -H "Content-Type: application/json" --data-binary "@${OUT_DIR}/conclusion.json" "$PUT_CONC"
+            [ -n "$PUT_ATIF" ] && curl -fsS -X PUT -H "Content-Type: application/json" --data-binary "@${OUT_DIR}/atif.json" "$PUT_ATIF"
+          fi
 
           echo "verdict=${FINAL_VERDICT}" >> "$GITHUB_OUTPUT"
           echo "Map-reduce (${USE_CASE}) conclusion: verdict=${FINAL_VERDICT} (found=${FOUND}/${EXPECTED_COUNT}, missing=${MISSING}, failed=${FAILED})"
