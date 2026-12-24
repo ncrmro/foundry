@@ -238,18 +238,40 @@ export async function getRawArtifact(opts) {
 }
 
 /**
- * Map a scoped key `runs/<owner>/<repo>/<rest...>` to an OIDC-authorized pages slug
- * `<owner>/<repo>/runs/<flattened>` (passes repo-scoped OIDC upload policies).
- * @param {string} key
+ * Extract `<owner>/<repo>` from a Forgejo Actions OIDC JWT `sub` (`repo:<owner>/<repo>:ref:...`).
+ * Forgejo 17 may include numeric IDs (e.g. `ncrmro-1/foundry-210`), which OIDC upload gateways enforce.
+ * @param {string} [jwt]
  */
-export function toOidcPagesSlug(key) {
+function extractRepoFromOidcJwt(jwt) {
+  if (!jwt) return "";
+  try {
+    const parts = jwt.split(".");
+    if (parts.length < 2) return "";
+    const payload = JSON.parse(Buffer.from(parts[1], "base64url").toString("utf-8"));
+    const sub = String(payload?.sub ?? "");
+    const match = /^repo:([A-Za-z0-9._-]+\/[A-Za-z0-9._-]+)(?::|$)/.exec(sub);
+    return match ? match[1] : "";
+  } catch {
+    return "";
+  }
+}
+
+/**
+ * Map a scoped key `runs/<owner>/<repo>/<rest...>` to an OIDC-authorized pages slug
+ * `<tokenRepo>/runs/<flattened>` (passes repo-scoped OIDC upload policies).
+ * @param {string} key
+ * @param {string} [jwt]
+ */
+export function toOidcPagesSlug(key, jwt) {
   const parts = key.split("/");
+  const jwtRepo = extractRepoFromOidcJwt(jwt);
   if (parts[0] === "runs" && parts.length >= 4) {
     const [, owner, repo, ...rest] = parts;
     const flat = rest.join("-").replace(/[^A-Za-z0-9._-]+/g, "-");
-    return `${owner}/${repo}/runs/${flat}`;
+    return `${jwtRepo || `${owner}/${repo}`}/runs/${flat}`;
   }
-  return key.replace(/[^A-Za-z0-9._-]+/g, "-");
+  const flat = key.replace(/[^A-Za-z0-9._-]+/g, "-");
+  return jwtRepo ? `${jwtRepo}/runs/${flat}` : flat;
 }
 
 /**
@@ -275,8 +297,8 @@ export async function putOidcArtifact(opts) {
     });
   }
 
-  // oidc-pages: repo-scoped `<owner>/<repo>/runs/<segment>` slug avoids parallel races & satisfies OIDC repo auth
-  const slug = toOidcPagesSlug(key);
+  // oidc-pages: repo-scoped `<tokenRepo>/runs/<segment>` slug avoids parallel races & satisfies OIDC repo auth
+  const slug = toOidcPagesSlug(key, jwt);
   const zipBuf = buildStoreZip("artifact.json", payload);
   const res = await fetchWithRetry(
     `${base}/api/upload?slug=${encodeURIComponent(slug)}&tier=hot`,
@@ -304,7 +326,7 @@ export async function getOidcArtifact(opts) {
   const jwt = opts.jwt || (await mintForgejoOidcToken({ audience, fetchImpl: opts.fetchImpl }));
   const url =
     opts.mode === "oidc-pages"
-      ? `${base}/${toOidcPagesSlug(key)}/artifact.json`
+      ? `${base}/${toOidcPagesSlug(key, jwt)}/artifact.json`
       : `${base}/${key}`;
   return getRawArtifact({
     url,
