@@ -131,7 +131,7 @@ test("mintForgejoOidcToken masks JWT on stdout and putOidcArtifact/getOidcArtifa
     body: '{"ok":true}',
     jwt,
     fetchImpl: async (url, init) => {
-      assert.match(String(url), /\/api\/upload\?slug=runs-org-repo-1-cells-a\.json&tier=hot/);
+      assert.match(String(url), /\/api\/upload\?slug=org%2Frepo%2Fruns%2F1-cells-a\.json&tier=hot/);
       seenAuth.push(String(/** @type {Record<string, string>} */ (init?.headers)?.authorization));
       return new Response("ok", { status: 201 });
     },

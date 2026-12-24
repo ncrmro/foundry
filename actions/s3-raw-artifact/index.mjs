@@ -238,6 +238,21 @@ export async function getRawArtifact(opts) {
 }
 
 /**
+ * Map a scoped key `runs/<owner>/<repo>/<rest...>` to an OIDC-authorized pages slug
+ * `<owner>/<repo>/runs/<flattened>` (passes repo-scoped OIDC upload policies).
+ * @param {string} key
+ */
+export function toOidcPagesSlug(key) {
+  const parts = key.split("/");
+  if (parts[0] === "runs" && parts.length >= 4) {
+    const [, owner, repo, ...rest] = parts;
+    const flat = rest.join("-").replace(/[^A-Za-z0-9._-]+/g, "-");
+    return `${owner}/${repo}/runs/${flat}`;
+  }
+  return key.replace(/[^A-Za-z0-9._-]+/g, "-");
+}
+
+/**
  * Upload one artifact to an OIDC-authenticated artifact gateway (`oidc-http` or `oidc-pages`).
  * Zero static S3 credentials required; authenticates exclusively via Forgejo Actions OIDC JWT.
  * @param {{ mode: "oidc-http" | "oidc-pages", baseUrl: string, key: string, allowedPrefix?: string, body: Buffer | string, contentType?: string, audience?: string, jwt?: string, fetchImpl?: typeof fetch, sleep?: (ms: number) => Promise<void> }} opts
@@ -260,8 +275,8 @@ export async function putOidcArtifact(opts) {
     });
   }
 
-  // oidc-pages: one single-segment slug per artifact avoids parallel map overwrite races; served raw at /<slug>/artifact.json
-  const slug = key.replace(/[^A-Za-z0-9._-]+/g, "-");
+  // oidc-pages: repo-scoped `<owner>/<repo>/runs/<segment>` slug avoids parallel races & satisfies OIDC repo auth
+  const slug = toOidcPagesSlug(key);
   const zipBuf = buildStoreZip("artifact.json", payload);
   const res = await fetchWithRetry(
     `${base}/api/upload?slug=${encodeURIComponent(slug)}&tier=hot`,
@@ -289,7 +304,7 @@ export async function getOidcArtifact(opts) {
   const jwt = opts.jwt || (await mintForgejoOidcToken({ audience, fetchImpl: opts.fetchImpl }));
   const url =
     opts.mode === "oidc-pages"
-      ? `${base}/${encodeURIComponent(key.replace(/[^A-Za-z0-9._-]+/g, "-"))}/artifact.json`
+      ? `${base}/${toOidcPagesSlug(key)}/artifact.json`
       : `${base}/${key}`;
   return getRawArtifact({
     url,
