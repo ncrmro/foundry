@@ -453,11 +453,91 @@ jobs:
             OPENAI_TOOLS='[{"type":"function","function":{"name":"forgejo_dispatch_workflow","description":"Dispatch a repository workflow by owner, repo, and workflow filename.","parameters":{"type":"object","properties":{"owner":{"type":"string"},"repo":{"type":"string"},"workflow":{"type":"string"},"ref":{"type":"string"}},"required":["owner","repo","workflow"]}}}]'
             ANTHROPIC_TOOLS='[{"name":"forgejo_dispatch_workflow","description":"Dispatch a repository workflow by owner, repo, and workflow filename.","input_schema":{"type":"object","properties":{"owner":{"type":"string"},"repo":{"type":"string"},"workflow":{"type":"string"},"ref":{"type":"string"}},"required":["owner","repo","workflow"]}}]'
 
+            # In-job retry wrapper for Envoy/AI Gateway preemption (HTTP 429/503 or X-Keystone-Preempted)
+            gw_post_with_retry() {
+              _URL="$1"
+              _REQ_FILE="$2"
+              _RESP_FILE="$3"
+              _EXTRA_HDR="${4:-}"
+              _MAX_ATTEMPTS=4
+              _ATTEMPT=1
+              _BACKOFF=5
+              PREEMPT_RETRIES=0
+              GW_HTTP_CODE="000"
+              while [ "$_ATTEMPT" -le "$_MAX_ATTEMPTS" ]; do
+                if command -v curl >/dev/null 2>&1; then
+                  _HDR_FILE="${WORK}/hdr-${_ATTEMPT}.txt"
+                  if [ -n "$_EXTRA_HDR" ]; then
+                    GW_HTTP_CODE="$(curl -sS -m 120 -D "$_HDR_FILE" -o "$_RESP_FILE" -w '%{http_code}' \
+                      -H "Authorization: Bearer ${AI_GATEWAY_TOKEN}" \
+                      -H "$_EXTRA_HDR" \
+                      -H "Client-Name: evals" \
+                      -H "Content-Type: application/json" \
+                      --data-binary "@${_REQ_FILE}" \
+                      "$_URL" || echo "000")"
+                  else
+                    GW_HTTP_CODE="$(curl -sS -m 120 -D "$_HDR_FILE" -o "$_RESP_FILE" -w '%{http_code}' \
+                      -H "Authorization: Bearer ${AI_GATEWAY_TOKEN}" \
+                      -H "Client-Name: evals" \
+                      -H "Content-Type: application/json" \
+                      --data-binary "@${_REQ_FILE}" \
+                      "$_URL" || echo "000")"
+                  fi
+                  if [ "$GW_HTTP_CODE" -ge 200 ] && [ "$GW_HTTP_CODE" -lt 300 ]; then
+                    return 0
+                  fi
+                  _PREEMPTED="$(grep -i '^x-keystone-preempted:' "$_HDR_FILE" 2>/dev/null | head -n1 | cut -d: -f2- | tr -d ' \r\n' || true)"
+                  _RETRY_AFTER="$(grep -i '^retry-after:' "$_HDR_FILE" 2>/dev/null | head -n1 | cut -d: -f2- | tr -cd '0-9' || true)"
+                  if [ "$GW_HTTP_CODE" = "429" ] || [ "$GW_HTTP_CODE" = "503" ] || [ -n "$_PREEMPTED" ]; then
+                    if [ "$_ATTEMPT" -lt "$_MAX_ATTEMPTS" ]; then
+                      _WAIT="${_RETRY_AFTER:-$_BACKOFF}"
+                      if [ "$_WAIT" -lt 1 ]; then _WAIT=1; fi
+                      if [ "$_WAIT" -gt 60 ]; then _WAIT=60; fi
+                      PREEMPT_RETRIES=$((PREEMPT_RETRIES + 1))
+                      echo "Gateway yield (HTTP ${GW_HTTP_CODE}, preempted=${_PREEMPTED:-none}): sleeping ${_WAIT}s before retry ${_ATTEMPT}/${_MAX_ATTEMPTS}..." >&2
+                      sleep "$_WAIT"
+                      _BACKOFF=$((_BACKOFF * 2))
+                      _ATTEMPT=$((_ATTEMPT + 1))
+                      continue
+                    fi
+                  fi
+                  return 1
+                else
+                  if [ -n "$_EXTRA_HDR" ]; then
+                    wget -qO "$_RESP_FILE" -T 120 \
+                      --header="Authorization: Bearer ${AI_GATEWAY_TOKEN}" \
+                      --header="$_EXTRA_HDR" \
+                      --header="Client-Name: evals" \
+                      --header="Content-Type: application/json" \
+                      --post-file="$_REQ_FILE" \
+                      "$_URL" && return 0
+                  else
+                    wget -qO "$_RESP_FILE" -T 120 \
+                      --header="Authorization: Bearer ${AI_GATEWAY_TOKEN}" \
+                      --header="Client-Name: evals" \
+                      --header="Content-Type: application/json" \
+                      --post-file="$_REQ_FILE" \
+                      "$_URL" && return 0
+                  fi
+                  if [ "$_ATTEMPT" -lt "$_MAX_ATTEMPTS" ]; then
+                    PREEMPT_RETRIES=$((PREEMPT_RETRIES + 1))
+                    sleep "$_BACKOFF"
+                    _BACKOFF=$((_BACKOFF * 2))
+                    _ATTEMPT=$((_ATTEMPT + 1))
+                    continue
+                  fi
+                  return 1
+                fi
+              done
+              return 1
+            }
+
             for ARM in baseline skill; do
               TOOL_CALLS_JSON="[]"
               TOOLS_CALLED_JSON="[]"
               TOOL_ARGS_VALID=0
               DURATION_MS=0
+              PREEMPT_RETRIES=0
               COST_USD="null"
               P_TOK="null"
               C_TOK="null"
@@ -469,44 +549,26 @@ jobs:
                   SYS_TXT="$BASE_SYS"
                 fi
                 START_S="$(date +%s)"
+                GW_OK=0
                 case "$ITEM" in
                   *anthropic-api*)
                     printf '{"model":"%s","max_tokens":768,"system":"%s","tools":%s,"messages":[{"role":"user","content":"%s"}]}\n' \
                       "$ITEM" "$SYS_TXT" "$ANTHROPIC_TOOLS" "$PROMPT" > "${WORK}/req-${ARM}.json"
-                    GW_OK=0
-                    if wget -qO "${WORK}/resp-${ARM}.json" -T 120 \
-                      --header="Authorization: Bearer ${AI_GATEWAY_TOKEN}" \
-                      --header="anthropic-version: 2023-06-01" \
-                      --header="Client-Name: evals" \
-                      --header="Content-Type: application/json" \
-                      --post-file="${WORK}/req-${ARM}.json" \
-                      "${AI_GATEWAY_URL%/}/anthropic/v1/messages"; then
+                    if gw_post_with_retry "${AI_GATEWAY_URL%/}/anthropic/v1/messages" "${WORK}/req-${ARM}.json" "${WORK}/resp-${ARM}.json" "anthropic-version: 2023-06-01"; then
                       GW_OK=1
                     fi
                     ;;
                   *openai-api*)
                     printf '{"model":"%s","max_completion_tokens":768,"reasoning_effort":"none","tools":%s,"messages":[{"role":"system","content":"%s"},{"role":"user","content":"%s"}]}\n' \
                       "$ITEM" "$OPENAI_TOOLS" "$SYS_TXT" "$PROMPT" > "${WORK}/req-${ARM}.json"
-                    GW_OK=0
-                    if wget -qO "${WORK}/resp-${ARM}.json" -T 120 \
-                      --header="Authorization: Bearer ${AI_GATEWAY_TOKEN}" \
-                      --header="Client-Name: evals" \
-                      --header="Content-Type: application/json" \
-                      --post-file="${WORK}/req-${ARM}.json" \
-                      "${AI_GATEWAY_URL%/}/v1/chat/completions"; then
+                    if gw_post_with_retry "${AI_GATEWAY_URL%/}/v1/chat/completions" "${WORK}/req-${ARM}.json" "${WORK}/resp-${ARM}.json"; then
                       GW_OK=1
                     fi
                     ;;
                   *)
                     printf '{"model":"%s","temperature":0,"max_tokens":768,"tools":%s,"messages":[{"role":"system","content":"%s"},{"role":"user","content":"%s"}]}\n' \
                       "$ITEM" "$OPENAI_TOOLS" "$SYS_TXT" "$PROMPT" > "${WORK}/req-${ARM}.json"
-                    GW_OK=0
-                    if wget -qO "${WORK}/resp-${ARM}.json" -T 120 \
-                      --header="Authorization: Bearer ${AI_GATEWAY_TOKEN}" \
-                      --header="Client-Name: evals" \
-                      --header="Content-Type: application/json" \
-                      --post-file="${WORK}/req-${ARM}.json" \
-                      "${AI_GATEWAY_URL%/}/v1/chat/completions"; then
+                    if gw_post_with_retry "${AI_GATEWAY_URL%/}/v1/chat/completions" "${WORK}/req-${ARM}.json" "${WORK}/resp-${ARM}.json"; then
                       GW_OK=1
                     fi
                     ;;
@@ -672,6 +734,7 @@ jobs:
               "recall_score": ${SCORE},
               "oracle_passed": ${PASSED},
               "duration_ms": ${DURATION_MS},
+              "preempt_retries": ${PREEMPT_RETRIES},
               "usage_reported": $([ "$P_TOK" != "null" ] && echo "true" || echo "false"),
               "tools_called": ${TOOLS_CALLED_JSON},
               "attempt_key": "${ATTEMPT_KEY}"
