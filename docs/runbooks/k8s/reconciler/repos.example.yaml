@@ -1,19 +1,12 @@
 # Human-friendly declarative repository policy for Foundry (`reconcile-repos.mjs`).
+# Manages repo settings, branch/tag protections, and Actions variables (`CI_RUNNER`,
+# `FOUNDRY_S3_BUCKET`, `FOUNDRY_S3_REGION`). Consumer repos invoke reusable Foundry
+# workflows directly via `uses: <owner>/foundry/.forgejo/workflows/map-reduce.yaml@main`
+# instead of copying workflow YAMLs into every repo.
 # Downstream clusters override this file via a Kustomize `configMapGenerator`
 # (`behavior: replace`) so personal repo lists never leak into public `foundry`.
 
 profiles:
-  actions:
-    file_refs:
-      .forgejo/workflows/map-reduce.yaml: map-reduce.yaml
-      .forgejo/workflows/pr-policy-gate.yaml: pr-policy-gate.yaml
-    branch_protection:
-      apply_to_admins: false
-      protected_file_patterns: CODEOWNERS
-      enable_status_check: false
-      status_check_contexts: []
-      require_signed_commits: false
-
   knowledge:
     branch_protection:
       apply_to_admins: false
@@ -23,8 +16,6 @@ profiles:
       require_signed_commits: false
 
   release:
-    file_refs:
-      .forgejo/workflows/pr-policy-gate.yaml: pr-policy-gate.yaml
     branch_protection:
       apply_to_admins: true
       protected_file_patterns: "CODEOWNERS;.forgejo/workflows/*;sources.yaml;releases/*"
@@ -111,9 +102,6 @@ defaults:
       whitelist_teams: []
 
 repositories:
-  - name: actions
-    description: Shared reusable Foundry Actions workflow templates (auto-synced by reconciler)
-    profile: actions
   - name: wiki
     description: Foundry knowledge base and operational wiki
     profile: knowledge

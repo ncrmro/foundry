@@ -1,1 +1,1 @@
-../../docs/runbooks/k8s/reconciler/files/pr-policy-gate.yaml
+../../.forgejo/workflows/pr-policy-gate.yaml
