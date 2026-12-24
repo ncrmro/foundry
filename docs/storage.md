@@ -1,39 +1,37 @@
 # Foundry Storage, Caching & Compression Architecture
 
-Foundry converges all durable state, CI evidence, container images, build caches, and analytical tables onto **two stateful primitives** — **One PostgreSQL + One RustFS** — tuned across three layers:
+Foundry converges durable state, CI evidence, container images, build caches, and analytical tables onto **libSQL/SQLite** (application state) and **one RustFS server** with a **single `foundry` bucket** (plus an optional `foundry-mirror` bucket for the OCI pull-through mirror), tuned across three layers:
 
 1. **OS / ZFS Storage Layer** (block `recordsize`, at-rest compression, and `-nosnap` separation)
-2. **Object Store Layer** (purpose-isolated RustFS buckets + hot/cold ILM lifecycle rules)
+2. **Object Store Layer** (prefix-isolated layout inside the single `foundry` bucket + hot/cold ILM lifecycle rules)
 3. **Edge / Transport Layer** (Envoy Gateway `zstd`/`br`/`gzip` negotiation vs. presigned `SERVE_DIRECT` streaming)
 
 > Upstream Foundry manifests (`docs/runbooks/k8s/base/`) remain strictly OS- and platform-agnostic (`storageClassName`, ingress hostnames, and OIDC issuers are left unset and patched only in downstream Kustomize overlays). All empirical measurements below are drawn from local Foundry benchmarks (`pnpm bench:cache`, `scripts/bench-s3-artifacts.mjs`) and anonymized production cluster observations.
 
 ---
 
-## 1. Consolidated 2-Primitive Storage Topology
+## 1. Consolidated Storage Topology
 
-### A. One PostgreSQL Instance (Structured & Transactional State)
+### A. Application & Catalog State (`libSQL` / `SQLite`)
 
-| Database / Schema | Role |
-| --- | --- |
-| `forgejo` | Primary Forgejo application state (repos, issues, PRs, Actions runs, package metadata). |
-| `ducklake` | DuckLake ACID catalog (`ATTACH 'ducklake:postgres:...' (DATA_PATH 's3://foundry-lake/')`) for multi-writer Parquet tables. |
-| `foundry_ops` | Sub-10ms operational point lookups (queues, presence flags, release indexes). |
-| `attic` *(optional Tier 1)* | Metadata index if deploying Attic for chunk-deduplicated multi-tenant Nix caching. |
+Foundry uses **libSQL / SQLite** for Forgejo application state and lightweight local catalogs, paired with **DuckDB `httpfs`** querying Parquet/JSON directly in RustFS.
 
-### B. One RustFS Instance (Six Purpose-Isolated Buckets)
+> **Out of scope:** PostgreSQL and PostgreSQL-backed DuckLake catalogs are **not** officially supported by Foundry. Downstream Compose or cluster overlays may optionally configure PostgreSQL for their own workloads, but upstream Foundry assumes libSQL/SQLite + RustFS only.
 
-| Bucket | Workload | Hot Tier (`nvme`) | ILM → Cold (`hdd`) | Expiry / GC | Delivery Path |
-| --- | --- | --- | --- | --- | --- |
-| `foundry` | Forgejo global object storage (LFS, attachments, archives) | Snapshot-backed `nvme` | `14d` (`hdd`) | Durable | Proxied via Forgejo / Envoy |
-| `foundry-pages` | Playwright evidence, HTML reports, HAR (`content: "omit"`), ATIF-v1.8 JSON, screenshots | Snapshot-backed `nvme` | `14d` (`hdd`) | Retain per policy | **Raw in RustFS + Envoy edge compression** (`SERVE_DIRECT=false`) |
-| `foundry-lake` | Date-partitioned Parquet (`dt=YYYY-MM-DD`), 30s Silver metrics, DuckLake data | Snapshot-backed `nvme` | `30d` (`hdd`) | Retain per policy | Direct DuckDB `httpfs` (`read_parquet`) |
-| `foundry-registry` | First-party Forgejo OCI Container Registry (`FORGEJO__storage.packages__MINIO_BUCKET`) | `nvme-nosnap` | `14d` (`hdd-nosnap`) | Forgejo package cleanup | **`zstd` layers + `SERVE_DIRECT=true`** on direct cluster networks (`false` behind single Envoy ingress) |
-| `foundry-mirror` | Multi-upstream OCI pull-through mirror (`registry:3.0.0`: `docker.io`, `ghcr.io`, `quay.io`, `gcr.io`, `registry.k8s.io`) | `nvme-nosnap` | **`5d`** (`hdd-nosnap`) | **`120d`** | `REGISTRY_STORAGE_REDIRECT_DISABLE=true` (`proxy.ttl: 0`) |
-| `foundry-cache` | Ephemeral CI caches: `buildx/` (`type=s3` default) and `nix/` (signed Nix S3 binary cache) | `nvme-nosnap` | **`7d`** (`buildx/`) / **`14d`** (`nix/`) | **`30d`** (`buildx/`) / **`90d`** (`nix/`) | Direct S3 (`use_path_style=true`, `compression=zstd`) |
-| `pg-backups` | PostgreSQL WAL archives and base backups (e.g., CloudNativePG / `pgBackRest`) | Snapshot-backed `nvme` / `hdd` | Immediate cold | Per RPO/RTO policy | Direct S3 |
+### B. One RustFS Instance — Single `foundry` Bucket (+ Optional `foundry-mirror`)
 
-> **RustFS `1.0.7` ILM Warmup Rule (Production Finding):** Always warm up each cold bucket with a single retried `PUT`/`DELETE` object and execute `rc ilm tier add` *before* `rc quota set` so RustFS does not return a one-time `503 SlowDown` to `rustfs-hot`'s non-retrying tier probe.
+All Forgejo assets, previews, caches, analytical tables, and Studio plans live as **prefixes inside the single `foundry` bucket** (see Section 2.5 for the full `pages/*` and `studio/*` prefix contract). The optional OCI pull-through registry mirror (`foundry-mirror`) is the only exception.
+
+| Bucket / Prefix | Workload | Visibility | Retention / Lifecycle | Delivery Path |
+| --- | --- | --- | --- | --- |
+| `foundry/forgejo/` | Forgejo global object storage (LFS, attachments, archives, OCI packages under `forgejo/packages/`) | Private | Durable (snapshot-backed NVMe → `14d` cold HDD) | Proxied via Forgejo / Envoy |
+| `foundry/pages/<owner>/<repo>/...` | Playwright evidence, HTML reports, HAR (`content: "omit"`), ATIF-v1.8 JSON, screenshots, artifact previews | Public under `pages/*` (OIDC-scoped writes per repo) | Durable (`site/`, `<ARTIFACT-ID>/`) or `14d` (`branch/`, `pr/`, `runs/`) | **Raw in RustFS + Envoy edge compression** (`SERVE_DIRECT=false`) |
+| `foundry/studio/...` | Private Studio `plans/` (`projected` ATIF stubs) and per-repo Parquet `catalog/` indexes | **Private** (`studio/*` denied anonymous `GetObject`) | Mutable `plans/`; daily compacted `catalog/` | Direct DuckDB `httpfs` / Studio API |
+| `foundry/lake/` | Date-partitioned Parquet (`dt=YYYY-MM-DD`) and ETL snapshots | Private | Durable (`30d` NVMe → cold HDD) | Direct DuckDB `httpfs` (`read_parquet`) |
+| `foundry/cache/` | Ephemeral CI caches: `buildx/` (`type=s3` default) and `nix/` (signed Nix S3 binary cache) | Private | Ephemeral (`7d`–`14d` hot, `30d`–`90d` expiry) | Direct S3 (`use_path_style=true`, `compression=zstd`) |
+| `foundry-mirror` *(optional)* | Multi-upstream OCI pull-through mirror (`registry:3.0.0`: `docker.io`, `ghcr.io`, `quay.io`, `gcr.io`, `registry.k8s.io`) | Private | Ephemeral (`5d` hot, `120d` expiry, `-nosnap`) | `REGISTRY_STORAGE_REDIRECT_DISABLE=true` (`proxy.ttl: 0`) |
+
+> **RustFS `1.0.7` ILM Warmup Rule (Production Finding):** Always warm up a cold tier target with a single retried `PUT`/`DELETE` object and execute `rc ilm tier add` *before* `rc quota set` so RustFS does not return a one-time `503 SlowDown` to `rustfs-hot`'s non-retrying tier probe.
 
 ---
 
@@ -45,10 +43,9 @@ Match each PVC's ZFS `recordsize`, compression algorithm, and snapshot policy to
 
 | Logical PVC | ZFS `recordsize` | Media Tier | Snapshot Policy | ZFS Compression | Rationale |
 | --- | ---: | --- | --- | --- | --- |
-| `postgres-data` | `8K` | NVMe | Snapshotted | `lz4` | Matches PostgreSQL 8 KiB random-I/O pages; minimal write amplification. |
-| `forgejo-data` | `128K` | NVMe | Snapshotted | `zstd` | Git packfiles, SQLite/local state, small attachments. |
-| `rustfs-data` (durable) | `1M` | NVMe | Snapshotted | `zstd` | `foundry`, `foundry-pages`, `foundry-lake`; transparent at-rest compression for raw JSON/HAR/HTML. |
-| `rustfs-hot-cache` | `1M` | NVMe | **`-nosnap`** | `off` (or `lz4` early-abort) | `foundry-registry`, `foundry-mirror`, `foundry-cache`; pre-compressed `zstd` OCI/NAR blobs. |
+| `forgejo-data` | `128K` | NVMe | Snapshotted | `zstd` | Git packfiles, libSQL/SQLite state, small attachments. |
+| `rustfs-data` (durable) | `1M` | NVMe | Snapshotted | `zstd` | Single `foundry` bucket (`forgejo/`, `pages/`, `studio/`, `lake/`); transparent at-rest compression for raw JSON/HAR/HTML. |
+| `rustfs-hot-cache` | `1M` | NVMe | **`-nosnap`** | `off` (or `lz4` early-abort) | Optional `foundry-mirror` and ephemeral pre-compressed `zstd` OCI/NAR blobs. |
 | `rustfs-cold-cache` | `1M` | HDD | **`-nosnap`** | `off` (or `lz4` early-abort) | Cold archival target for ILM-transitioned OCI/Buildx/Nix blobs. |
 
 ### B. Live Anonymized ZFS Observations (Production NVMe Pool)
@@ -63,11 +60,11 @@ Real `zfs list -o compression,recordsize,compressratio,used,logicalused` measure
 | Developer build/eval cache | `zstd` | `128K` | **`2.37×`** | `83.6 GiB → 40.6 GiB` | `43.0 GiB` (`51.4%`) |
 | Pre-compressed binary / model `-nosnap` PVC | `lz4` | `128K` | **`1.00×`** | `79.0 GiB → 78.9 GiB` | `0.1 GiB` (`0.1%`) |
 
-**Takeaway:** Uncompressed text, code, Nix stores, and unpacked container rootfses achieve **`2.0×–2.4×`** transparent savings on ZFS `zstd`, whereas pre-compressed binary/OCI/model PVCs achieve **`1.00×`** — confirming that `foundry-registry`, `foundry-mirror`, and `foundry-cache` should use **`1M` records + `compression=off` (or `lz4` early-abort) on `-nosnap` datasets**.
+**Takeaway:** Uncompressed text, code, Nix stores, and unpacked container rootfses achieve **`2.0×–2.4×`** transparent savings on ZFS `zstd`, whereas pre-compressed binary/OCI/model PVCs achieve **`1.00×`** — confirming that `foundry-mirror` and ephemeral cache datasets should use **`1M` records + `compression=off` (or `lz4` early-abort) on `-nosnap` datasets**.
 
 ### C. OpenZFS `2.4+` Fast Dedup Guidance
-- **Leave `dedup=off` on `foundry-registry`, `foundry-mirror`, `foundry-cache`, and `postgres-data`:** OCI layers and Nix NARs are already SHA-256 content-addressed at the application layer (and compressed `zstd` streams shift block boundaries on tiny edits, yielding `~1.00×–1.05×`), while random `8K` Postgres writes thrash the DDT.
-- **Only optional candidate:** `foundry-pages` / `foundry-lake` if storing repeated uncompressed evidence bundles (`1.50×–1.67×` simulated at `1M`/`128K` on repeated Playwright outputs) with `feature@fast_dedup` and a bounded `dedup_table_quota` — though canonical SHA-256 asset pointers and DuckLake incremental Parquet achieve higher deduplication with zero DDT RAM overhead.
+- **Leave `dedup=off` on `foundry-mirror`, cache datasets, and `forgejo-data`:** OCI layers and Nix NARs are already SHA-256 content-addressed at the application layer (and compressed `zstd` streams shift block boundaries on tiny edits, yielding `~1.00×–1.05×`), while random database writes thrash the DDT.
+- **Only optional candidate:** Durable `rustfs-data` if storing repeated uncompressed evidence bundles (`1.50×–1.67×` simulated at `1M`/`128K` on repeated Playwright outputs) with `feature@fast_dedup` and a bounded `dedup_table_quota` — though canonical SHA-256 asset pointers and incremental Parquet achieve higher deduplication with zero DDT RAM overhead.
 
 ---
 
