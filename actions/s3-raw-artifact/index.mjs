@@ -260,11 +260,9 @@ export async function putOidcArtifact(opts) {
     });
   }
 
-  // oidc-pages: POST /api/upload?slug=<slug>&tier=hot with a 1-file store ZIP; served raw at /<slug>/<filename>
-  const idx = key.lastIndexOf("/");
-  const slug = (idx >= 0 ? key.slice(0, idx) : key).replace(/[^a-zA-Z0-9/_-]+/g, "-");
-  const filename = idx >= 0 ? key.slice(idx + 1) : "artifact.json";
-  const zipBuf = buildStoreZip(filename, payload);
+  // oidc-pages: one single-segment slug per artifact avoids parallel map overwrite races; served raw at /<slug>/artifact.json
+  const slug = key.replace(/[^A-Za-z0-9._-]+/g, "-");
+  const zipBuf = buildStoreZip("artifact.json", payload);
   const res = await fetchWithRetry(
     `${base}/api/upload?slug=${encodeURIComponent(slug)}&tier=hot`,
     {
@@ -289,8 +287,12 @@ export async function getOidcArtifact(opts) {
   const base = opts.baseUrl.replace(/\/$/, "");
   const audience = opts.audience || new URL(base).host;
   const jwt = opts.jwt || (await mintForgejoOidcToken({ audience, fetchImpl: opts.fetchImpl }));
+  const url =
+    opts.mode === "oidc-pages"
+      ? `${base}/${encodeURIComponent(key.replace(/[^A-Za-z0-9._-]+/g, "-"))}/artifact.json`
+      : `${base}/${key}`;
   return getRawArtifact({
-    url: `${base}/${key}`,
+    url,
     bearerToken: jwt,
     fetchImpl: opts.fetchImpl,
     sleep: opts.sleep,
