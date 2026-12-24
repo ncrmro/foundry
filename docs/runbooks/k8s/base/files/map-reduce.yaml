@@ -97,6 +97,10 @@ on:
         description: "Model ID"
         required: false
         default: "model-a"
+      gateway_url:
+        description: "AI Gateway base URL"
+        required: false
+        default: ""
       artifact_transport:
         description: "Artifact transport: auto, oidc-pages, oidc-http, s3-raw, or shared-disk"
         required: false
