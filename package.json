@@ -10,6 +10,7 @@
     "bench:cache": "node scripts/bench-cache-compression.mjs",
     "bench:baseline": "node scripts/measure-migration-baseline.mjs",
     "sync:duckdb": "node examples/daily-duckdb-sync/sync.mjs",
+    "query:workflows": "node scripts/query-workflows.mjs",
     "sql:check": "node scripts/check-sql.mjs",
     "images:check": "node scripts/images-bom.mjs --check",
     "images:bom": "node scripts/images-bom.mjs --bom",

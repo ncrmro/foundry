@@ -158,11 +158,12 @@ These visuals are planned for `docs/assets/readme/` (and the Foundry lab page) s
 - [Generic K3s Push-to-Cluster Deployment via Forgejo OIDC](docs/usecases/USC-0016-k3s-oidc-push-deploy.md)
 - [Composable Workflow Primitives: Persona Panel Map-Reduce & Freshness Hooks](docs/usecases/USC-0017-composable-dag-matrix-reduce.md)
 - [Cross-Repo Forgejo Release Asset Pins](docs/usecases/USC-0018-product-asset-pointer-release-pin.md)
+- [Browser PKCE Local-Model Evals & AI Gateway Auth](docs/usecases/USC-0019-browser-pkce-local-model-evals.md)
 
 ## Documentation
 
 - [docs/quickstart.md](docs/quickstart.md) — Automated bootstrap, offline `act` workflows, Playwright E2E tests, and live model evals
-- [examples/usecases/](examples/usecases/README.md) — Self-contained use-case folders (`deep-research`, `persona-panel-review`, `cots-multi-harness-eval`, `cots-eval-to-panel-gate`)
+- [examples/usecases/](examples/usecases/README.md) — Self-contained use-case folders (`deep-research`, `persona-panel-review`, `cots-multi-harness-eval`, `cots-eval-to-panel-gate`, `browser-pkce-local-evals`)
 - [examples/map-reduce/](examples/map-reduce/README.md) — JSON-Schema-validated payloads for Foundry's reusable `map-reduce.yaml` primitive
 - [docs/docker-compose.services.md](docs/docker-compose.services.md) — Docker Compose services, ports, volumes, and local-dev defaults
 - [docs/kubernetes.services.md](docs/kubernetes.services.md) — Kubernetes reference architecture and `ks.systems/services` integration
