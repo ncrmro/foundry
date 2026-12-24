@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { sanitizeCellId } from "../../agent-cell/index.mjs";
-import { getRawArtifact, presignS3Url, putRawArtifact } from "../../s3-raw-artifact/index.mjs";
+import { getOidcArtifact, getRawArtifact, presignS3Url, putOidcArtifact, putRawArtifact } from "../../s3-raw-artifact/index.mjs";
 
 /**
  * Validate one cell receipt against expected run_id and cell identity.
@@ -34,8 +34,8 @@ export function validateCellReceipt(receipt, expectedRunId, expectedCell) {
 }
 
 /**
- * Collect all cell receipts, validate them, write run-scoped conclusion.json + ATIF-v1.8, and upload if s3-raw.
- * @param {{ items: string[], useCase: string, target?: string, runId: string, transport: string, outDir: string, actOutFile?: string, s3?: { endpoint: string, bucket: string, region: string, accessKey: string, secretKey: string, prefix: string }, fetchImpl?: typeof fetch, sleep?: (ms: number) => Promise<void> }} opts
+ * Collect all cell receipts, validate them, write run-scoped conclusion.json + ATIF-v1.8, and upload via OIDC or S3.
+ * @param {{ items: string[], useCase: string, target?: string, runId: string, transport: string, requireLive?: boolean, outDir: string, actOutFile?: string, oidcArtifact?: { mode: "oidc-http" | "oidc-pages", baseUrl: string, prefix: string, audience?: string, jwt?: string }, s3?: { endpoint: string, bucket: string, region: string, accessKey: string, secretKey: string, prefix: string }, fetchImpl?: typeof fetch, sleep?: (ms: number) => Promise<void> }} opts
  */
 export async function reduceMapReduce(opts) {
   if (!Array.isArray(opts.items) || opts.items.length === 0) {
@@ -46,11 +46,27 @@ export async function reduceMapReduce(opts) {
   const cellsDir = path.join(runDir, "cells");
   fs.mkdirSync(cellsDir, { recursive: true });
 
+  const isOidc = opts.transport === "oidc-http" || opts.transport === "oidc-pages";
   const receipts = [];
   for (const cell of opts.items) {
     const safe = sanitizeCellId(cell);
     let rawText = "";
-    if (opts.transport === "s3-raw") {
+    if (isOidc) {
+      if (!opts.oidcArtifact?.baseUrl || !opts.oidcArtifact.prefix) {
+        throw new Error(`oidcArtifact config is required when transport=${opts.transport}.`);
+      }
+      const res = await getOidcArtifact({
+        mode: opts.oidcArtifact.mode,
+        baseUrl: opts.oidcArtifact.baseUrl,
+        key: `${opts.oidcArtifact.prefix}/cells/cell-${safe}.json`,
+        allowedPrefix: `${opts.oidcArtifact.prefix}/cells/`,
+        audience: opts.oidcArtifact.audience,
+        jwt: opts.oidcArtifact.jwt,
+        fetchImpl: opts.fetchImpl,
+        sleep: opts.sleep,
+      });
+      rawText = res.body.toString("utf-8");
+    } else if (opts.transport === "s3-raw") {
       if (!opts.s3?.endpoint || !opts.s3.prefix) throw new Error("s3 config is required when transport=s3-raw.");
       const url = presignS3Url({
         endpoint: opts.s3.endpoint,
@@ -78,9 +94,17 @@ export async function reduceMapReduce(opts) {
     receipts.push(validateCellReceipt(parsed, runId, cell));
   }
 
+  const dryCount = receipts.filter((r) => r.verdict === "DRY_RUN").length;
+  if (opts.requireLive && dryCount > 0) {
+    throw new Error(`require_live=true rejected ${dryCount} offline DRY_RUN cell receipt(s).`);
+  }
+  if (dryCount > 0 && dryCount < receipts.length) {
+    throw new Error(`Mixed offline DRY_RUN (${dryCount}) and live receipts are not allowed.`);
+  }
+
   const verdict = receipts.some((r) => r.verdict === "REJECT")
     ? "REJECT"
-    : receipts.every((r) => r.verdict === "DRY_RUN")
+    : dryCount === receipts.length
       ? "DRY_RUN"
       : "APPROVE";
 
@@ -149,7 +173,25 @@ export async function reduceMapReduce(opts) {
     fs.writeFileSync(opts.actOutFile, atifBody);
   }
 
-  if (opts.transport === "s3-raw" && opts.s3) {
+  if (isOidc && opts.oidcArtifact) {
+    for (const [name, body] of [
+      ["conclusion.json", conclusionBody],
+      ["atif.json", atifBody],
+    ]) {
+      await putOidcArtifact({
+        mode: opts.oidcArtifact.mode,
+        baseUrl: opts.oidcArtifact.baseUrl,
+        key: `${opts.oidcArtifact.prefix}/${name}`,
+        allowedPrefix: `${opts.oidcArtifact.prefix}/`,
+        body,
+        contentType: "application/json; charset=utf-8",
+        audience: opts.oidcArtifact.audience,
+        jwt: opts.oidcArtifact.jwt,
+        fetchImpl: opts.fetchImpl,
+        sleep: opts.sleep,
+      });
+    }
+  } else if (opts.transport === "s3-raw" && opts.s3) {
     for (const [name, body] of [
       ["conclusion.json", conclusionBody],
       ["atif.json", atifBody],
@@ -180,25 +222,39 @@ export async function reduceMapReduce(opts) {
 /** @param {NodeJS.ProcessEnv} [env] */
 export async function runCli(env = process.env) {
   const items = JSON.parse(env.INPUT_ITEMS_JSON || "[]");
+  const transport = String(env.INPUT_TRANSPORT || "shared-disk").toLowerCase();
+  const artifactBaseUrl = env.INPUT_ARTIFACT_URL || env.FOUNDRY_ARTIFACT_URL || "";
+  const isOidc = transport === "oidc-http" || transport === "oidc-pages";
   const actOutFile = env.ACT_OUT_DIR ? path.join(env.ACT_OUT_DIR, "map-reduce", "atif.json") : undefined;
+
   const res = await reduceMapReduce({
     items,
     useCase: env.INPUT_USE_CASE || "map-reduce",
     target: env.INPUT_TARGET || "",
     runId: env.INPUT_RUN_ID || env.GITHUB_RUN_ID || "local-run",
-    transport: env.INPUT_TRANSPORT || "shared-disk",
+    transport,
+    requireLive: String(env.INPUT_REQUIRE_LIVE ?? "false").toLowerCase() === "true",
     outDir: env.INPUT_OUT_DIR || env.ACT_OUT_DIR || ".foundry-out",
     actOutFile,
-    s3: env.INPUT_S3_ENDPOINT
+    oidcArtifact: isOidc
       ? {
-          endpoint: env.INPUT_S3_ENDPOINT,
-          bucket: env.INPUT_S3_BUCKET || "foundry",
-          region: env.INPUT_S3_REGION || "us-east-1",
-          accessKey: env.INPUT_S3_ACCESS_KEY || "",
-          secretKey: env.INPUT_S3_SECRET_KEY || "",
+          mode: /** @type {"oidc-http" | "oidc-pages"} */ (transport),
+          baseUrl: artifactBaseUrl,
           prefix: env.INPUT_S3_PREFIX || "",
+          audience: env.INPUT_ARTIFACT_OIDC_AUDIENCE || "",
         }
       : undefined,
+    s3:
+      !isOidc && env.INPUT_S3_ENDPOINT
+        ? {
+            endpoint: env.INPUT_S3_ENDPOINT,
+            bucket: env.INPUT_S3_BUCKET || "foundry",
+            region: env.INPUT_S3_REGION || "us-east-1",
+            accessKey: env.INPUT_S3_ACCESS_KEY || "",
+            secretKey: env.INPUT_S3_SECRET_KEY || "",
+            prefix: env.INPUT_S3_PREFIX || "",
+          }
+        : undefined,
   });
 
   if (env.GITHUB_OUTPUT) {

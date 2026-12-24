@@ -88,10 +88,10 @@ fi
 
 echo "==> Running ${WORKFLOW_FILE} locally via nektos/act (event=${EVENT_NAME}, flow=${FLOW})..."
 ACT_WORKFLOW_FILE="$WORKFLOW_FILE"
-if grep -q 'uses: https://github.com/' "$WORKFLOW_FILE"; then
+if grep -qE 'uses: https://github.com/|enable-openid-connect:' "$WORKFLOW_FILE"; then
   mkdir -p ".act-out/.workflows"
   ACT_WORKFLOW_FILE=".act-out/.workflows/$(basename "$WORKFLOW_FILE")"
-  sed 's|uses: https://github.com/|uses: |g' "$WORKFLOW_FILE" > "$ACT_WORKFLOW_FILE"
+  sed -e 's|uses: https://github.com/|uses: |g' -e '/^[[:space:]]*enable-openid-connect:/d' "$WORKFLOW_FILE" > "$ACT_WORKFLOW_FILE"
 fi
 "${ACT_CMD[@]}" "$EVENT_NAME" \
   -W "$ACT_WORKFLOW_FILE" \

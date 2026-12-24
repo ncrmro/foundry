@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import http from "node:http";
 import { Writable } from "node:stream";
 import test from "node:test";
-import { emitMask, getRawArtifact, presignS3Url, putRawArtifact, validateScopedKey } from "./index.mjs";
+import { buildStoreZip, emitMask, getOidcArtifact, getRawArtifact, mintForgejoOidcToken, presignS3Url, putOidcArtifact, putRawArtifact, validateScopedKey } from "./index.mjs";
 
 test("validateScopedKey blocks pages/, traversal, and prefix escapes", () => {
   assert.equal(validateScopedKey("runs/org/repo/42/cells/a.json", "runs/org/repo/42/"), "runs/org/repo/42/cells/a.json");
@@ -94,4 +94,60 @@ test("putRawArtifact retries 503 and fails closed on 403", async () => {
   } finally {
     server.close();
   }
+});
+
+test("mintForgejoOidcToken masks JWT on stdout and putOidcArtifact/getOidcArtifact authenticate with Bearer JWT", async () => {
+  let masked = "";
+  const out = new Writable({
+    write(chunk, _enc, cb) {
+      masked += chunk.toString();
+      cb();
+    },
+  });
+  const jwt = await mintForgejoOidcToken({
+    audience: "pages.example.com",
+    requestUrl: "https://git.example.com/oidc?run=1",
+    requestToken: "req-tok",
+    out,
+    fetchImpl: async (url, init) => {
+      assert.match(String(url), /audience=pages\.example\.com/);
+      assert.equal(/** @type {Record<string, string>} */ (init?.headers)?.authorization, "Bearer req-tok");
+      return new Response(JSON.stringify({ value: "hdr.payload.sig" }), { status: 200 });
+    },
+  });
+  assert.equal(jwt, "hdr.payload.sig");
+  assert.equal(masked, "::add-mask::hdr.payload.sig\n");
+
+  const zip = buildStoreZip("cell.json", Buffer.from('{"ok":true}'));
+  assert.equal(zip.readUInt32LE(0), 0x04034b50);
+
+  /** @type {string[]} */
+  const seenAuth = [];
+  const putRes = await putOidcArtifact({
+    mode: "oidc-pages",
+    baseUrl: "https://pages.example.com",
+    key: "runs/org/repo/1/cells/a.json",
+    allowedPrefix: "runs/org/repo/1/",
+    body: '{"ok":true}',
+    jwt,
+    fetchImpl: async (url, init) => {
+      assert.match(String(url), /\/api\/upload\?slug=runs%2Forg%2Frepo%2F1%2Fcells&tier=hot/);
+      seenAuth.push(String(/** @type {Record<string, string>} */ (init?.headers)?.authorization));
+      return new Response("ok", { status: 201 });
+    },
+  });
+  assert.equal(putRes.status, 201);
+  const getRes = await getOidcArtifact({
+    mode: "oidc-pages",
+    baseUrl: "https://pages.example.com",
+    key: "runs/org/repo/1/cells/a.json",
+    allowedPrefix: "runs/org/repo/1/",
+    jwt,
+    fetchImpl: async (_url, init) => {
+      seenAuth.push(String(/** @type {Record<string, string>} */ (init?.headers)?.authorization));
+      return new Response('{"ok":true}', { status: 200 });
+    },
+  });
+  assert.equal(getRes.body.toString("utf-8"), '{"ok":true}');
+  assert.deepEqual(seenAuth, ["Bearer hdr.payload.sig", "Bearer hdr.payload.sig"]);
 });

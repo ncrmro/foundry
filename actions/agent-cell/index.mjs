@@ -2,7 +2,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { presignS3Url, putRawArtifact } from "../s3-raw-artifact/index.mjs";
+import { mintForgejoOidcToken, presignS3Url, putOidcArtifact, putRawArtifact } from "../s3-raw-artifact/index.mjs";
 
 /** @param {string} raw */
 export const sanitizeCellId = (raw) => String(raw).replace(/[^a-zA-Z0-9._-]+/g, "_").replace(/^_+|_+$/g, "") || "cell";
@@ -10,7 +10,7 @@ export const sanitizeCellId = (raw) => String(raw).replace(/[^a-zA-Z0-9._-]+/g, 
 /**
  * Call an OpenAI-compatible AI Gateway with bounded retry on 429/503/X-Keystone-Preempted.
  * Intentionally does NOT retry AbortError/timeouts to avoid double-spending model tokens.
- * @param {{ gatewayUrl: string, token?: string, model: string, prompt: string, priorityClass?: string, maxRetries?: number, baseDelayMs?: number, timeoutMs?: number, fetchImpl?: typeof fetch, sleep?: (ms: number) => Promise<void> }} opts
+ * @param {{ gatewayUrl: string, token?: string, oidcAudience?: string, model: string, prompt: string, priorityClass?: string, clientName?: string, maxRetries?: number, baseDelayMs?: number, timeoutMs?: number, fetchImpl?: typeof fetch, sleep?: (ms: number) => Promise<void> }} opts
  */
 export async function callGatewayWithRetry(opts) {
   const fetchImpl = opts.fetchImpl ?? fetch;
@@ -18,7 +18,16 @@ export async function callGatewayWithRetry(opts) {
   const baseDelayMs = Math.max(1, Number(opts.baseDelayMs) || 15_000);
   const timeoutMs = Math.max(100, Number(opts.timeoutMs) || 120_000);
   const sleep = opts.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
-  const url = `${opts.gatewayUrl.replace(/\/$/, "")}/v1/chat/completions`;
+  const cleanBase = opts.gatewayUrl.replace(/\/$/, "");
+  const url = cleanBase.endsWith("/v1") ? `${cleanBase}/chat/completions` : `${cleanBase}/v1/chat/completions`;
+  const token =
+    opts.token ||
+    (process.env.ACTIONS_ID_TOKEN_REQUEST_URL
+      ? await mintForgejoOidcToken({
+          audience: opts.oidcAudience || new URL(cleanBase).host,
+          fetchImpl,
+        })
+      : "");
   const payload = JSON.stringify({
     model: opts.model,
     messages: [{ role: "user", content: opts.prompt }],
@@ -33,8 +42,9 @@ export async function callGatewayWithRetry(opts) {
     attempts = attempt;
     const headers = {
       "content-type": "application/json",
-      ...(opts.token ? { authorization: `Bearer ${opts.token}` } : {}),
+      ...(token ? { authorization: `Bearer ${token}` } : {}),
       ...(opts.priorityClass ? { "x-keystone-priority": opts.priorityClass } : {}),
+      ...(opts.clientName ? { "client-name": opts.clientName } : {}),
     };
     const res = await fetchImpl(url, {
       method: "POST",
@@ -73,15 +83,21 @@ export async function callGatewayWithRetry(opts) {
 }
 
 /**
- * Execute one agent cell, persist its receipt locally, and optionally upload to S3.
- * @param {{ cell: string, useCase: string, target?: string, prompt?: string, model?: string, priorityClass?: string, gatewayUrl?: string, gatewayToken?: string, runId: string, outDir: string, putUrl?: string, s3?: { endpoint: string, bucket: string, region: string, accessKey: string, secretKey: string, key: string, allowedPrefix: string }, maxRetries?: number, baseDelayMs?: number, timeoutMs?: number, fetchImpl?: typeof fetch, sleep?: (ms: number) => Promise<void> }} opts
+ * Execute one agent cell, persist its receipt locally, and upload via OIDC or S3 when configured.
+ * @param {{ cell: string, useCase: string, target?: string, prompt?: string, model?: string, priorityClass?: string, clientName?: string, requireLive?: boolean, gatewayUrl?: string, gatewayToken?: string, gatewayOidcAudience?: string, runId: string, outDir: string, putUrl?: string, oidcArtifact?: { mode: "oidc-http" | "oidc-pages", baseUrl: string, key: string, allowedPrefix: string, audience?: string, jwt?: string }, s3?: { endpoint: string, bucket: string, region: string, accessKey: string, secretKey: string, key: string, allowedPrefix: string }, maxRetries?: number, baseDelayMs?: number, timeoutMs?: number, fetchImpl?: typeof fetch, sleep?: (ms: number) => Promise<void> }} opts
  */
 export async function runAgentCell(opts) {
   const cell = String(opts.cell ?? "").trim();
   if (!cell) throw new Error("cell is required.");
   const runId = sanitizeCellId(opts.runId || "local-run");
   const model = opts.model || "model-a";
-  const prompt = opts.prompt || `Evaluate "${opts.target || "target"}" for use case "${opts.useCase}" as cell "${cell}".`;
+  const prompt = opts.prompt
+    ? `Assigned cell: ${cell}\n\n${opts.prompt}`
+    : `Evaluate "${opts.target || "target"}" for use case "${opts.useCase}" as cell "${cell}".`;
+
+  if (opts.requireLive && !opts.gatewayUrl) {
+    throw new Error("require_live=true but no gateway_url / AI_GATEWAY_URL is configured.");
+  }
 
   let mode = "offline-dry-run";
   let status = "ok";
@@ -97,9 +113,11 @@ export async function runAgentCell(opts) {
     const gw = await callGatewayWithRetry({
       gatewayUrl: opts.gatewayUrl,
       token: opts.gatewayToken,
+      oidcAudience: opts.gatewayOidcAudience,
       model,
       prompt,
       priorityClass: opts.priorityClass,
+      clientName: opts.clientName,
       maxRetries: opts.maxRetries,
       baseDelayMs: opts.baseDelayMs,
       timeoutMs: opts.timeoutMs,
@@ -110,7 +128,10 @@ export async function runAgentCell(opts) {
     retries = gw.retries;
     preempted = gw.preempted;
     usage = gw.usage;
-    summary = gw.content || "(empty model response)";
+    summary = gw.content;
+    if (!summary) {
+      throw new Error(`AI Gateway returned empty content for cell="${cell}".`);
+    }
     verdict = /\bREJECT\b/i.test(summary) ? "REJECT" : "APPROVE";
   }
 
@@ -138,24 +159,38 @@ export async function runAgentCell(opts) {
   const body = `${JSON.stringify(receipt, null, 2)}\n`;
   fs.writeFileSync(receiptPath, body);
 
-  let uploadUrl = opts.putUrl || "";
-  if (!uploadUrl && opts.s3?.endpoint && opts.s3.accessKey && opts.s3.secretKey && opts.s3.key) {
-    uploadUrl = presignS3Url({ ...opts.s3, method: "PUT", expiresSeconds: 3600 });
-  }
-  if (uploadUrl) {
-    await putRawArtifact({
-      url: uploadUrl,
+  if (opts.oidcArtifact?.baseUrl && opts.oidcArtifact.key) {
+    await putOidcArtifact({
+      ...opts.oidcArtifact,
       body,
       contentType: "application/json; charset=utf-8",
       fetchImpl: opts.fetchImpl,
       sleep: opts.sleep,
     });
+  } else {
+    let uploadUrl = opts.putUrl || "";
+    if (!uploadUrl && opts.s3?.endpoint && opts.s3.accessKey && opts.s3.secretKey && opts.s3.key) {
+      uploadUrl = presignS3Url({ ...opts.s3, method: "PUT", expiresSeconds: 3600 });
+    }
+    if (uploadUrl) {
+      await putRawArtifact({
+        url: uploadUrl,
+        body,
+        contentType: "application/json; charset=utf-8",
+        fetchImpl: opts.fetchImpl,
+        sleep: opts.sleep,
+      });
+    }
   }
   return { receipt, receiptPath };
 }
 
 /** @param {NodeJS.ProcessEnv} [env] */
 export async function runCli(env = process.env) {
+  const transport = String(env.INPUT_ARTIFACT_TRANSPORT ?? "").toLowerCase();
+  const artifactBaseUrl = env.INPUT_ARTIFACT_URL || env.FOUNDRY_ARTIFACT_URL || "";
+  const isOidcArtifact = (transport === "oidc-http" || transport === "oidc-pages") && Boolean(artifactBaseUrl);
+
   const { receipt, receiptPath } = await runAgentCell({
     cell: env.INPUT_CELL ?? "",
     useCase: env.INPUT_USE_CASE || "agent-cell",
@@ -163,22 +198,35 @@ export async function runCli(env = process.env) {
     prompt: env.INPUT_PROMPT || "",
     model: env.INPUT_MODEL || "model-a",
     priorityClass: env.INPUT_PRIORITY_CLASS || "actions-medium",
-    gatewayUrl: env.INPUT_GATEWAY_URL || "",
+    clientName: env.INPUT_CLIENT_NAME || "",
+    requireLive: String(env.INPUT_REQUIRE_LIVE ?? "false").toLowerCase() === "true",
+    gatewayUrl: env.INPUT_GATEWAY_URL || env.AI_GATEWAY_URL || "",
     gatewayToken: env.INPUT_GATEWAY_TOKEN || "",
+    gatewayOidcAudience: env.INPUT_GATEWAY_OIDC_AUDIENCE || "",
     runId: env.INPUT_RUN_ID || env.GITHUB_RUN_ID || "local-run",
     outDir: env.INPUT_OUT_DIR || env.ACT_OUT_DIR || ".foundry-out",
     putUrl: env.INPUT_PUT_URL || "",
-    s3: env.INPUT_S3_ENDPOINT
+    oidcArtifact: isOidcArtifact
       ? {
-          endpoint: env.INPUT_S3_ENDPOINT,
-          bucket: env.INPUT_S3_BUCKET || "foundry",
-          region: env.INPUT_S3_REGION || "us-east-1",
-          accessKey: env.INPUT_S3_ACCESS_KEY || "",
-          secretKey: env.INPUT_S3_SECRET_KEY || "",
+          mode: /** @type {"oidc-http" | "oidc-pages"} */ (transport),
+          baseUrl: artifactBaseUrl,
           key: env.INPUT_S3_KEY || "",
           allowedPrefix: env.INPUT_S3_ALLOWED_PREFIX || "",
+          audience: env.INPUT_ARTIFACT_OIDC_AUDIENCE || "",
         }
       : undefined,
+    s3:
+      !isOidcArtifact && env.INPUT_S3_ENDPOINT
+        ? {
+            endpoint: env.INPUT_S3_ENDPOINT,
+            bucket: env.INPUT_S3_BUCKET || "foundry",
+            region: env.INPUT_S3_REGION || "us-east-1",
+            accessKey: env.INPUT_S3_ACCESS_KEY || "",
+            secretKey: env.INPUT_S3_SECRET_KEY || "",
+            key: env.INPUT_S3_KEY || "",
+            allowedPrefix: env.INPUT_S3_ALLOWED_PREFIX || "",
+          }
+        : undefined,
     maxRetries: Number(env.INPUT_MAX_RETRIES) || 4,
     baseDelayMs: Number(env.INPUT_BASE_DELAY_MS) || 15_000,
     timeoutMs: Number(env.INPUT_TIMEOUT_MS) || 120_000,

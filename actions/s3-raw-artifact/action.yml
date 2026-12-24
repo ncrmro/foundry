@@ -5,6 +5,14 @@ inputs:
   operation:
     description: "Operation to perform: presign, put, or get"
     required: true
+  auth_mode:
+    description: "Auth transport: s3 (SigV4), oidc-http (OIDC Bearer PUT/GET), or oidc-pages (OIDC Bearer /api/upload + raw GET)"
+    required: false
+    default: "s3"
+  oidc_audience:
+    description: "OIDC audience for oidc-http/oidc-pages (defaults to endpoint host)"
+    required: false
+    default: ""
   endpoint:
     description: "S3/RustFS endpoint URL (required for presign or credentialed put/get)"
     required: false
@@ -79,6 +87,8 @@ runs:
       shell: sh
       env:
         INPUT_OPERATION: ${{ inputs.operation }}
+        INPUT_AUTH_MODE: ${{ inputs.auth_mode }}
+        INPUT_OIDC_AUDIENCE: ${{ inputs.oidc_audience }}
         INPUT_ENDPOINT: ${{ inputs.endpoint }}
         INPUT_BUCKET: ${{ inputs.bucket }}
         INPUT_REGION: ${{ inputs.region }}

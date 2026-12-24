@@ -18,9 +18,13 @@ inputs:
     required: false
     default: ""
   artifact_transport:
-    description: "Artifact transport: auto, s3-raw, or shared-disk"
+    description: "Artifact transport: auto, oidc-http, oidc-pages, s3-raw, or shared-disk"
     required: false
     default: "auto"
+  artifact_url:
+    description: "OIDC artifact gateway base URL (for oidc-http or oidc-pages)"
+    required: false
+    default: ""
   s3_prefix:
     description: "Optional S3 prefix override (must stay within runs/<repository>/)"
     required: false
@@ -63,6 +67,7 @@ runs:
         INPUT_REPOSITORY: ${{ inputs.repository }}
         INPUT_RUN_ID: ${{ inputs.run_id }}
         INPUT_ARTIFACT_TRANSPORT: ${{ inputs.artifact_transport }}
+        INPUT_ARTIFACT_URL: ${{ inputs.artifact_url }}
         INPUT_S3_PREFIX: ${{ inputs.s3_prefix }}
         INPUT_S3_ENDPOINT: ${{ inputs.s3_endpoint }}
         INPUT_S3_ACCESS_KEY: ${{ inputs.s3_access_key }}

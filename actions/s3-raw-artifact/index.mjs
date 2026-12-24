@@ -3,6 +3,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import zlib from "node:zlib";
 
 const MIME = {
   ".json": "application/json; charset=utf-8",
@@ -28,6 +29,72 @@ const enc = (v) => encodeURIComponent(v).replace(/[!'()*]/g, (c) => `%${c.charCo
  */
 export function emitMask(value, out = process.stdout) {
   if (value) out.write(`::add-mask::${value}\n`);
+}
+
+/**
+ * Mint a short-lived Forgejo/GitHub Actions OIDC JWT for a specific audience and mask it on stdout.
+ * @param {{ audience: string, requestUrl?: string, requestToken?: string, fetchImpl?: typeof fetch, out?: NodeJS.WritableStream }} opts
+ */
+export async function mintForgejoOidcToken(opts) {
+  const requestUrl = opts.requestUrl ?? process.env.ACTIONS_ID_TOKEN_REQUEST_URL ?? "";
+  const requestToken = opts.requestToken ?? process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN ?? "";
+  if (!requestUrl || !requestToken) {
+    throw new Error("Forgejo OIDC unavailable: ACTIONS_ID_TOKEN_REQUEST_URL/TOKEN not set (enable-openid-connect: true required).");
+  }
+  const sep = requestUrl.includes("?") ? "&" : "?";
+  const url = `${requestUrl}${sep}audience=${encodeURIComponent(opts.audience)}`;
+  const res = await fetchWithRetry(
+    url,
+    { method: "GET", headers: { authorization: `Bearer ${requestToken}`, accept: "application/json" } },
+    { fetchImpl: opts.fetchImpl, maxRetries: 2, baseDelayMs: 200 },
+  );
+  if (!res.ok) {
+    throw new Error(`OIDC token request failed (HTTP ${res.status}): ${(await res.text().catch(() => "")).slice(0, 160)}`);
+  }
+  /** @type {any} */
+  const data = await res.json();
+  const jwt = String(data?.value ?? "").trim();
+  if (!jwt) throw new Error("OIDC token response did not include a non-empty 'value'.");
+  emitMask(jwt, opts.out);
+  return jwt;
+}
+
+/**
+ * Build a minimal zero-dependency uncompressed ZIP (store method 0) containing one file.
+ * @param {string} filename
+ * @param {Buffer} data
+ */
+export function buildStoreZip(filename, data) {
+  const nameBuf = Buffer.from(filename, "utf-8");
+  const crc = zlib.crc32(data) >>> 0;
+  const size = data.length;
+  const lfh = Buffer.alloc(30);
+  lfh.writeUInt32LE(0x04034b50, 0);
+  lfh.writeUInt16LE(20, 4);
+  lfh.writeUInt32LE(crc, 14);
+  lfh.writeUInt32LE(size, 18);
+  lfh.writeUInt32LE(size, 22);
+  lfh.writeUInt16LE(nameBuf.length, 26);
+
+  const cdh = Buffer.alloc(46);
+  cdh.writeUInt32LE(0x02014b50, 0);
+  cdh.writeUInt16LE(20, 4);
+  cdh.writeUInt16LE(20, 6);
+  cdh.writeUInt32LE(crc, 16);
+  cdh.writeUInt32LE(size, 20);
+  cdh.writeUInt32LE(size, 24);
+  cdh.writeUInt16LE(nameBuf.length, 28);
+
+  const cdOffset = lfh.length + nameBuf.length + data.length;
+  const cdSize = cdh.length + nameBuf.length;
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(1, 8);
+  eocd.writeUInt16LE(1, 10);
+  eocd.writeUInt32LE(cdSize, 12);
+  eocd.writeUInt32LE(cdOffset, 16);
+
+  return Buffer.concat([lfh, nameBuf, data, cdh, nameBuf, eocd]);
 }
 
 /**
@@ -134,39 +201,100 @@ export async function fetchWithRetry(url, init, opts = {}) {
 }
 
 /**
- * Upload a raw uncompressed file or buffer to a presigned S3 URL. Fails closed on non-OK HTTP status.
- * @param {{ url: string, body: Buffer | string, contentType?: string, fetchImpl?: typeof fetch, baseDelayMs?: number, timeoutMs?: number, sleep?: (ms: number) => Promise<void> }} opts
+ * Upload a raw uncompressed file or buffer to a presigned S3 URL (or OIDC-authenticated HTTP URL).
+ * @param {{ url: string, body: Buffer | string, contentType?: string, bearerToken?: string, fetchImpl?: typeof fetch, baseDelayMs?: number, timeoutMs?: number, sleep?: (ms: number) => Promise<void> }} opts
  */
 export async function putRawArtifact(opts) {
   const payload = Buffer.isBuffer(opts.body) ? opts.body : Buffer.from(opts.body, "utf-8");
+  const headers = {
+    "content-type": opts.contentType || "application/octet-stream",
+    ...(opts.bearerToken ? { authorization: `Bearer ${opts.bearerToken}` } : {}),
+  };
   const res = await fetchWithRetry(
     opts.url,
-    {
-      method: "PUT",
-      headers: { "content-type": opts.contentType || "application/octet-stream" },
-      body: new Uint8Array(payload),
-    },
+    { method: "PUT", headers, body: new Uint8Array(payload) },
     opts,
   );
   if (!res.ok) {
     const snippet = (await res.text().catch(() => "")).slice(0, 200);
-    throw new Error(`S3 raw PUT failed with HTTP ${res.status}: ${snippet}`);
+    throw new Error(`Artifact PUT failed with HTTP ${res.status}: ${snippet}`);
   }
   return { status: res.status, bytes: payload.length, sha256: sha256(payload) };
 }
 
 /**
- * Download a raw uncompressed artifact from a presigned S3 URL. Fails closed on non-OK HTTP status.
- * @param {{ url: string, fetchImpl?: typeof fetch, baseDelayMs?: number, timeoutMs?: number, sleep?: (ms: number) => Promise<void> }} opts
+ * Download a raw uncompressed artifact from a presigned S3 URL (or OIDC-authenticated HTTP URL).
+ * @param {{ url: string, bearerToken?: string, fetchImpl?: typeof fetch, baseDelayMs?: number, timeoutMs?: number, sleep?: (ms: number) => Promise<void> }} opts
  */
 export async function getRawArtifact(opts) {
-  const res = await fetchWithRetry(opts.url, { method: "GET" }, opts);
+  const headers = opts.bearerToken ? { authorization: `Bearer ${opts.bearerToken}` } : undefined;
+  const res = await fetchWithRetry(opts.url, { method: "GET", headers }, opts);
   if (!res.ok) {
     const snippet = (await res.text().catch(() => "")).slice(0, 200);
-    throw new Error(`S3 raw GET failed with HTTP ${res.status}: ${snippet}`);
+    throw new Error(`Artifact GET failed with HTTP ${res.status}: ${snippet}`);
   }
   const buf = Buffer.from(await res.arrayBuffer());
   return { status: res.status, bytes: buf.length, sha256: sha256(buf), body: buf };
+}
+
+/**
+ * Upload one artifact to an OIDC-authenticated artifact gateway (`oidc-http` or `oidc-pages`).
+ * Zero static S3 credentials required; authenticates exclusively via Forgejo Actions OIDC JWT.
+ * @param {{ mode: "oidc-http" | "oidc-pages", baseUrl: string, key: string, allowedPrefix?: string, body: Buffer | string, contentType?: string, audience?: string, jwt?: string, fetchImpl?: typeof fetch, sleep?: (ms: number) => Promise<void> }} opts
+ */
+export async function putOidcArtifact(opts) {
+  const key = validateScopedKey(opts.key, opts.allowedPrefix);
+  const base = opts.baseUrl.replace(/\/$/, "");
+  const audience = opts.audience || new URL(base).host;
+  const jwt = opts.jwt || (await mintForgejoOidcToken({ audience, fetchImpl: opts.fetchImpl }));
+  const payload = Buffer.isBuffer(opts.body) ? opts.body : Buffer.from(opts.body, "utf-8");
+
+  if (opts.mode === "oidc-http") {
+    return putRawArtifact({
+      url: `${base}/${key}`,
+      body: payload,
+      contentType: opts.contentType || "application/json; charset=utf-8",
+      bearerToken: jwt,
+      fetchImpl: opts.fetchImpl,
+      sleep: opts.sleep,
+    });
+  }
+
+  // oidc-pages: POST /api/upload?slug=<slug>&tier=hot with a 1-file store ZIP; served raw at /<slug>/<filename>
+  const idx = key.lastIndexOf("/");
+  const slug = (idx >= 0 ? key.slice(0, idx) : key).replace(/[^a-zA-Z0-9/_-]+/g, "-");
+  const filename = idx >= 0 ? key.slice(idx + 1) : "artifact.json";
+  const zipBuf = buildStoreZip(filename, payload);
+  const res = await fetchWithRetry(
+    `${base}/api/upload?slug=${encodeURIComponent(slug)}&tier=hot`,
+    {
+      method: "POST",
+      headers: { authorization: `Bearer ${jwt}`, "content-type": "application/zip" },
+      body: new Uint8Array(zipBuf),
+    },
+    opts,
+  );
+  if (!res.ok) {
+    throw new Error(`OIDC pages upload failed with HTTP ${res.status}: ${(await res.text().catch(() => "")).slice(0, 200)}`);
+  }
+  return { status: res.status, bytes: payload.length, sha256: sha256(payload) };
+}
+
+/**
+ * Download one artifact from an OIDC-authenticated artifact gateway (`oidc-http` or `oidc-pages`).
+ * @param {{ mode: "oidc-http" | "oidc-pages", baseUrl: string, key: string, allowedPrefix?: string, audience?: string, jwt?: string, fetchImpl?: typeof fetch, sleep?: (ms: number) => Promise<void> }} opts
+ */
+export async function getOidcArtifact(opts) {
+  const key = validateScopedKey(opts.key, opts.allowedPrefix);
+  const base = opts.baseUrl.replace(/\/$/, "");
+  const audience = opts.audience || new URL(base).host;
+  const jwt = opts.jwt || (await mintForgejoOidcToken({ audience, fetchImpl: opts.fetchImpl }));
+  return getRawArtifact({
+    url: `${base}/${key}`,
+    bearerToken: jwt,
+    fetchImpl: opts.fetchImpl,
+    sleep: opts.sleep,
+  });
 }
 
 /** @param {string | undefined} outputFile @param {Record<string, string | number>} outputs */
@@ -179,6 +307,43 @@ function writeOutputs(outputFile, outputs) {
 /** @param {NodeJS.ProcessEnv} [env] */
 export async function runCli(env = process.env) {
   const op = String(env.INPUT_OPERATION ?? "").toLowerCase();
+  const authMode = String(env.INPUT_AUTH_MODE ?? "s3").toLowerCase();
+
+  if (authMode === "oidc-http" || authMode === "oidc-pages") {
+    const file = env.INPUT_FILE ?? "";
+    if (!file) throw new Error(`INPUT_FILE is required for auth_mode=${authMode}.`);
+    const mode = /** @type {"oidc-http" | "oidc-pages"} */ (authMode);
+    if (op === "put") {
+      const body = fs.readFileSync(file);
+      const ext = /** @type {keyof typeof MIME} */ (path.extname(file).toLowerCase());
+      const res = await putOidcArtifact({
+        mode,
+        baseUrl: env.INPUT_ENDPOINT ?? "",
+        key: env.INPUT_KEY ?? "",
+        allowedPrefix: env.INPUT_ALLOWED_PREFIX ?? "",
+        body,
+        contentType: env.INPUT_CONTENT_TYPE || MIME[ext] || "application/octet-stream",
+        audience: env.INPUT_OIDC_AUDIENCE || "",
+      });
+      writeOutputs(env.GITHUB_OUTPUT, { ...res, url: "" });
+      return res;
+    }
+    if (op === "get") {
+      const res = await getOidcArtifact({
+        mode,
+        baseUrl: env.INPUT_ENDPOINT ?? "",
+        key: env.INPUT_KEY ?? "",
+        allowedPrefix: env.INPUT_ALLOWED_PREFIX ?? "",
+        audience: env.INPUT_OIDC_AUDIENCE || "",
+      });
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, res.body);
+      writeOutputs(env.GITHUB_OUTPUT, { status: res.status, bytes: res.bytes, sha256: res.sha256, url: "" });
+      return res;
+    }
+    throw new Error(`Unsupported operation "${op}" for auth_mode=${authMode} (expected put or get).`);
+  }
+
   /** @param {string} method */
   const resolveUrl = (method) => {
     if (env.INPUT_URL) return env.INPUT_URL;

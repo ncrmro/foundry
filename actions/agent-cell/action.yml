@@ -25,12 +25,36 @@ inputs:
     description: "Queue priority header (interactive-high | actions-medium | batch-deferrable | evals-low)"
     required: false
     default: "actions-medium"
+  client_name:
+    description: "Optional Client-Name header (e.g. evals for benchmark attribution)"
+    required: false
+    default: ""
+  require_live:
+    description: "Fail closed when no AI Gateway URL is configured instead of running offline dry-run"
+    required: false
+    default: "false"
   gateway_url:
-    description: "OpenAI-compatible AI Gateway base URL (blank runs deterministic offline dry-run)"
+    description: "OpenAI-compatible AI Gateway base URL (falls back to AI_GATEWAY_URL env)"
     required: false
     default: ""
   gateway_token:
-    description: "Bearer token for the AI Gateway"
+    description: "Optional static bearer token (omit to use Forgejo OIDC automatically)"
+    required: false
+    default: ""
+  gateway_oidc_audience:
+    description: "Optional OIDC audience for AI Gateway (defaults to gateway_url host)"
+    required: false
+    default: ""
+  artifact_transport:
+    description: "Artifact transport: oidc-http, oidc-pages, s3-raw, or shared-disk"
+    required: false
+    default: "shared-disk"
+  artifact_url:
+    description: "OIDC artifact gateway base URL (for oidc-http or oidc-pages)"
+    required: false
+    default: ""
+  artifact_oidc_audience:
+    description: "Optional OIDC audience for artifact gateway (defaults to artifact_url host)"
     required: false
     default: ""
   run_id:
@@ -118,8 +142,14 @@ runs:
         INPUT_PROMPT: ${{ inputs.prompt }}
         INPUT_MODEL: ${{ inputs.model }}
         INPUT_PRIORITY_CLASS: ${{ inputs.priority_class }}
+        INPUT_CLIENT_NAME: ${{ inputs.client_name }}
+        INPUT_REQUIRE_LIVE: ${{ inputs.require_live }}
         INPUT_GATEWAY_URL: ${{ inputs.gateway_url }}
         INPUT_GATEWAY_TOKEN: ${{ inputs.gateway_token }}
+        INPUT_GATEWAY_OIDC_AUDIENCE: ${{ inputs.gateway_oidc_audience }}
+        INPUT_ARTIFACT_TRANSPORT: ${{ inputs.artifact_transport }}
+        INPUT_ARTIFACT_URL: ${{ inputs.artifact_url }}
+        INPUT_ARTIFACT_OIDC_AUDIENCE: ${{ inputs.artifact_oidc_audience }}
         INPUT_RUN_ID: ${{ inputs.run_id }}
         INPUT_OUT_DIR: ${{ inputs.out_dir }}
         INPUT_PUT_URL: ${{ inputs.put_url }}

@@ -4,7 +4,7 @@ on:
   workflow_call:
     inputs:
       use_case:
-        description: "Caller use case label (e.g. persona-review, research-fanout, eval-ablation)"
+        description: "Caller use case label (e.g. wiki-weekly-research, persona-review, eval-ablation)"
         required: true
         type: string
       target:
@@ -17,7 +17,7 @@ on:
         required: true
         type: string
       prompt:
-        description: "Optional prompt text forwarded to each agent cell"
+        description: "Prompt text forwarded to each agent cell"
         required: false
         type: string
         default: ""
@@ -31,32 +31,54 @@ on:
         required: false
         type: string
         default: "actions-medium"
-      runner:
-        description: "Runner label"
+      client_name:
+        description: "Optional Client-Name header (e.g. evals for dry-run benchmarks)"
         required: false
         type: string
-        default: "self-hosted"
+        default: ""
+      require_live:
+        description: "Fail closed if no AI Gateway URL is configured or any cell returns DRY_RUN"
+        required: false
+        type: boolean
+        default: false
+      gateway_url:
+        description: "AI Gateway base URL (defaults to vars.AI_GATEWAY_URL or runner env)"
+        required: false
+        type: string
+        default: ""
+      artifact_url:
+        description: "OIDC artifact gateway base URL (defaults to vars.FOUNDRY_ARTIFACT_URL)"
+        required: false
+        type: string
+        default: ""
       artifact_transport:
-        description: "Artifact transport: auto, s3-raw, or shared-disk"
+        description: "Artifact transport: auto, oidc-pages, oidc-http, s3-raw, or shared-disk"
         required: false
         type: string
         default: "auto"
       s3_prefix:
-        description: "Optional S3 prefix override (jailed to runs/<repo>/)"
+        description: "Optional artifact prefix override (jailed to runs/<repo>/)"
         required: false
         type: string
         default: ""
-    secrets:
-      AI_GATEWAY_URL:
+      runner:
+        description: "Runner label"
         required: false
-      AI_GATEWAY_TOKEN:
-        required: false
-      S3_ENDPOINT:
-        required: false
-      S3_ACCESS_KEY:
-        required: false
-      S3_SECRET_KEY:
-        required: false
+        type: string
+        default: ""
+    outputs:
+      verdict:
+        description: "Aggregate map-reduce verdict (APPROVE | REJECT | DRY_RUN)"
+        value: ${{ jobs.reduce.outputs.verdict }}
+      run_id:
+        description: "Sanitized correlation run ID"
+        value: ${{ jobs.plan.outputs.run_id }}
+      s3_prefix:
+        description: "Caller-scoped artifact prefix"
+        value: ${{ jobs.plan.outputs.s3_prefix }}
+      transport:
+        description: "Resolved artifact transport"
+        value: ${{ jobs.plan.outputs.transport }}
   workflow_dispatch:
     inputs:
       use_case:
@@ -76,9 +98,13 @@ on:
         required: false
         default: "model-a"
       artifact_transport:
-        description: "Artifact transport: auto, s3-raw, or shared-disk"
+        description: "Artifact transport: auto, oidc-pages, oidc-http, s3-raw, or shared-disk"
         required: false
         default: "auto"
+      artifact_url:
+        description: "OIDC artifact gateway base URL"
+        required: false
+        default: ""
       runner:
         description: "Runner label override"
         required: false
@@ -87,6 +113,7 @@ on:
 jobs:
   plan:
     runs-on: ${{ inputs.runner || vars.CI_RUNNER || vars.AGENT_RUNNER || 'self-hosted' }}
+    enable-openid-connect: true
     outputs:
       items_json: ${{ steps.plan.outputs.items_json }}
       run_id: ${{ steps.plan.outputs.run_id }}
@@ -101,14 +128,13 @@ jobs:
           repository: ${{ github.repository || 'local/foundry' }}
           run_id: ${{ github.run_id || 'local-run' }}
           artifact_transport: ${{ inputs.artifact_transport || 'auto' }}
+          artifact_url: ${{ inputs.artifact_url || vars.FOUNDRY_ARTIFACT_URL || '' }}
           s3_prefix: ${{ inputs.s3_prefix || '' }}
-          s3_endpoint: ${{ secrets.S3_ENDPOINT }}
-          s3_access_key: ${{ secrets.S3_ACCESS_KEY }}
-          s3_secret_key: ${{ secrets.S3_SECRET_KEY }}
 
   map:
     needs: [plan]
     runs-on: ${{ inputs.runner || vars.CI_RUNNER || vars.AGENT_RUNNER || 'self-hosted' }}
+    enable-openid-connect: true
     strategy:
       fail-fast: false
       matrix:
@@ -123,20 +149,21 @@ jobs:
           prompt: ${{ inputs.prompt || '' }}
           model: ${{ inputs.model || 'model-a' }}
           priority_class: ${{ inputs.priority_class || 'actions-medium' }}
-          gateway_url: ${{ secrets.AI_GATEWAY_URL }}
-          gateway_token: ${{ secrets.AI_GATEWAY_TOKEN }}
+          client_name: ${{ inputs.client_name || '' }}
+          require_live: ${{ inputs.require_live == true && 'true' || 'false' }}
+          gateway_url: ${{ inputs.gateway_url || vars.AI_GATEWAY_URL || '' }}
+          artifact_transport: ${{ needs.plan.outputs.transport }}
+          artifact_url: ${{ inputs.artifact_url || vars.FOUNDRY_ARTIFACT_URL || '' }}
           run_id: ${{ needs.plan.outputs.run_id }}
-          s3_endpoint: ${{ needs.plan.outputs.transport == 's3-raw' && secrets.S3_ENDPOINT || '' }}
-          s3_bucket: ${{ vars.FOUNDRY_S3_BUCKET || 'foundry' }}
-          s3_region: ${{ vars.FOUNDRY_S3_REGION || 'us-east-1' }}
-          s3_access_key: ${{ secrets.S3_ACCESS_KEY }}
-          s3_secret_key: ${{ secrets.S3_SECRET_KEY }}
           s3_key: ${{ needs.plan.outputs.s3_prefix }}/cells/cell-${{ matrix.cell }}.json
           s3_allowed_prefix: ${{ needs.plan.outputs.s3_prefix }}/cells/cell-${{ matrix.cell }}.json
 
   reduce:
     needs: [plan, map]
     runs-on: ${{ inputs.runner || vars.CI_RUNNER || vars.AGENT_RUNNER || 'self-hosted' }}
+    enable-openid-connect: true
+    outputs:
+      verdict: ${{ steps.reduce.outputs.verdict }}
     steps:
       - id: reduce
         uses: https://github.com/ncrmro/foundry/actions/map-reduce/reduce@main
@@ -146,9 +173,6 @@ jobs:
           target: ${{ inputs.target || '' }}
           run_id: ${{ needs.plan.outputs.run_id }}
           transport: ${{ needs.plan.outputs.transport }}
-          s3_endpoint: ${{ needs.plan.outputs.transport == 's3-raw' && secrets.S3_ENDPOINT || '' }}
-          s3_bucket: ${{ vars.FOUNDRY_S3_BUCKET || 'foundry' }}
-          s3_region: ${{ vars.FOUNDRY_S3_REGION || 'us-east-1' }}
-          s3_access_key: ${{ secrets.S3_ACCESS_KEY }}
-          s3_secret_key: ${{ secrets.S3_SECRET_KEY }}
+          require_live: ${{ inputs.require_live == true && 'true' || 'false' }}
+          artifact_url: ${{ inputs.artifact_url || vars.FOUNDRY_ARTIFACT_URL || '' }}
           s3_prefix: ${{ needs.plan.outputs.s3_prefix }}

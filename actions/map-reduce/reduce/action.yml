@@ -17,9 +17,21 @@ inputs:
     description: "Correlation run identifier"
     required: true
   transport:
-    description: "Resolved transport (s3-raw or shared-disk)"
+    description: "Resolved transport (oidc-http, oidc-pages, s3-raw, or shared-disk)"
     required: false
     default: "shared-disk"
+  require_live:
+    description: "Fail closed if any cell receipt is offline DRY_RUN"
+    required: false
+    default: "false"
+  artifact_url:
+    description: "OIDC artifact gateway base URL"
+    required: false
+    default: ""
+  artifact_oidc_audience:
+    description: "Optional OIDC audience for artifact gateway"
+    required: false
+    default: ""
   out_dir:
     description: "Local output directory (defaults to ACT_OUT_DIR or .foundry-out)"
     required: false
@@ -71,6 +83,9 @@ runs:
         INPUT_TARGET: ${{ inputs.target }}
         INPUT_RUN_ID: ${{ inputs.run_id }}
         INPUT_TRANSPORT: ${{ inputs.transport }}
+        INPUT_REQUIRE_LIVE: ${{ inputs.require_live }}
+        INPUT_ARTIFACT_URL: ${{ inputs.artifact_url }}
+        INPUT_ARTIFACT_OIDC_AUDIENCE: ${{ inputs.artifact_oidc_audience }}
         INPUT_OUT_DIR: ${{ inputs.out_dir }}
         INPUT_S3_ENDPOINT: ${{ inputs.s3_endpoint }}
         INPUT_S3_BUCKET: ${{ inputs.s3_bucket }}

@@ -4,9 +4,11 @@ import { fileURLToPath } from "node:url";
 import { sanitizeCellId } from "../../agent-cell/index.mjs";
 import { validateScopedKey } from "../../s3-raw-artifact/index.mjs";
 
+const VALID_TRANSPORTS = new Set(["auto", "oidc-http", "oidc-pages", "s3-raw", "shared-disk"]);
+
 /**
- * Validate map-reduce inputs and compute caller-scoped transport & S3 prefix.
- * @param {{ itemsRaw: string, repository?: string, runId?: string, transport?: string, s3PrefixOverride?: string, hasS3Creds?: boolean }} opts
+ * Validate map-reduce inputs and compute caller-scoped transport & artifact prefix.
+ * @param {{ itemsRaw: string, repository?: string, runId?: string, transport?: string, s3PrefixOverride?: string, artifactUrl?: string, hasS3Creds?: boolean }} opts
  */
 export function planMapReduce(opts) {
   /** @type {unknown} */
@@ -32,13 +34,23 @@ export function planMapReduce(opts) {
   }
 
   const requested = String(opts.transport || "auto").toLowerCase();
-  if (requested !== "auto" && requested !== "s3-raw" && requested !== "shared-disk") {
-    throw new Error(`Unsupported artifact_transport "${requested}" (expected auto, s3-raw, or shared-disk).`);
+  if (!VALID_TRANSPORTS.has(requested)) {
+    throw new Error(`Unsupported artifact_transport "${requested}" (expected auto, oidc-http, oidc-pages, s3-raw, or shared-disk).`);
+  }
+  if ((requested === "oidc-http" || requested === "oidc-pages") && !opts.artifactUrl) {
+    throw new Error(`artifact_transport=${requested} requires artifact_url (or FOUNDRY_ARTIFACT_URL).`);
   }
   if (requested === "s3-raw" && !opts.hasS3Creds) {
     throw new Error("artifact_transport=s3-raw requires s3_endpoint, s3_access_key, and s3_secret_key.");
   }
-  const transport = requested === "auto" ? (opts.hasS3Creds ? "s3-raw" : "shared-disk") : requested;
+  const transport =
+    requested === "auto"
+      ? opts.artifactUrl
+        ? "oidc-pages"
+        : opts.hasS3Creds
+          ? "s3-raw"
+          : "shared-disk"
+      : requested;
 
   const repoSlug = (opts.repository || "local/foundry")
     .split("/")
@@ -70,6 +82,7 @@ export function runCli(env = process.env) {
     runId: env.INPUT_RUN_ID || env.GITHUB_RUN_ID || "local-run",
     transport: env.INPUT_ARTIFACT_TRANSPORT || "auto",
     s3PrefixOverride: env.INPUT_S3_PREFIX || "",
+    artifactUrl: env.INPUT_ARTIFACT_URL || env.FOUNDRY_ARTIFACT_URL || "",
     hasS3Creds,
   });
 
