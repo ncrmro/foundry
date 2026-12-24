@@ -1,8 +1,10 @@
 #!/usr/bin/env node
 /**
- * Smoke-tests Foundry's 4-file `docs/runbooks/duckdb/evals/*.sql` DuckDB query
- * library against example ATIF-v1.8 files and (when reachable) local RustFS.
+ * Smoke-tests Foundry's `docs/runbooks/duckdb/evals/*.sql` DuckDB query
+ * library against example ATIF-v1.8 / eval-dag-v1 files and synthetic
+ * multi-repo USC-0023 lineage fixtures (projected -> active -> historic).
  */
+import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -35,11 +37,131 @@ fs.writeFileSync(
   ].join("\n") + "\n"
 );
 
+// Synthetic multi-repo USC-0023 lineage chain:
+//   PRD-0027 (historic) --[parent_session + sha256]--> WSA-0043 (active) --[sha256]--> MKT-0031 (projected)
+const lineageDir = path.join(tmp, "lineage");
+const prdDir = path.join(lineageDir, "pages", "org", "product", "PRD-0027");
+const wsaDir = path.join(lineageDir, "pages", "org", "workshop", "WSA-0043");
+const mktDir = path.join(lineageDir, "studio", "plans", "org", "marketing", "MKT-0031");
+fs.mkdirSync(prdDir, { recursive: true });
+fs.mkdirSync(wsaDir, { recursive: true });
+fs.mkdirSync(mktDir, { recursive: true });
+
+const PRD_SHA = "1".repeat(64);
+const WSA_SHA = "2".repeat(64);
+
+fs.writeFileSync(
+  path.join(prdDir, "session-prd-0027.atif.json"),
+  JSON.stringify({
+    schema_version: "ATIF-v1.8",
+    session_id: "sess-prd-0027",
+    agent: { name: "product-planner", version: "1.0.0", model_name: "model-a" },
+    steps: [
+      {
+        step_id: 1,
+        timestamp: "2026-12-23T10:00:00Z",
+        source: "user",
+        message: "Author PRD-0027 specification.",
+      },
+    ],
+    final_metrics: { total_steps: 1, total_cost_usd: 0.01 },
+    extra: {
+      foundry: {
+        issue_ref: "org/product#27",
+        repo: "org/product",
+        issue_number: 27,
+        node_id: "PRD-0027",
+        join_confidence: "observed",
+        status: "historic",
+        pr_number: 28,
+        branch: "main",
+        commit_sha: "aaa1111",
+        release_tag: "PRD-0027-v1.0.0",
+        produced_artifacts: [
+          {
+            sha256: PRD_SHA,
+            release_tag: "PRD-0027-v1.0.0",
+            uri: "s3://foundry/pages/org/product/PRD-0027/spec.json",
+          },
+        ],
+      },
+    },
+  })
+);
+
+fs.writeFileSync(
+  path.join(wsaDir, "session-wsa-0043.atif.json"),
+  JSON.stringify({
+    schema_version: "ATIF-v1.8",
+    session_id: "sess-wsa-0043",
+    agent: { name: "workshop-cad", version: "1.0.0", model_name: "model-a" },
+    steps: [
+      {
+        step_id: 1,
+        timestamp: "2026-12-23T11:00:00Z",
+        source: "agent",
+        message: "Build WSA-0043 CAD assembly.",
+      },
+    ],
+    final_metrics: { total_steps: 1, total_cost_usd: 0.02 },
+    extra: {
+      foundry: {
+        issue_ref: "org/workshop#43",
+        repo: "org/workshop",
+        issue_number: 43,
+        node_id: "WSA-0043",
+        parent_session_id: "sess-prd-0027",
+        join_confidence: "observed",
+        status: "active",
+        pr_number: 44,
+        branch: "feat/WSA-0043-enclosure",
+        commit_sha: "bbb2222",
+        release_tag: "WSA-0043-v1.0.0",
+        consumed_artifacts: [{ sha256: PRD_SHA }],
+        produced_artifacts: [
+          {
+            sha256: WSA_SHA,
+            release_tag: "WSA-0043-v1.0.0",
+            uri: "s3://foundry/pages/org/workshop/WSA-0043/manifest.json",
+          },
+        ],
+      },
+    },
+  })
+);
+
+fs.writeFileSync(
+  path.join(mktDir, "session-mkt-0031.atif.json"),
+  JSON.stringify({
+    schema_version: "ATIF-v1.8",
+    session_id: "sess-mkt-0031",
+    agent: { name: "marketing-planner", version: "1.0.0", model_name: "model-a" },
+    steps: [],
+    final_metrics: { total_steps: 0, total_cost_usd: 0.0 },
+    extra: {
+      foundry: {
+        issue_ref: "org/marketing#31",
+        repo: "org/marketing",
+        issue_number: 31,
+        node_id: "MKT-0031",
+        join_confidence: "inferred",
+        status: "projected",
+        branch: "feat/MKT-0031-launch",
+        consumed_artifacts: [{ sha256: WSA_SHA }],
+      },
+    },
+  })
+);
+
+const lineageGlob = path.join(lineageDir, "**", "*.atif.json").replaceAll("\\", "/");
+
 const sql = `
 .read ${SQL_DIR}/00_init.sql
 .read ${SQL_DIR}/10_macros.sql
 .read ${SQL_DIR}/20_evals.sql
 .read ${SQL_DIR}/30_ops.sql
+.read ${SQL_DIR}/40_workflows.sql
+.read ${SQL_DIR}/45_atif_lineage.sql
 
 SELECT 'atif_sessions' AS check_name, COUNT(*) AS rows
 FROM atif_sessions('examples/atif/*.atif.json');
@@ -49,6 +171,67 @@ FROM human_label_deltas('${sampleLabels}');
 
 SELECT 'judge_vs_human_calibration' AS check_name, COUNT(*) AS rows
 FROM judge_vs_human_calibration('${sampleLabels}', 'examples/atif/*.atif.json');
+
+SELECT 'workflow_dags' AS check_name, COUNT(*) AS rows
+FROM workflow_dags('examples/atif/*.dag.json');
+
+SELECT 'workflow_ledger' AS check_name, COUNT(*) AS rows
+FROM workflow_ledger('examples/atif/*.atif.json');
+
+SELECT 'atif_lineage_runs_examples' AS check_name, COUNT(*) AS rows
+FROM atif_lineage_runs('examples/atif/*.atif.json');
+
+SELECT
+  'scoped_globs' AS check_name,
+  atif_repo_glob('org', 'workshop') AS repo_glob,
+  atif_artifact_glob('org', 'workshop', 'WSA-0043') AS artifact_glob,
+  atif_runs_glob('org', 'workshop', 'run-99') AS runs_glob,
+  atif_plan_glob('org', 'marketing', 'MKT-0031') AS plan_glob,
+  atif_catalog_path('org', 'workshop') AS catalog_path;
+
+SELECT
+  'atif_lineage_runs_scoped' AS check_name,
+  COUNT(*) AS rows,
+  COUNT(*) FILTER (WHERE status = 'historic') AS historic,
+  COUNT(*) FILTER (WHERE status = 'active') AS active,
+  COUNT(*) FILTER (WHERE status = 'projected') AS projected,
+  COUNT(*) FILTER (WHERE pr_number IS NOT NULL) AS with_pr,
+  COUNT(*) FILTER (WHERE branch IS NOT NULL) AS with_branch,
+  COUNT(*) FILTER (WHERE release_tag IS NOT NULL) AS with_release_tag
+FROM atif_lineage_runs('${lineageGlob}');
+
+SELECT 'atif_artifact_edges' AS check_name, COUNT(*) AS rows
+FROM atif_artifact_edges('${lineageGlob}');
+
+SELECT
+  'atif_lineage_edges' AS check_name,
+  COUNT(*) AS rows,
+  COUNT(*) FILTER (WHERE edge_type = 'parent_session') AS parent_edges,
+  COUNT(*) FILTER (WHERE edge_type = 'artifact_sha256') AS sha_edges
+FROM atif_lineage_edges('${lineageGlob}');
+
+SELECT
+  'atif_lineage_ancestors' AS check_name,
+  COUNT(*) AS rows,
+  MAX(depth) AS max_depth
+FROM atif_lineage_ancestors('${lineageGlob}', 'sess-mkt-0031');
+
+SELECT
+  'atif_lineage_descendants' AS check_name,
+  COUNT(*) AS rows,
+  MAX(depth) AS max_depth
+FROM atif_lineage_descendants('${lineageGlob}', 'sess-prd-0027');
+
+SELECT
+  'atif_lineage_graph' AS check_name,
+  COUNT(*) AS rows,
+  COUNT(*) FILTER (WHERE direction = 'ancestor') AS ancestors,
+  COUNT(*) FILTER (WHERE direction = 'self') AS self_rows,
+  COUNT(*) FILTER (WHERE direction = 'descendant') AS descendants
+FROM atif_lineage_graph('${lineageGlob}', 'sess-wsa-0043');
+
+SELECT 'atif_compare_by_issue' AS check_name, COUNT(*) AS rows
+FROM atif_compare_by_issue('${lineageGlob}', '%');
 `;
 
 try {
@@ -61,6 +244,56 @@ try {
     .filter(Boolean)
     .map((l) => JSON.parse(l))
     .filter((r) => "check_name" in r);
+
+  const byName = Object.fromEntries(rows.map((r) => [r.check_name, r]));
+
+  assert.equal(
+    byName.scoped_globs.repo_glob,
+    "s3://foundry/pages/org/workshop/**/*.atif.json"
+  );
+  assert.equal(
+    byName.scoped_globs.artifact_glob,
+    "s3://foundry/pages/org/workshop/WSA-0043/*.atif.json"
+  );
+  assert.equal(
+    byName.scoped_globs.runs_glob,
+    "s3://foundry/pages/org/workshop/runs/run-99/*.atif.json"
+  );
+  assert.equal(
+    byName.scoped_globs.plan_glob,
+    "s3://foundry/studio/plans/org/marketing/MKT-0031/*.atif.json"
+  );
+  assert.equal(
+    byName.scoped_globs.catalog_path,
+    "s3://foundry/studio/catalog/org/workshop/index.parquet"
+  );
+
+  assert.equal(byName.atif_lineage_runs_scoped.rows, 3);
+  assert.equal(byName.atif_lineage_runs_scoped.historic, 1);
+  assert.equal(byName.atif_lineage_runs_scoped.active, 1);
+  assert.equal(byName.atif_lineage_runs_scoped.projected, 1);
+  assert.equal(byName.atif_lineage_runs_scoped.with_pr, 2);
+  assert.equal(byName.atif_lineage_runs_scoped.with_branch, 3);
+  assert.equal(byName.atif_lineage_runs_scoped.with_release_tag, 2);
+
+  assert.equal(byName.atif_artifact_edges.rows, 2);
+  assert.equal(byName.atif_lineage_edges.rows, 3);
+  assert.equal(byName.atif_lineage_edges.parent_edges, 1);
+  assert.equal(byName.atif_lineage_edges.sha_edges, 2);
+
+  assert.equal(byName.atif_lineage_ancestors.rows, 2);
+  assert.equal(byName.atif_lineage_ancestors.max_depth, 2);
+
+  assert.equal(byName.atif_lineage_descendants.rows, 2);
+  assert.equal(byName.atif_lineage_descendants.max_depth, 2);
+
+  assert.equal(byName.atif_lineage_graph.rows, 3);
+  assert.equal(byName.atif_lineage_graph.ancestors, 1);
+  assert.equal(byName.atif_lineage_graph.self_rows, 1);
+  assert.equal(byName.atif_lineage_graph.descendants, 1);
+
+  assert.equal(byName.atif_compare_by_issue.rows, 3);
+
   console.log(JSON.stringify({ status: "ok", sqlDir: SQL_DIR, checks: rows }, null, 2));
 } finally {
   fs.rmSync(tmp, { recursive: true, force: true });

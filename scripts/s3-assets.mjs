@@ -2,12 +2,13 @@
 /**
  * Zero-dependency S3 SigV4 helper for Foundry's local RustFS instance.
  *
- * Ensures buckets (private `foundry` for Forgejo global storage, public-read
- * `foundry-pages` for static HTML, Playwright reports, ATIFs, HARs, Lighthouse)
+ * Ensures the single `foundry` bucket (anonymous `s3:GetObject` strictly on
+ * `pages/*`, keeping `studio/*`, `forgejo/`, `cache/`, and `lake/` private)
  * and uploads asset directories with browser-renderable Content-Type headers.
  *
  * CLI usage:
  *   node scripts/s3-assets.mjs <prefix> <local-dir>
+ *   node scripts/s3-assets.mjs --owner <o> --repo <r> --kind site|branch|pr|runs|artifact [--ref <id>] <local-dir>
  */
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -265,6 +266,8 @@ export async function uploadDir({
   };
 }
 
+const ARTIFACT_ID_RE = /^[A-Z][A-Z0-9]*-[0-9]{4,}$/;
+
 export function resolvePagesPrefix({
   prefix,
   owner,
@@ -293,11 +296,61 @@ export function resolvePagesPrefix({
   const k = clean(kind) || "site";
   if (k === "site") return withBase(`${o}/${r}/site`);
   const id = clean(ref);
-  if (!id) throw new Error(`--ref is required for --kind ${k} (e.g. branch name, PR number, or run ID).`);
+  if (!id) throw new Error(`--ref is required for --kind ${k} (e.g. branch name, PR number, run ID, or artifact ID).`);
   if (k === "branch") return withBase(`${o}/${r}/branch/${id}`);
   if (k === "pr") return withBase(`${o}/${r}/pr/${id}`);
   if (k === "runs") return withBase(`${o}/${r}/runs/${id}`);
-  throw new Error(`Unsupported --kind "${k}" (expected: site | branch | pr | runs | tmp).`);
+  if (k === "artifact") {
+    if (!ARTIFACT_ID_RE.test(id)) {
+      throw new Error(`Invalid --ref "${id}" for --kind artifact (expected USC-0012 ID like PRD-0027 or WSA-0043).`);
+    }
+    return withBase(`${o}/${r}/${id}`);
+  }
+  throw new Error(`Unsupported --kind "${k}" (expected: site | branch | pr | runs | artifact | tmp).`);
+}
+
+/**
+ * Resolve the private RustFS prefix for mutable `projected` ATIF-v1.8 stubs and
+ * `lineage-graph-v1` drafts (`studio/plans/<owner>/<repo>/<ARTIFACT-ID>`).
+ * Lives under `studio/*`, which is denied anonymous `s3:GetObject`.
+ */
+export function resolveStudioPlanPrefix({
+  owner,
+  repo,
+  artifactId,
+  studioBasePrefix = process.env.RUSTFS_STUDIO_PREFIX ?? "studio",
+}) {
+  const clean = (v) => String(v ?? "").trim().replace(/^\/+|\/+$/g, "");
+  const base = clean(studioBasePrefix) || "studio";
+  const o = clean(owner);
+  const r = clean(repo);
+  const id = clean(artifactId);
+  if (!o || !r) {
+    throw new Error("Both owner and repo are required for resolveStudioPlanPrefix.");
+  }
+  if (!ARTIFACT_ID_RE.test(id)) {
+    throw new Error(`Invalid artifactId "${id}" (expected USC-0012 ID like PRD-0027 or WSA-0043).`);
+  }
+  return `${base}/plans/${o}/${r}/${id}`;
+}
+
+/**
+ * Resolve the private per-repo compacted Parquet lineage index object key
+ * (`studio/catalog/<owner>/<repo>/index.parquet`).
+ */
+export function resolveStudioCatalogKey({
+  owner,
+  repo,
+  studioBasePrefix = process.env.RUSTFS_STUDIO_PREFIX ?? "studio",
+}) {
+  const clean = (v) => String(v ?? "").trim().replace(/^\/+|\/+$/g, "");
+  const base = clean(studioBasePrefix) || "studio";
+  const o = clean(owner);
+  const r = clean(repo);
+  if (!o || !r) {
+    throw new Error("Both owner and repo are required for resolveStudioCatalogKey.");
+  }
+  return `${base}/catalog/${o}/${r}/index.parquet`;
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {
@@ -342,7 +395,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     console.error(
       "Usage:\n" +
         "  node scripts/s3-assets.mjs <prefix> <local-dir>\n" +
-        "  node scripts/s3-assets.mjs --owner <owner> --repo <repo> --kind site|branch|pr|runs [--ref <id>] <local-dir>\n" +
+        "  node scripts/s3-assets.mjs --owner <owner> --repo <repo> --kind site|branch|pr|runs|artifact [--ref <id>] <local-dir>\n" +
         "  node scripts/s3-assets.mjs --kind tmp --ref <slug> <local-dir>\n" +
         "  node scripts/s3-assets.mjs presign --key <object-key> [--method GET|PUT] [--expires 900]"
     );

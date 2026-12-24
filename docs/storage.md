@@ -71,19 +71,26 @@ Real `zfs list -o compression,recordsize,compressratio,used,logicalused` measure
 
 ---
 
-## 2.5. Single-Bucket `foundry` + `pages/*` Ingress Routing (No Separate Pages Bucket)
+## 2.5. Single-Bucket `foundry` + Scoped `pages/*` & Private `studio/*` Prefix Contract
 
 Foundry defaults to **one RustFS bucket (`foundry`)** with **no zipping and no app-layer text compression (`ASSET_COMPRESS_TEXT=none`)** in favor of ZFS `zstd` at rest and Envoy Gateway `zstd`/`br`/`gzip` on the wire. Instead of maintaining a separate `foundry-pages` bucket or standalone Pages RustFS instance, the Pages ingress (`HTTPRoute` + downstream OIDC/SSO `SecurityPolicy` + `BackendTrafficPolicy` compression) rewrites `https://pages.foundry.example.internal/<path>` directly to `rustfs:9000/foundry/pages/<path>`.
 
-The bucket policy grants `s3:GetObject` **strictly on `arn:aws:s3:::foundry/pages/*`** — denying anonymous `s3:ListBucket` and keeping `forgejo/`, `forgejo/packages/`, `cache/`, and `lake/` completely private (verified live in [e2e/tests/pages.spec.ts](../e2e/tests/pages.spec.ts)).
+The bucket policy grants anonymous `s3:GetObject` **strictly on `arn:aws:s3:::foundry/pages/*`** — denying anonymous `s3:ListBucket` and keeping `studio/*` (plans and Parquet catalogs), `forgejo/`, `forgejo/packages/`, `cache/`, and `lake/` completely private (verified live in [e2e/tests/pages.spec.ts](../e2e/tests/pages.spec.ts)).
 
-| Prefix in Single Bucket `foundry` | CLI (`pnpm assets:publish`) | Envoy + OIDC Pages URL | ILM / Retention |
-| --- | --- | --- | --- |
-| `pages/<owner>/<repo>/site/` | `--owner <o> --repo <r> --kind site <dir>` | `https://pages.foundry.example.internal/<o>/<r>/site/` | Durable (main / release publish) |
-| `pages/<owner>/<repo>/branch/<name>/` | `--owner <o> --repo <r> --kind branch --ref <name> <dir>` | `https://pages.foundry.example.internal/<o>/<r>/branch/<name>/` | Ephemeral (`14d` ILM expiry) |
-| `pages/<owner>/<repo>/pr/<num>/` | `--owner <o> --repo <r> --kind pr --ref <num> <dir>` | `https://pages.foundry.example.internal/<o>/<r>/pr/<num>/` | Ephemeral (`14d` ILM expiry or PR close) |
-| `pages/<owner>/<repo>/runs/<run_id>/` | `--owner <o> --repo <r> --kind runs --ref <id> <dir>` | `https://pages.foundry.example.internal/<o>/<r>/runs/<id>/` | Evidence (`14d` NVMe → cold HDD) |
-| `pages/tmp/<slug>/` | `--kind tmp --ref <slug> <dir>` | `https://pages.foundry.example.internal/tmp/<slug>/` | Quick scratch/demo space (`7d` ILM expiry, outside any repo/PR) |
+To avoid scanning unrelated repositories across a shared `foundry` bucket (no bucket-wide `s3://foundry/atif/**/*.atif.json` globs), all ATIF-v1.8 traces, projected plans, and compacted Parquet catalogs are scoped by `<owner>/<repo>` and monotonic `<ARTIFACT-ID>` ([`USC-0012`](usecases/USC-0012-monotonic-artifact-prefixes.md), [`USC-0023`](usecases/USC-0023-lineage-propagator-and-scoped-storage.md)):
+
+| Prefix in Single Bucket `foundry` | Visibility & Write Boundary | CLI / Helper (`scripts/s3-assets.mjs`) | Envoy + OIDC Pages URL / Purpose | ILM / Retention |
+| --- | --- | --- | --- | --- |
+| `pages/<owner>/<repo>/site/` | Public under `pages/*`; OIDC-scoped to `pages/<owner>/<repo>/*` | `--owner <o> --repo <r> --kind site <dir>` | `https://pages.foundry.example.internal/<o>/<r>/site/` | Durable (main / release publish) |
+| `pages/<owner>/<repo>/branch/<name>/` | Public under `pages/*`; OIDC-scoped to `pages/<owner>/<repo>/*` | `--owner <o> --repo <r> --kind branch --ref <name> <dir>` | `https://pages.foundry.example.internal/<o>/<r>/branch/<name>/` | Ephemeral (`14d` ILM expiry) |
+| `pages/<owner>/<repo>/pr/<num>/` | Public under `pages/*`; OIDC-scoped to `pages/<owner>/<repo>/*` | `--owner <o> --repo <r> --kind pr --ref <num> <dir>` | `https://pages.foundry.example.internal/<o>/<r>/pr/<num>/` | Ephemeral (`14d` ILM expiry or PR close) |
+| `pages/<owner>/<repo>/<ARTIFACT-ID>/*.atif.json` | Public under `pages/*`; OIDC-scoped to `pages/<owner>/<repo>/*` | `--owner <o> --repo <r> --kind artifact --ref <ARTIFACT-ID> <dir>` | `https://pages.foundry.example.internal/<o>/<r>/<ARTIFACT-ID>/` — artifact-anchored ATIF traces, previews, and verified manifests (e.g. `PRD-0027`, `WSA-0043`, `MKT-0031`) | Durable (updated in place per artifact ID) |
+| `pages/<owner>/<repo>/runs/<run_id>/*.atif.json` | Public under `pages/*`; OIDC-scoped to `pages/<owner>/<repo>/*` | `--owner <o> --repo <r> --kind runs --ref <id> <dir>` | `https://pages.foundry.example.internal/<o>/<r>/runs/<id>/` — ephemeral CI/eval run evidence | Evidence (`14d` NVMe → cold HDD) |
+| `pages/tmp/<slug>/` | Public under `pages/*` | `--kind tmp --ref <slug> <dir>` | `https://pages.foundry.example.internal/tmp/<slug>/` | Quick scratch/demo space (`7d` ILM expiry, outside any repo/PR) |
+| `studio/plans/<owner>/<repo>/<ARTIFACT-ID>/*.atif.json` | **Private** (`studio/*` denied anonymous `s3:GetObject`) | `resolveStudioPlanPrefix({ owner, repo, artifactId })` | Mutable `projected` `ATIF-v1.8` stubs (`steps: []`) and `lineage-graph-v1` drafts prior to `workflow_dispatch` | Mutable until materialized/dispatched |
+| `studio/catalog/<owner>/<repo>/index.parquet` | **Private** (`studio/*` denied anonymous `s3:GetObject`) | `resolveStudioCatalogKey({ owner, repo })` | Per-repo compacted Parquet lineage index (1 row per `session_id` + causal edges) queried via DuckDB `httpfs` | Compacted daily; unioned with hot `*.atif.json` tail |
+
+> **DuckDB Scoped Query Rule:** Never hardcode bucket-wide `s3://foundry/atif/**/*.atif.json` scans. Use the repo- and artifact-scoped macro helpers in [`docs/runbooks/duckdb/evals/45_atif_lineage.sql`](runbooks/duckdb/evals/45_atif_lineage.sql) (`atif_repo_glob`, `atif_artifact_glob`, `atif_runs_glob`, `atif_plan_glob`, `atif_catalog_path`) so DuckDB attaches only the selected `<owner>/<repo>` prefixes.
 
 ---
 

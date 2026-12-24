@@ -20,13 +20,38 @@ export function ensureBucket(opts: {
   publicReadPrefix?: string;
 }): Promise<void>;
 
+export function presignS3Url(opts: {
+  endpoint: string;
+  accessKey: string;
+  secretKey: string;
+  bucket: string;
+  key: string;
+  method?: "GET" | "PUT" | "HEAD";
+  expiresSeconds?: number;
+  region?: string;
+  now?: Date;
+}): string;
+
 export function resolvePagesPrefix(opts: {
   prefix?: string;
   owner?: string;
   repo?: string;
-  kind?: "site" | "branch" | "pr" | "runs" | "tmp";
+  kind?: "site" | "branch" | "pr" | "runs" | "artifact" | "tmp";
   ref?: string;
   pagesBasePrefix?: string;
+}): string;
+
+export function resolveStudioPlanPrefix(opts: {
+  owner: string;
+  repo: string;
+  artifactId: string;
+  studioBasePrefix?: string;
+}): string;
+
+export function resolveStudioCatalogKey(opts: {
+  owner: string;
+  repo: string;
+  studioBasePrefix?: string;
 }): string;
 
 export function uploadDir(opts: {
