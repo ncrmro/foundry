@@ -162,6 +162,7 @@ These visuals are planned for `docs/assets/readme/` (and the Foundry lab page) s
 - [Monotonic Eval Issue Templates & Tool-Surface Matrix (`MCP` × `tea` × `fj`)](docs/usecases/USC-0020-monotonic-eval-issue-tool-matrix.md)
 - [Presence-Aware Kueue Preemption & Fast Chatto Triage](docs/usecases/USC-0021-presence-aware-kueue-chatto-triage.md)
 - [Schema-First Repo Artifacts & UI-Ready Contracts (`USC-0022`)](docs/usecases/USC-0022-schema-first-repo-contracts.md)
+- [Lineage Propagator, Scoped RustFS Indexing & Studio Planning (`USC-0023`)](docs/usecases/USC-0023-lineage-propagator-and-scoped-storage.md)
 
 ## Documentation
 
