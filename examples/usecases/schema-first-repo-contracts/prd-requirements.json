@@ -1,0 +1,39 @@
+{
+  "$schema": "https://foundry.example.com/schemas/product/prd-requirements.schema.json",
+  "schema_version": 1,
+  "prd_id": "PRD-0010",
+  "issue": "org/product#10",
+  "title": "Acme 2-bay photo backup appliance pilot readiness gate",
+  "product": "Acme NAS",
+  "sku": "acme-nas-2bay",
+  "type": "hardware-manufactured",
+  "status": "pilot-gate",
+  "personas": [
+    "persona/eighth-grade-teacher",
+    "persona/home-nas-user",
+    "persona/physician",
+    "persona/skeptical-buyer"
+  ],
+  "specs": {
+    "drive_bays": 2,
+    "hot_swap": false,
+    "diskless_default": true,
+    "envelope_mm": "226 x 176 x 149.3"
+  },
+  "requirements": [
+    {
+      "id": "FR-1",
+      "category": "readiness",
+      "priority": "must",
+      "statement": "Gate evidence identifies the as-built 2-bay prototype and demonstrates phone onboarding, backup, and verified photo restore.",
+      "verification": "Recorded hardware onboarding/backup/restore evidence linked on the pilot milestone issue."
+    }
+  ],
+  "excluded_claims": [
+    "6-bay",
+    "Pro Tower",
+    "hot-swap",
+    "RAIDZ2",
+    "public preorder"
+  ]
+}

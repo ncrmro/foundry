@@ -1,0 +1,32 @@
+{
+  "$schema": "https://foundry.example.com/schemas/workshop/project.schema.json",
+  "schema_version": 1,
+  "id": "acme-nas-2bay",
+  "name": "Acme 2-Bay Modular Home Server",
+  "status": "active",
+  "goal": "Deliver a 226 x 176 mm stackable 2-bay printable enclosure and verified Cycles studio renders.",
+  "acceptance_criteria": [
+    "All 4 printable enclosure parts fit within <= 256 mm build volume.",
+    "Cycles studio renders pass the Object-ID visibility gate and ship with SHA-256 digests."
+  ],
+  "constraints": [
+    "2-bay SKU ships independently of 6-bay tower SKU."
+  ],
+  "evidence": [
+    "parts/pedestal_2disk.stl",
+    "parts/main_case.stl",
+    "assemblies/hero-2bay.json"
+  ],
+  "unknowns": [
+    "Exact SATA backplane PCB dimensions require COTS sign-off before final print."
+  ],
+  "specs": {
+    "drive_bays": 2,
+    "hot_swap": false,
+    "envelope_mm": "226 x 176 x 149.3"
+  },
+  "excluded_claims": [
+    "6-bay",
+    "Pro Tower"
+  ]
+}

@@ -1,0 +1,127 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://foundry.example.com/schemas/workshop/project.schema.json",
+  "title": "Workshop Project Specification",
+  "description": "Structured, UI-ready hardware project definition for workshop repositories (extends project.schema.json v1 with optional product-agnostic specs map and excluded_claims).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "id",
+    "name",
+    "status",
+    "goal",
+    "acceptance_criteria",
+    "constraints",
+    "evidence",
+    "unknowns"
+  ],
+  "properties": {
+    "$schema": {
+      "type": "string",
+      "title": "Schema URI",
+      "description": "Canonical Foundry JSON Schema URL governing this file.",
+      "format": "uri"
+    },
+    "schema_version": {
+      "const": 1,
+      "title": "Schema Version",
+      "description": "Integer contract version (1).",
+      "type": "integer"
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$",
+      "title": "Project Slug",
+      "description": "Lowercase hyphenated directory slug under projects/.",
+      "examples": [
+        "acme-nas-2bay",
+        "split-keyboard"
+      ]
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1,
+      "title": "Project Name",
+      "description": "Human-readable hardware project title."
+    },
+    "status": {
+      "enum": [
+        "planning",
+        "blocked",
+        "active",
+        "archived"
+      ],
+      "title": "Lifecycle Status",
+      "description": "Current project phase.",
+      "type": "string"
+    },
+    "goal": {
+      "type": "string",
+      "minLength": 1,
+      "title": "Goal",
+      "description": "Primary physical build objective and target deliverable."
+    },
+    "acceptance_criteria": {
+      "type": "array",
+      "title": "Acceptance Criteria",
+      "description": "Verifiable physical and geometric pass conditions.",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "minItems": 1
+    },
+    "constraints": {
+      "type": "array",
+      "title": "Constraints",
+      "description": "Manufacturing, thermal, material, and product-boundary constraints.",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "evidence": {
+      "type": "array",
+      "title": "Evidence Paths",
+      "description": "Relative paths to CAD parts, assemblies, renders, and reviews.",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "unknowns": {
+      "type": "array",
+      "title": "Open Unknowns",
+      "description": "Unmeasured COTS dimensions or open engineering questions blocking sign-off.",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "specs": {
+      "type": "object",
+      "title": "Product-Specific Specifications",
+      "description": "Product-agnostic key/value map scoped to this product or SKU (domain-specific items live here, not as hardcoded keys on the base schema).",
+      "propertyNames": {
+        "pattern": "^[a-z0-9_]+$"
+      },
+      "additionalProperties": {
+        "type": [
+          "string",
+          "number",
+          "boolean"
+        ]
+      }
+    },
+    "excluded_claims": {
+      "type": "array",
+      "title": "Excluded Claims",
+      "description": "Optional features or sibling SKUs that must not be mixed into this project's renders or downstream marketing.",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    }
+  }
+}

@@ -1,0 +1,156 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://foundry.example.com/schemas/forgejo/pull-request.schema.json",
+  "title": "Foundry Pull Request Body Contract",
+  "description": "UI-ready JSON Schema (Draft 2020-12) for structured pull request metadata that agents fill and render to PR Markdown or Foundry Studio review views.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "goal",
+    "changes",
+    "verification"
+  ],
+  "properties": {
+    "$schema": {
+      "type": "string",
+      "title": "Schema URI",
+      "description": "Canonical Foundry JSON Schema URL.",
+      "format": "uri"
+    },
+    "schema_version": {
+      "const": 1,
+      "title": "Schema Version",
+      "description": "Integer contract version (1).",
+      "type": "integer"
+    },
+    "goal": {
+      "type": "string",
+      "minLength": 1,
+      "title": "Goal",
+      "description": "Concise 1-3 sentence statement of why this PR exists."
+    },
+    "changes": {
+      "type": "array",
+      "minItems": 1,
+      "title": "Changes",
+      "description": "Concrete list of files, behaviors, or contracts modified.",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "verification": {
+      "type": "array",
+      "minItems": 1,
+      "title": "Verification & Demo Evidence",
+      "description": "Exact commands, test counts, CI runs, or live preview URLs proving the change works.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "check",
+          "result"
+        ],
+        "properties": {
+          "check": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Check",
+            "description": "Command, test suite, or manual review performed."
+          },
+          "result": {
+            "enum": [
+              "pass",
+              "warn",
+              "fail",
+              "skipped"
+            ],
+            "title": "Result",
+            "description": "Observed outcome.",
+            "type": "string"
+          },
+          "evidence_url": {
+            "type": "string",
+            "format": "uri",
+            "title": "Evidence URL",
+            "description": "Optional CI run, preview, or artifact link."
+          },
+          "notes": {
+            "type": "string",
+            "title": "Notes",
+            "description": "Optional detail (e.g. test count or digest)."
+          }
+        }
+      }
+    },
+    "issue_refs": {
+      "type": "array",
+      "title": "Linked Issues",
+      "description": "Parent or related issues with explicit link action (Refs vs Closes).",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "action",
+          "issue"
+        ],
+        "properties": {
+          "action": {
+            "enum": [
+              "Refs",
+              "Closes"
+            ],
+            "title": "Link Action",
+            "description": "Use Refs on intermediate PRs; Closes only on final delivery.",
+            "type": "string"
+          },
+          "issue": {
+            "type": "string",
+            "pattern": "^([a-zA-Z0-9._-]+/[a-zA-Z0-9._-]+)?#[0-9]+$",
+            "title": "Issue Reference",
+            "description": "Local (#45) or cross-repo (org/product#10) issue reference."
+          }
+        }
+      }
+    },
+    "visual_previews": {
+      "type": "array",
+      "title": "Visual Previews",
+      "description": "Optional release renders, screenshots, or Agent Pages previews embedded in the PR body.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "label",
+          "url"
+        ],
+        "properties": {
+          "label": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Caption",
+            "description": "Short alt text / caption."
+          },
+          "url": {
+            "type": "string",
+            "format": "uri",
+            "title": "Image or Preview URL",
+            "description": "Direct image URL or Agent Pages preview link."
+          },
+          "sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "SHA-256 Digest",
+            "description": "Optional 64-char lowercase hex digest for pinned assets."
+          }
+        }
+      }
+    },
+    "risks_and_rollback": {
+      "type": "string",
+      "title": "Risks & Rollback",
+      "description": "Optional operational risk summary and rollback steps."
+    }
+  }
+}

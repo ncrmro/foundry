@@ -37,3 +37,11 @@ All standardized Foundry workflows avoid third-party `uses:` actions, run offlin
 | [`.github/workflows/release.yml`](../.github/workflows/release.yml) | `ubuntu-slim` | `push` (`main`), `workflow_dispatch` | Moving `alpha` prerelease + `git-cliff` `release/next` PR + automated `vX.Y.Z` tag/release on merge. |
 
 Cluster- or fleet-specific operational workflows (deployment reviews, host activation audits, standup digests) remain in downstream repositories and invoke or compose these upstream Foundry primitives.
+
+---
+
+## 3. Forgejo Actions `workflow_call` & Ephemeral Runner Gotchas
+
+- **No `https://` prefix on job-level `workflow_call` `uses:`:** Step-level actions accept full URLs (`uses: https://data.forgejo.org/actions/checkout@<sha>`), but **job-level reusable workflows** MUST use the shorthand `<owner>/<repo>/.forgejo/workflows/<file>@<ref>` (e.g. `uses: org/foundry/.forgejo/workflows/map-reduce.yaml@main`). Prepending `https://<host>/` silently prevents Forgejo from expanding the reusable workflow, leaving the job stuck in `waiting` with `labels: None`.
+- **Pass `runner` explicitly on callers:** Reusable workflows default to `inputs.runner || vars.CI_RUNNER || 'self-hosted'`. Callers on ephemeral Kubernetes fleets without a `self-hosted` runner MUST pass `runner: ${{ inputs.runner || vars.CI_RUNNER || 'ubuntu-slim' }}` (or set repo/org variable `CI_RUNNER=ubuntu-slim`).
+- **Ephemeral pods do not share `/tmp`:** When running `map-reduce.yaml` on ephemeral `ubuntu-slim` pods, `artifact_transport=shared-disk` causes `reduce` to fail closed with `INCOMPLETE (found=0/N)`. Provide RustFS `s3-presigned` credentials or, as an optional online-only fallback when RustFS secrets are unavailable, transfer cell artifacts via `actions/upload-artifact` with `compression-level: 0` (avoiding double compression on ZFS; note this fallback is not offline-`act` compatible).

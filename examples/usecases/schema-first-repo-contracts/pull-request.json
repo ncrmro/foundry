@@ -1,0 +1,38 @@
+{
+  "$schema": "https://foundry.example.com/schemas/forgejo/pull-request.schema.json",
+  "schema_version": 1,
+  "goal": "Pin verified WSA-0015-v1.0.0-rc.1 2-Bay appliance studio renders into MKT-0045 so marketing runs consume real hardware assets fail-closed.",
+  "changes": [
+    "Added USC-0018 assets[] block to campaigns/MKT-0045-acme-2bay/sources.yaml.",
+    "Refreshed campaign-manifest.json and atif.json canonical_assets."
+  ],
+  "verification": [
+    {
+      "check": "verify_pinned_assets() live download + SHA-256 check",
+      "result": "pass",
+      "notes": "3/3 release assets verified against WSA-0015-v1.0.0-rc.1"
+    },
+    {
+      "check": "node scripts/validate-usecases.mjs",
+      "result": "pass",
+      "notes": "All use-case folders validated"
+    }
+  ],
+  "issue_refs": [
+    {
+      "action": "Refs",
+      "issue": "#45"
+    },
+    {
+      "action": "Refs",
+      "issue": "org/workshop#15"
+    }
+  ],
+  "visual_previews": [
+    {
+      "label": "Assembled 2-Bay Appliance (hero-2bay.png)",
+      "url": "https://git.example.com/org/workshop/releases/download/WSA-0015-v1.0.0-rc.1/hero-2bay.png",
+      "sha256": "ff3e38379430d857e088447e79ffbad1981819adf4d4162c5ef9db5affc4e60d"
+    }
+  ]
+}

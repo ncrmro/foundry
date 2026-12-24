@@ -36,6 +36,8 @@ Verified directly against Forgejo `17.0.2` + `forgejo-runner:13.0.0` and `act 0.
 | Failed `map` cell + job outputs | A non-zero cell exit can drop sibling job outputs on Forgejo | Cells record errors as structured data and exit `0`; `reduce` enforces `INCOMPLETE` and exits `1` |
 | Minimal Compose runner (`self-hosted:host`) | No `node`, `jq`, `curl`, `python3`, or `wget --method=PUT` | Use pure POSIX `sh` + `case` allowlists in core templates; use a pinned job image when S3 PUT / Node is needed |
 | Cross-repo `workflow_call` | Works only when the target repo is public on the same instance | Use `workflow_call` inside one trust boundary; use `workflow_dispatch` with a scoped bot PAT + immutable digests across repos |
+| Job-level `workflow_call` `uses:` URL | Prepending `https://<host>/` (e.g. `uses: https://git.example.com/org/foundry/.forgejo/workflows/map-reduce.yaml@main`) silently leaves the caller job unexpanded in `waiting` (`labels: None`) | Always write job-level `workflow_call` as `<owner>/<repo>/.forgejo/workflows/<file>@<ref>` (no `https://` prefix), even though step-level `uses:` accepts full `https://` URLs |
+| Ephemeral K8s runners (`ubuntu-slim`) + `shared-disk` | Separate pods do not share `/tmp`, so `reduce` returns `INCOMPLETE (found=0/N)` when `artifact_transport=auto` falls back to `shared-disk` | Pass `runner: ${{ inputs.runner || vars.CI_RUNNER || 'ubuntu-slim' }}` and configure RustFS `s3-presigned` secrets (or, as an optional online-only fallback when RustFS secrets are unavailable, `actions/upload-artifact` with `compression-level: 0` — note this fallback is not offline-`act` compatible) on ephemeral runner fleets |
 
 ## When to Use Each Composition Primitive
 

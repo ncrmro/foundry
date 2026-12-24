@@ -34,6 +34,8 @@ Across all three platforms, the minimal secure software-foundry pattern is a **s
 
 ## 3. Lowest-Common-Denominator (LCD) Workflow Contract
 
+- **Forgejo `workflow_call` `uses:` asymmetry:** Unlike step-level actions (which accept `uses: https://data.forgejo.org/...`), Forgejo Actions only expands job-level reusable workflows when written as `<owner>/<repo>/.forgejo/workflows/<file>@<ref>` without `https://`. Prepending `https://<host>/` leaves the job permanently `waiting` (`labels: None`).
+
 Foundry workflows ([research-dag.yaml](../deploy/k8s/base/files/research-dag.yaml), [code-reaper.yaml](../deploy/k8s/base/files/code-reaper.yaml)) follow a strict LCD subset that runs identically across `nektos/act`, BusyBox `forgejo-runner:13.0.0` (`self-hosted:host`), and GitHub Actions:
 
 1. **Zero external `uses:` actions:** Pure POSIX `sh` + `git` + `wget`/`nc` runs offline under `act --action-offline-mode` and inside minimal rootless runner containers (`forgejo-runner:13.0.0` ships BusyBox `sh`, `wget`, `nc`, `git` — no `curl`, `jq`, `python3`, or `node`).

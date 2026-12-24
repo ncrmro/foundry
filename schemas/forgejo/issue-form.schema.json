@@ -1,0 +1,204 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://foundry.example.com/schemas/forgejo/issue-form.schema.json",
+  "title": "Forgejo YAML Issue Form Template",
+  "description": "Canonical JSON Schema (Draft 2020-12) for .forgejo/ISSUE_TEMPLATE/*.yaml forms across research, evals, product, workshop, and marketing repositories.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "name",
+    "body"
+  ],
+  "anyOf": [
+    {
+      "required": [
+        "description"
+      ]
+    },
+    {
+      "required": [
+        "about"
+      ]
+    }
+  ],
+  "properties": {
+    "$schema": {
+      "type": "string",
+      "title": "Schema URI",
+      "description": "Optional canonical Foundry JSON Schema URL.",
+      "format": "uri"
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1,
+      "title": "Template Name",
+      "description": "Display name shown in Forgejo's New Issue picker."
+    },
+    "description": {
+      "type": "string",
+      "minLength": 1,
+      "title": "Template Description",
+      "description": "Short explanation of when to use this issue form (Forgejo/GitHub alias for about)."
+    },
+    "about": {
+      "type": "string",
+      "minLength": 1,
+      "title": "Template About",
+      "description": "Short explanation of when to use this issue form (Forgejo native alias for description)."
+    },
+    "title": {
+      "type": "string",
+      "title": "Default Title Prefix",
+      "description": "Optional default title prefix (e.g. 'research: ', '[Project] ', 'prd: ')."
+    },
+    "ref": {
+      "type": "string",
+      "title": "Target Git Ref",
+      "description": "Optional default branch or ref associated with this template."
+    },
+    "labels": {
+      "type": "array",
+      "title": "Auto-Applied Labels",
+      "description": "Labels automatically applied when this issue form is submitted (used for DAG routing).",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "assignees": {
+      "type": "array",
+      "title": "Default Assignees",
+      "description": "Optional default Forgejo usernames assigned on creation.",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "body": {
+      "type": "array",
+      "minItems": 1,
+      "title": "Form Elements",
+      "description": "Ordered list of Forgejo issue form fields rendered in the UI.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "type",
+          "attributes"
+        ],
+        "properties": {
+          "type": {
+            "enum": [
+              "markdown",
+              "input",
+              "textarea",
+              "dropdown",
+              "checkboxes"
+            ],
+            "title": "Field Type",
+            "description": "Forgejo issue form widget type.",
+            "type": "string"
+          },
+          "id": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9_-]*$",
+            "title": "Field ID",
+            "description": "Machine-readable field identifier (required for non-markdown inputs)."
+          },
+          "attributes": {
+            "type": "object",
+            "title": "Field Attributes",
+            "description": "Display label, description, placeholder, options, or markdown value.",
+            "additionalProperties": false,
+            "properties": {
+              "value": {
+                "type": "string",
+                "title": "Default / Markdown Value",
+                "description": "Markdown body or default input value."
+              },
+              "label": {
+                "type": "string",
+                "minLength": 1,
+                "title": "Label",
+                "description": "Field heading shown in the UI."
+              },
+              "description": {
+                "type": "string",
+                "title": "Help Text",
+                "description": "Guidance displayed beneath the label."
+              },
+              "placeholder": {
+                "type": "string",
+                "title": "Placeholder",
+                "description": "Example text inside empty inputs."
+              },
+              "render": {
+                "type": "string",
+                "title": "Code Fence Language",
+                "description": "Optional syntax highlight language for textarea submissions."
+              },
+              "multiple": {
+                "type": "boolean",
+                "title": "Allow Multiple",
+                "description": "Allow multi-select on dropdown fields."
+              },
+              "default": {
+                "type": "integer",
+                "minimum": 0,
+                "title": "Default Option Index",
+                "description": "Zero-based default index for dropdowns."
+              },
+              "options": {
+                "type": "array",
+                "minItems": 1,
+                "title": "Options",
+                "description": "Choices for dropdowns (strings) or checkboxes ({ label, required }).",
+                "items": {
+                  "oneOf": [
+                    {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "label"
+                      ],
+                      "properties": {
+                        "label": {
+                          "type": "string",
+                          "minLength": 1,
+                          "title": "Option Label",
+                          "description": "Checkbox display text."
+                        },
+                        "required": {
+                          "type": "boolean",
+                          "title": "Required",
+                          "description": "Whether this checkbox must be checked."
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "validations": {
+            "type": "object",
+            "title": "Field Validations",
+            "description": "Submission validation rules.",
+            "additionalProperties": false,
+            "properties": {
+              "required": {
+                "type": "boolean",
+                "title": "Required",
+                "description": "Whether the field must be filled before submitting."
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

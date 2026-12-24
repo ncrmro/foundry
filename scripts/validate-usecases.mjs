@@ -150,6 +150,75 @@ for (const slug of folders) {
   if (fs.existsSync(faqPath) && !fs.readFileSync(faqPath, "utf-8").includes("### Q:")) {
     errors.push(`${slug}/faq.md: missing "### Q:" entries`);
   }
+
+  // Validate USC-0022 prd-requirements.json & pull-request.json fixtures against canonical schemas
+  const prdReqPath = path.join(dir, "prd-requirements.json");
+  if (fs.existsSync(prdReqPath)) {
+    const schema = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, "schemas/product/prd-requirements.schema.json"), "utf-8"));
+    const inst = JSON.parse(fs.readFileSync(prdReqPath, "utf-8"));
+    for (const k of schema.required ?? []) {
+      if (!(k in inst)) errors.push(`${slug}/prd-requirements.json: missing required key "${k}"`);
+    }
+    for (const k of Object.keys(inst)) {
+      if (!(k in (schema.properties ?? {}))) errors.push(`${slug}/prd-requirements.json: unknown property "${k}"`);
+    }
+    if (inst.schema_version !== 1) errors.push(`${slug}/prd-requirements.json: schema_version must be 1`);
+  }
+
+  const projPath = path.join(dir, "project.json");
+  if (fs.existsSync(projPath)) {
+    const schema = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, "schemas/workshop/project.schema.json"), "utf-8"));
+    const inst = JSON.parse(fs.readFileSync(projPath, "utf-8"));
+    for (const k of schema.required ?? []) {
+      if (!(k in inst)) errors.push(`${slug}/project.json: missing required key "${k}"`);
+    }
+    for (const k of Object.keys(inst)) {
+      if (!(k in (schema.properties ?? {}))) errors.push(`${slug}/project.json: unknown property "${k}"`);
+    }
+    if (inst.schema_version !== 1) errors.push(`${slug}/project.json: schema_version must be 1`);
+  }
+
+  const prBodyPath = path.join(dir, "pull-request.json");
+  if (fs.existsSync(prBodyPath)) {
+    const schema = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, "schemas/forgejo/pull-request.schema.json"), "utf-8"));
+    const inst = JSON.parse(fs.readFileSync(prBodyPath, "utf-8"));
+    for (const k of schema.required ?? []) {
+      if (!(k in inst)) errors.push(`${slug}/pull-request.json: missing required key "${k}"`);
+    }
+    for (const k of Object.keys(inst)) {
+      if (!(k in (schema.properties ?? {}))) errors.push(`${slug}/pull-request.json: unknown property "${k}"`);
+    }
+    if (inst.schema_version !== 1) errors.push(`${slug}/pull-request.json: schema_version must be 1`);
+  }
+}
+
+// Validate USC-0022 canonical domain JSON Schemas under schemas/{forgejo,product,workshop}/*.schema.json
+for (const relSchema of [
+  "schemas/forgejo/issue-form.schema.json",
+  "schemas/forgejo/pull-request.schema.json",
+  "schemas/product/prd-requirements.schema.json",
+  "schemas/workshop/project.schema.json",
+]) {
+  const full = path.join(REPO_ROOT, relSchema);
+  if (!fs.existsSync(full)) {
+    errors.push(`missing canonical schema ${relSchema}`);
+    continue;
+  }
+  const s = JSON.parse(fs.readFileSync(full, "utf-8"));
+  if (s.$schema !== "https://json-schema.org/draft/2020-12/schema") {
+    errors.push(`${relSchema}: must declare Draft 2020-12 $schema`);
+  }
+  if (!String(s.$id ?? "").startsWith("https://foundry.example.com/schemas/")) {
+    errors.push(`${relSchema}: $id must use https://foundry.example.com/schemas/...`);
+  }
+  if (s.additionalProperties !== false) {
+    errors.push(`${relSchema}: must set additionalProperties: false`);
+  }
+  for (const [k, v] of Object.entries(s.properties ?? {})) {
+    if (!v.title || !v.description) {
+      errors.push(`${relSchema}: property "${k}" missing UI title/description`);
+    }
+  }
 }
 
 if (errors.length > 0) {

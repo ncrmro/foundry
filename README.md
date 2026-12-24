@@ -161,6 +161,7 @@ These visuals are planned for `docs/assets/readme/` (and the Foundry lab page) s
 - [Assignment-Driven Agent Work Intake & Optional Lights-Out Auto-Merge](docs/usecases/USC-0019-assignment-driven-agent-intake.md)
 - [Monotonic Eval Issue Templates & Tool-Surface Matrix (`MCP` × `tea` × `fj`)](docs/usecases/USC-0020-monotonic-eval-issue-tool-matrix.md)
 - [Presence-Aware Kueue Preemption & Fast Chatto Triage](docs/usecases/USC-0021-presence-aware-kueue-chatto-triage.md)
+- [Schema-First Repo Artifacts & UI-Ready Contracts (`USC-0022`)](docs/usecases/USC-0022-schema-first-repo-contracts.md)
 
 ## Documentation
 
