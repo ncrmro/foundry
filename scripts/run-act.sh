@@ -87,8 +87,14 @@ if ! command -v act >/dev/null 2>&1; then
 fi
 
 echo "==> Running ${WORKFLOW_FILE} locally via nektos/act (event=${EVENT_NAME}, flow=${FLOW})..."
+ACT_WORKFLOW_FILE="$WORKFLOW_FILE"
+if grep -q 'uses: https://github.com/' "$WORKFLOW_FILE"; then
+  mkdir -p ".act-out/.workflows"
+  ACT_WORKFLOW_FILE=".act-out/.workflows/$(basename "$WORKFLOW_FILE")"
+  sed 's|uses: https://github.com/|uses: |g' "$WORKFLOW_FILE" > "$ACT_WORKFLOW_FILE"
+fi
 "${ACT_CMD[@]}" "$EVENT_NAME" \
-  -W "$WORKFLOW_FILE" \
+  -W "$ACT_WORKFLOW_FILE" \
   -e "$EVENT_FILE" \
   -P self-hosted=-self-hosted \
   --local-repository "ncrmro/foundry@main=${REPO_ROOT}" \

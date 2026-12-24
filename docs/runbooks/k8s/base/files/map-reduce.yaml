@@ -94,7 +94,7 @@ jobs:
       s3_prefix: ${{ steps.plan.outputs.s3_prefix }}
     steps:
       - id: plan
-        uses: ncrmro/foundry/actions/map-reduce/plan@main
+        uses: https://github.com/ncrmro/foundry/actions/map-reduce/plan@main
         with:
           items: ${{ inputs.items || '["skeptical-buyer","design-critic","principal-engineer"]' }}
           use_case: ${{ inputs.use_case || 'persona-review' }}
@@ -115,7 +115,7 @@ jobs:
         cell: ${{ fromJSON(needs.plan.outputs.items_json) }}
     steps:
       - id: cell
-        uses: ncrmro/foundry/actions/agent-cell@main
+        uses: https://github.com/ncrmro/foundry/actions/agent-cell@main
         with:
           cell: ${{ matrix.cell }}
           use_case: ${{ inputs.use_case || 'persona-review' }}
@@ -139,7 +139,7 @@ jobs:
     runs-on: ${{ inputs.runner || vars.CI_RUNNER || vars.AGENT_RUNNER || 'self-hosted' }}
     steps:
       - id: reduce
-        uses: ncrmro/foundry/actions/map-reduce/reduce@main
+        uses: https://github.com/ncrmro/foundry/actions/map-reduce/reduce@main
         with:
           items_json: ${{ needs.plan.outputs.items_json }}
           use_case: ${{ inputs.use_case || 'persona-review' }}

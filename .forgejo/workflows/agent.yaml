@@ -86,7 +86,7 @@ jobs:
     runs-on: ${{ inputs.runner || vars.CI_RUNNER || vars.AGENT_RUNNER || 'self-hosted' }}
     steps:
       - id: cell
-        uses: ncrmro/foundry/actions/agent-cell@main
+        uses: https://github.com/ncrmro/foundry/actions/agent-cell@main
         with:
           cell: ${{ inputs.cell || 'agent-1' }}
           use_case: ${{ inputs.use_case || 'agent-cell' }}
