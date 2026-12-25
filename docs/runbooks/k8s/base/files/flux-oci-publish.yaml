@@ -1,0 +1,84 @@
+# Canonical Foundry Workflow: Signed Flux OCI Manifest Publisher
+# Publishes rendered Kustomize manifests as a Flux OCI artifact (`flux/<repo>`)
+# and signs them with Cosign (OpenBao Transit KMS, offline `--tlog-upload=false`).
+# Consumed by self-hosted K3s clusters via Flux `OCIRepository` + `Kustomization`
+# (zero `kubectl` credentials in CI).
+name: Flux OCI Publish
+
+on:
+  workflow_call:
+    inputs:
+      kustomize_path:
+        description: Path to Kustomize overlay directory to render and publish
+        required: true
+        type: string
+      oci_url:
+        description: Target OCI repository URL (e.g. oci://git.example.com/org/flux/app)
+        required: true
+        type: string
+      tag:
+        description: Primary OCI tag to publish (e.g. main or v0.1.0)
+        required: false
+        default: main
+        type: string
+      openbao_addr:
+        description: OpenBao address for Transit KMS signing
+        required: false
+        default: https://openbao.ncrmro.com
+        type: string
+      openbao_role:
+        description: Repo-bound OpenBao JWT role for Transit signing
+        required: true
+        type: string
+      transit_key:
+        description: OpenBao Transit key name
+        required: false
+        default: foundry-oci-signer
+        type: string
+
+permissions:
+  contents: read
+  id-token: write
+  packages: write
+
+jobs:
+  publish-flux-oci:
+    runs-on: ubuntu-slim
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Render Kustomize manifests
+        run: |
+          mkdir -p /tmp/flux-bundle
+          kubectl kustomize "${{ inputs.kustomize_path }}" > /tmp/flux-bundle/manifests.yaml
+
+      - name: Push immutable sha and channel OCI artifact
+        id: push
+        env:
+          SHA_TAG: sha-${{ github.sha }}
+        run: |
+          SHORT_SHA="${GITHUB_SHA::12}"
+          flux push artifact "${{ inputs.oci_url }}:sha-${SHORT_SHA}" \
+            --path=/tmp/flux-bundle \
+            --source="${{ github.server_url }}/${{ github.repository }}" \
+            --revision="${{ github.ref_name }}@sha1:${{ github.sha }}"
+          flux tag artifact "${{ inputs.oci_url }}:sha-${SHORT_SHA}" \
+            --tag "${{ inputs.tag }}"
+          echo "short_sha=${SHORT_SHA}" >> "$GITHUB_OUTPUT"
+
+      - name: Sign OCI artifact with OpenBao Transit KMS
+        env:
+          VAULT_ADDR: ${{ inputs.openbao_addr }}
+        run: |
+          JWT="$(curl -fsSL -H "Authorization: bearer ${ACTIONS_ID_TOKEN_REQUEST_TOKEN}" \
+            "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=openbao-${{ inputs.openbao_role }}" | jq -r .value)"
+          VAULT_TOKEN="$(curl -fsSL -X POST "${VAULT_ADDR}/v1/auth/jwt-forgejo/login" \
+            -d "{\"role\":\"${{ inputs.openbao_role }}\",\"jwt\":\"${JWT}\"}" | jq -r .auth.client_token)"
+          export VAULT_TOKEN
+          cosign sign --yes --tlog-upload=false \
+            --key "hashivault://${{ inputs.transit_key }}" \
+            "${{ inputs.oci_url }}:sha-${{ steps.push.outputs.short_sha }}"
+          cosign sign --yes --tlog-upload=false \
+            --key "hashivault://${{ inputs.transit_key }}" \
+            "${{ inputs.oci_url }}:${{ inputs.tag }}"

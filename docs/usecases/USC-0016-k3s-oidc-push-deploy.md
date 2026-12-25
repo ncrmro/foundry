@@ -1,16 +1,21 @@
-# USC-0016: Generic K3s Push-to-Cluster Deployment via Forgejo OIDC (Non-GitOps Model)
+# USC-0016: Self-Hosted K3s Deployment (Signed Flux OCI Default & OIDC Push)
 
-Deploy Kubernetes workloads to a generic **K3s** cluster directly from Forgejo Actions using **short-lived OIDC JWTs**—with **zero long-lived kubeconfig secrets** and **zero in-cluster GitOps controllers** (no Flux or ArgoCD required).
+Deploy Kubernetes workloads to a self-hosted **K3s** cluster from Forgejo Actions with **zero long-lived kubeconfig secrets**.
 
-## When to Choose OIDC Push vs. Pull-Based GitOps
+- **Canonical default — Signed Flux OCI Pull-Deploy:** Forgejo Actions renders Kustomize manifests, pushes an immutable `sha-<12>` + channel (`main` / `v*`) OCI bundle (`flux/<repo>`), and signs it with Cosign via OpenBao Transit KMS. In-cluster Flux (`OCIRepository` + `Kustomization`) verifies the signature offline against `Secret/flux-system:keystone-oci-cosign-pub` and reconciles continuously — **zero `kubectl` credentials in CI**. Consumers like `ks.systems/services` and `ncrmro/data-lake` standardize on this canonical Foundry workflow ([`flux-oci-publish.yaml`](../runbooks/k8s/base/files/flux-oci-publish.yaml)).
+- **Lightweight alternative — Forgejo OIDC Push:** For single-node K3s boxes without Flux, apply directly from Actions using a short-lived OIDC JWT verified by K3s `kube-apiserver` ([`k3s-oidc-deploy.yaml`](../runbooks/k8s/base/files/k3s-oidc-deploy.yaml)).
 
-| Dimension | Pull GitOps (Flux / ArgoCD) | Forgejo OIDC Push (This Pattern) |
+> **Progressive disclosure (Keystone fleet defaults):** For the 4-bucket OCI taxonomy (`flux/`, `charts/`, `containers/`, `vendor/`), OpenBao Transit KMS `--tlog-upload=false` setup, CEL `verify.secretRef` admission guardrails, multi-key rotation, and GHCR outbound mirroring, see [`docs/runbooks/k8s/flux-oci-hardening.md`](../runbooks/k8s/flux-oci-hardening.md).
+
+## When to Choose Signed Flux OCI vs. OIDC Push
+
+| Dimension | Signed Flux OCI Pull (Canonical Default) | Forgejo OIDC Push (No-Controller Alternative) |
 | --- | --- | --- |
-| **In-cluster controller** | Required (watches Git & reconciles continuously) | None (cluster stays minimal) |
-| **Credentials** | Deploy key / Git token stored inside the cluster | Short-lived OIDC JWT minted per job; zero static kubeconfigs |
-| **Feedback loop** | Asynchronous controller poll / webhook | Immediate `kubectl apply` + `kubectl rollout status` in the Actions job |
+| **In-cluster controller** | Flux `source-controller` + `kustomize-controller` | None (cluster stays minimal) |
+| **CI credentials** | Short-lived OpenBao JWT for Cosign signing; **zero `kubectl` / cluster API access** | Short-lived OIDC JWT to K3s `kube-apiserver`; zero static kubeconfigs |
+| **Trust root** | Pinned `Secret/flux-system:keystone-oci-cosign-pub` (offline verification) | K3s `AuthenticationConfiguration` + namespace `RoleBinding` |
 | **Drift correction** | Continuous reconciliation | Re-apply on merge or scheduled `workflow_dispatch` |
-| **Best fit** | Multi-cluster fleets with strict drift enforcement | Single/small K3s clusters wanting low ops overhead and tight CI feedback |
+| **Best fit** | Fleets, appliances, and any K3s cluster running Flux (`ks/services`, `data-lake`) | Single/minimal K3s clusters wanting immediate `kubectl rollout status` in CI |
 
 ## Trigger & Flow
 
@@ -40,7 +45,9 @@ PR merged to protected main
 
 ## Reference Artifacts
 
-- **K3s OIDC & RBAC manifests:** [`docs/runbooks/k8s/examples/k3s-oidc-push/`](../runbooks/k8s/examples/k3s-oidc-push/)
+- **Canonical Signed Flux OCI publisher:** [`docs/runbooks/k8s/base/files/flux-oci-publish.yaml`](../runbooks/k8s/base/files/flux-oci-publish.yaml) (symlinked at [`actions/workflows/flux-oci-publish.yaml`](../../actions/workflows/flux-oci-publish.yaml))
+- **Flux OCI hardening & Keystone fleet defaults:** [`docs/runbooks/k8s/flux-oci-hardening.md`](../runbooks/k8s/flux-oci-hardening.md)
+- **K3s OIDC & RBAC manifests (Push alternative):** [`docs/runbooks/k8s/examples/k3s-oidc-push/`](../runbooks/k8s/examples/k3s-oidc-push/)
   - `auth-config.example.yaml` — Kubernetes `AuthenticationConfiguration` (`v1beta1`) for K3s `--authentication-config`
   - `namespace.yaml` — PSA `restricted` namespace (`app-prod`)
   - `rbac.yaml` — Least-privilege namespace `Role` + `RoleBinding` pinned to `forgejo-oidc:repo:example-org/example-app:ref:refs/heads/main`
