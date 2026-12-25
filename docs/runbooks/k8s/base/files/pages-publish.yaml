@@ -1,14 +1,22 @@
 name: Pages Publish (Single-Bucket RustFS)
 
-# Lowest-Common-Denominator (LCD) static Pages publisher:
+# Lowest-Common-Denominator (LCD) static Pages & PR preview publisher:
 #   - Publishes raw, uncompressed files (`ASSET_COMPRESS_TEXT=none`) to single bucket `foundry`
 #     under `pages/<owner>/<repo>/{site,branch,pr,runs}/` or `pages/tmp/<slug>/`
-#   - ZFS compresses on disk; downstream Envoy Gateway + OIDC negotiates zstd/br/gzip on read
-#   - Posts a Forgejo Commit Status (`foundry/pages`) linking directly to the rendered page
+#   - Supports `action=delete` for PR-close cleanup (`pull_request: [closed]`)
+#   - Posts a Forgejo Commit Status (`foundry/pages`) and upserts a sticky PR comment
+#     (`<!-- foundry-preview -->`) with the preview URL and optional screenshot links
 
 on:
   workflow_dispatch:
     inputs:
+      action:
+        description: Operation (publish or delete)
+        type: choice
+        default: publish
+        options:
+          - publish
+          - delete
       source_dir:
         description: Local directory to publish
         type: string
@@ -27,19 +35,79 @@ on:
         description: Branch name, PR number, run ID, or tmp slug (required unless kind=site)
         type: string
         default: ""
+      pr_number:
+        description: Optional PR number for sticky preview comment upsert
+        type: string
+        default: ""
+      screenshot_urls:
+        description: Optional comma-separated screenshot URLs to embed in the sticky PR comment
+        type: string
+        default: ""
+      runner:
+        description: Runner label override (defaults to vars.CI_RUNNER or self-hosted)
+        type: string
+        default: "self-hosted"
+  workflow_call:
+    inputs:
+      action:
+        description: Operation (publish or delete)
+        type: string
+        required: false
+        default: "publish"
+      source_dir:
+        description: Local directory to publish
+        type: string
+        required: false
+        default: "dist"
+      kind:
+        description: Prefix kind (site, branch, pr, runs, tmp)
+        type: string
+        required: false
+        default: "pr"
+      ref:
+        description: Branch name, PR number, run ID, or tmp slug
+        type: string
+        required: false
+        default: ""
+      pr_number:
+        description: Optional PR number for sticky preview comment upsert
+        type: string
+        required: false
+        default: ""
+      screenshot_urls:
+        description: Optional comma-separated screenshot URLs to embed in the sticky PR comment
+        type: string
+        required: false
+        default: ""
+      runner:
+        description: Runner label override
+        type: string
+        required: false
+        default: "self-hosted"
+    outputs:
+      preview_url:
+        description: Published preview URL
+        value: ${{ jobs.publish.outputs.preview_url }}
 
 jobs:
   publish:
     name: "Publish Static Pages to foundry/pages/*"
-    runs-on: self-hosted
+    runs-on: ${{ inputs.runner || vars.CI_RUNNER || 'self-hosted' }}
+    outputs:
+      preview_url: ${{ steps.publish.outputs.preview_url }}
     steps:
       - id: publish
+        shell: bash
         env:
+          ACTION_MODE: ${{ inputs.action || 'publish' }}
           SOURCE_DIR: ${{ inputs.source_dir || 'dist' }}
           KIND: ${{ inputs.kind || 'site' }}
           REF_ID: ${{ inputs.ref || github.run_id }}
+          PR_NUMBER: ${{ inputs.pr_number || '' }}
+          SCREENSHOT_URLS: ${{ inputs.screenshot_urls || '' }}
           REPO_SLUG: ${{ github.repository }}
           COMMIT_SHA: ${{ github.sha }}
+          FORGEJO_API_URL: ${{ vars.FORGEJO_API_URL || 'http://forgejo:3000/api/v1' }}
           RUSTFS_ENDPOINT: ${{ secrets.RUSTFS_ENDPOINT }}
           RUSTFS_ACCESS_KEY: ${{ secrets.RUSTFS_ACCESS_KEY }}
           RUSTFS_SECRET_KEY: ${{ secrets.RUSTFS_SECRET_KEY }}
@@ -49,35 +117,126 @@ jobs:
           ASSET_COMPRESS_TEXT: "none"
           FOUNDRY_BOT_TOKEN: ${{ secrets.FOUNDRY_BOT_TOKEN }}
         run: |
-          set -eu
+          set -euo pipefail
           OWNER="${REPO_SLUG%%/*}"
           REPO="${REPO_SLUG#*/}"
 
-          if [ -n "${ACT_OUT_DIR:-}" ] || [ -z "${RUSTFS_ENDPOINT:-}" ]; then
-            echo "[pages-publish] Dry-run/act mode: would publish ${SOURCE_DIR} -> ${RUSTFS_BUCKET}/${RUSTFS_PAGES_PREFIX}/${OWNER}/${REPO}/${KIND}/${REF_ID}"
-            exit 0
-          fi
-
           if [ "$KIND" = "tmp" ]; then
-            node scripts/s3-assets.mjs --kind tmp --ref "$REF_ID" "$SOURCE_DIR"
             TARGET_URL="${PAGES_BASE_URL%/}/tmp/${REF_ID}/"
           elif [ "$KIND" = "site" ]; then
-            node scripts/s3-assets.mjs --owner "$OWNER" --repo "$REPO" --kind site "$SOURCE_DIR"
             TARGET_URL="${PAGES_BASE_URL%/}/${OWNER}/${REPO}/site/"
           else
-            node scripts/s3-assets.mjs --owner "$OWNER" --repo "$REPO" --kind "$KIND" --ref "$REF_ID" "$SOURCE_DIR"
             TARGET_URL="${PAGES_BASE_URL%/}/${OWNER}/${REPO}/${KIND}/${REF_ID}/"
           fi
 
-          if [ -n "${FOUNDRY_BOT_TOKEN:-}" ] && [ -n "${COMMIT_SHA:-}" ]; then
+          if [ -n "${GITHUB_OUTPUT:-}" ]; then
+            echo "preview_url=${TARGET_URL}" >> "$GITHUB_OUTPUT"
+          fi
+
+          MODE="live"
+          if [ -n "${ACT_OUT_DIR:-}" ] || [ -z "${RUSTFS_ENDPOINT:-}" ]; then
+            MODE="dry-run"
+            echo "[pages-publish] Dry-run/act mode: action=${ACTION_MODE} ${SOURCE_DIR} -> ${RUSTFS_BUCKET}/${RUSTFS_PAGES_PREFIX}/${OWNER}/${REPO}/${KIND}/${REF_ID} (${TARGET_URL})"
+          elif [ "$ACTION_MODE" = "delete" ]; then
+            if [ "$KIND" = "tmp" ]; then
+              node scripts/s3-assets.mjs delete --kind tmp --ref "$REF_ID"
+            elif [ "$KIND" = "site" ]; then
+              node scripts/s3-assets.mjs delete --owner "$OWNER" --repo "$REPO" --kind site
+            else
+              node scripts/s3-assets.mjs delete --owner "$OWNER" --repo "$REPO" --kind "$KIND" --ref "$REF_ID"
+            fi
+          else
+            if [ "$KIND" = "tmp" ]; then
+              node scripts/s3-assets.mjs --kind tmp --ref "$REF_ID" "$SOURCE_DIR"
+            elif [ "$KIND" = "site" ]; then
+              node scripts/s3-assets.mjs --owner "$OWNER" --repo "$REPO" --kind site "$SOURCE_DIR"
+            else
+              node scripts/s3-assets.mjs --owner "$OWNER" --repo "$REPO" --kind "$KIND" --ref "$REF_ID" "$SOURCE_DIR"
+            fi
+          fi
+
+          if [ "$MODE" = "live" ] && [ -n "${FOUNDRY_BOT_TOKEN:-}" ] && [ -n "${COMMIT_SHA:-}" ] && [ "$ACTION_MODE" = "publish" ]; then
             WORK="$(mktemp -d)"
             trap 'rm -rf "$WORK"' EXIT
-            printf '{"state":"success","context":"foundry/pages","description":"Published %s pages (raw/ZFS-first)","target_url":"%s"}\n' \
+            printf '{"state":"success","context":"foundry/pages","description":"Published %s preview (raw/ZFS-first)","target_url":"%s"}\n' \
               "$KIND" "$TARGET_URL" > "${WORK}/status.json"
             wget -qO /dev/null \
               --header="Authorization: token ${FOUNDRY_BOT_TOKEN}" \
               --header="Content-Type: application/json" \
               --post-file="${WORK}/status.json" \
-              "http://forgejo:3000/api/v1/repos/${REPO_SLUG}/statuses/${COMMIT_SHA}" || true
+              "${FORGEJO_API_URL%/}/repos/${REPO_SLUG}/statuses/${COMMIT_SHA}" || true
           fi
+
+          if [ "$MODE" = "live" ] && [ -n "${FOUNDRY_BOT_TOKEN:-}" ] && [ -n "${PR_NUMBER:-}" ]; then
+            node -e '
+              const api = (process.env.FORGEJO_API_URL || "http://forgejo:3000/api/v1").replace(/\/$/, "");
+              const repo = process.env.REPO_SLUG;
+              const pr = process.env.PR_NUMBER;
+              const token = process.env.FOUNDRY_BOT_TOKEN;
+              const actionMode = process.env.ACTION_MODE || "publish";
+              const targetUrl = process.env.TARGET_URL;
+              const sha = (process.env.COMMIT_SHA || "").slice(0, 7);
+              const shots = (process.env.SCREENSHOT_URLS || "").split(",").map((s) => s.trim()).filter(Boolean);
+              const marker = "<!-- foundry-preview -->";
+              let body = actionMode === "delete"
+                ? `${marker}\n### Preview Environment Cleaned Up\n\nThe ephemeral preview for PR #${pr} has been removed.`
+                : `${marker}\n### Preview Environment Ready\n\n- **Preview URL:** ${targetUrl}\n- **Commit:** \`${sha || "local"}\`\n- **Retention:** 14d ILM or PR close`;
+              if (actionMode !== "delete" && shots.length > 0) {
+                body += "\n\n#### Automated Screenshots\n" + shots.map((u, i) => `![Preview screenshot ${i + 1}](${u})`).join("\n");
+              }
+              const headers = { Authorization: `token ${token}`, "Content-Type": "application/json" };
+              (async () => {
+                const listRes = await fetch(`${api}/repos/${repo}/issues/${pr}/comments`, { headers });
+                const comments = listRes.ok ? await listRes.json() : [];
+                const existing = Array.isArray(comments) ? comments.find((c) => typeof c.body === "string" && c.body.includes(marker)) : null;
+                if (existing) {
+                  await fetch(`${api}/repos/${repo}/issues/comments/${existing.id}`, { method: "PATCH", headers, body: JSON.stringify({ body }) });
+                } else {
+                  await fetch(`${api}/repos/${repo}/issues/${pr}/comments`, { method: "POST", headers, body: JSON.stringify({ body }) });
+                }
+              })().catch((e) => console.error("[pages-publish] PR comment warning:", e.message));
+            ' TARGET_URL="$TARGET_URL"
+          fi
+
+          OUT_DIR="${ACT_OUT_DIR:-.act-out}/pages-publish"
+          mkdir -p "$OUT_DIR"
+          NOW="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          cat > "$OUT_DIR/atif.json" <<EOF
+          {
+            "schema_version": "ATIF-v1.8",
+            "session_id": "pages-publish-${MODE}-${ACTION_MODE}",
+            "agent": {
+              "name": "foundry-pages-publish",
+              "version": "0.1.0",
+              "model_name": null
+            },
+            "steps": [
+              {
+                "step_id": 1,
+                "timestamp": "${NOW}",
+                "source": "user",
+                "message": "Run pages-publish (action=${ACTION_MODE}, kind=${KIND}, ref=${REF_ID})"
+              },
+              {
+                "step_id": 2,
+                "timestamp": "${NOW}",
+                "source": "system",
+                "message": "Completed pages-publish in ${MODE} mode -> ${TARGET_URL}"
+              }
+            ],
+            "final_metrics": {
+              "total_prompt_tokens": 0,
+              "total_completion_tokens": 0,
+              "total_cost_usd": 0,
+              "total_steps": 2
+            },
+            "extra": {
+              "benchmark": "pages-publish",
+              "mode": "${MODE}",
+              "action": "${ACTION_MODE}",
+              "kind": "${KIND}",
+              "preview_url": "${TARGET_URL}"
+            }
+          }
+          EOF
           echo "[pages-publish] Live at ${TARGET_URL}"

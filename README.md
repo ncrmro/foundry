@@ -189,6 +189,7 @@ These visuals are planned for `docs/assets/readme/` (and the Foundry lab page) s
 
 - [Issue-Anchored Monotonic Artifact IDs](docs/usecases/USC-0012-monotonic-artifact-prefixes.md)
 - [Lineage Propagator, Scoped RustFS Indexing & Studio Planning (`USC-0023`)](docs/usecases/USC-0023-lineage-propagator-and-scoped-storage.md)
+- [Automatic PR Previews & Visual Evidence (`USC-0024`)](docs/usecases/USC-0024-ephemeral-pr-previews.md)
 - [Daily Database → Parquet Sync on RustFS](docs/usecases/USC-0006-daily-duckdb-parquet-sync.md)
 - [Data-Lake ETL Repository on Forgejo & RustFS](docs/usecases/USC-0013-datalake-etl-repository.md)
 - [OCI Container Registry, Buildx Caching & Nix Binary Cache on RustFS](docs/usecases/USC-0009-oci-registry-buildx-nix-cache.md)

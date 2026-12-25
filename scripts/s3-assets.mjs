@@ -266,6 +266,67 @@ export async function uploadDir({
   };
 }
 
+/**
+ * Delete all objects under a prefix (e.g. PR preview cleanup on `pull_request: [closed]`).
+ * Refuses empty prefixes so a caller cannot accidentally wipe the entire bucket.
+ */
+export async function deletePrefix({ endpoint, accessKey, secretKey, bucket, prefix }) {
+  const cleanPrefix = String(prefix ?? "").replace(/^\/+|\/+$/g, "");
+  if (!cleanPrefix || !cleanPrefix.includes("/")) {
+    throw new Error(`Refusing to delete broad or empty prefix "${cleanPrefix}"`);
+  }
+  const listPrefix = `${cleanPrefix}/`;
+  let deleted = 0;
+  let continuationToken = "";
+
+  for (;;) {
+    const params = [`list-type=2`, `prefix=${encodeRfc3986(listPrefix)}`];
+    if (continuationToken) {
+      params.push(`continuation-token=${encodeRfc3986(continuationToken)}`);
+    }
+    const listRes = await s3Request({
+      endpoint,
+      accessKey,
+      secretKey,
+      method: "GET",
+      pathname: `/${bucket}`,
+      query: params.join("&"),
+    });
+    if (listRes.status === 404) break;
+    if (!listRes.ok) {
+      throw new Error(`RustFS list ${listPrefix} failed (${listRes.status}): ${await listRes.text()}`);
+    }
+    const xml = await listRes.text();
+    const keys = [...xml.matchAll(/<Key>([^<]+)<\/Key>/g)].map((m) =>
+      m[1]
+        .replace(/&amp;/g, "&")
+        .replace(/&lt;/g, "<")
+        .replace(/&gt;/g, ">")
+        .replace(/&quot;/g, '"')
+        .replace(/&apos;/g, "'")
+    );
+    for (const key of keys) {
+      if (!key.startsWith(listPrefix)) continue;
+      const delRes = await s3Request({
+        endpoint,
+        accessKey,
+        secretKey,
+        method: "DELETE",
+        pathname: `/${bucket}/${key}`,
+      });
+      if (!delRes.ok && delRes.status !== 404) {
+        throw new Error(`RustFS delete ${key} failed (${delRes.status}): ${await delRes.text()}`);
+      }
+      deleted += 1;
+    }
+    const nextMatch = xml.match(/<NextContinuationToken>([^<]+)<\/NextContinuationToken>/);
+    if (!nextMatch) break;
+    continuationToken = nextMatch[1];
+  }
+
+  return { deleted, prefix: cleanPrefix };
+}
+
 const ARTIFACT_ID_RE = /^[A-Z][A-Z0-9]*-[0-9]{4,}$/;
 
 export function resolvePagesPrefix({
@@ -386,6 +447,19 @@ if (import.meta.url === `file://${process.argv[1]}`) {
       expiresSeconds: Number(flags.expires ?? 900),
     });
     process.stdout.write(`${signed}\n`);
+    process.exit(0);
+  }
+
+  if (positionals[0] === "delete") {
+    const prefix = resolvePagesPrefix({
+      prefix: flags.prefix,
+      owner: flags.owner,
+      repo: flags.repo,
+      kind: flags.kind,
+      ref: flags.ref,
+    });
+    const res = await deletePrefix({ endpoint, accessKey, secretKey, bucket, prefix });
+    console.log(`Deleted ${res.deleted} objects under ${bucket}/${res.prefix}/`);
     process.exit(0);
   }
 

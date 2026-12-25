@@ -1,0 +1,70 @@
+name: PR Preview & Visual Evidence
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, closed]
+
+jobs:
+  preview-and-screenshots:
+    if: github.event.action != 'closed'
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-slim' }}
+    steps:
+      - name: Build static site for PR subpath
+        shell: bash
+        env:
+          PR_NUM: ${{ github.event.pull_request.number }}
+          REPO_SLUG: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          export BASE_URL="/${REPO_SLUG}/pr/${PR_NUM}/"
+          # Replace with your repo's static build command (e.g. pnpm build)
+          mkdir -p dist
+          printf '<!doctype html><html><body><h1>PR #%s Preview</h1></body></html>\n' "$PR_NUM" > dist/index.html
+
+      - name: Publish PR preview to RustFS
+        id: publish
+        shell: bash
+        env:
+          PR_NUM: ${{ github.event.pull_request.number }}
+          REPO_SLUG: ${{ github.repository }}
+          RUSTFS_ENDPOINT: ${{ secrets.RUSTFS_ENDPOINT }}
+          RUSTFS_ACCESS_KEY: ${{ secrets.RUSTFS_ACCESS_KEY }}
+          RUSTFS_SECRET_KEY: ${{ secrets.RUSTFS_SECRET_KEY }}
+          PAGES_BASE_URL: ${{ vars.PAGES_BASE_URL || 'http://127.0.0.1:9000/foundry/pages' }}
+        run: |
+          set -euo pipefail
+          OWNER="${REPO_SLUG%%/*}"
+          REPO="${REPO_SLUG#*/}"
+          node scripts/s3-assets.mjs --owner "$OWNER" --repo "$REPO" --kind pr --ref "$PR_NUM" dist
+          echo "preview_url=${PAGES_BASE_URL%/}/${OWNER}/${REPO}/pr/${PR_NUM}/index.html" >> "$GITHUB_OUTPUT"
+
+      - name: Capture Playwright screenshot from live preview
+        id: capture
+        shell: bash
+        env:
+          PREVIEW_URL: ${{ steps.publish.outputs.preview_url }}
+          PR_NUM: ${{ github.event.pull_request.number }}
+          REPO_SLUG: ${{ github.repository }}
+          RUSTFS_ENDPOINT: ${{ secrets.RUSTFS_ENDPOINT }}
+          RUSTFS_ACCESS_KEY: ${{ secrets.RUSTFS_ACCESS_KEY }}
+          RUSTFS_SECRET_KEY: ${{ secrets.RUSTFS_SECRET_KEY }}
+          PAGES_BASE_URL: ${{ vars.PAGES_BASE_URL || 'http://127.0.0.1:9000/foundry/pages' }}
+        run: |
+          set -euo pipefail
+          OWNER="${REPO_SLUG%%/*}"
+          REPO="${REPO_SLUG#*/}"
+          mkdir -p dist-screenshots
+          # In your repo, run Playwright against "$PREVIEW_URL" to capture key routes:
+          #   pnpm exec playwright screenshot "$PREVIEW_URL" dist-screenshots/home.png --full-page
+          node scripts/s3-assets.mjs --prefix "${OWNER}/${REPO}/pr/${PR_NUM}/screenshots" dist-screenshots
+          echo "screenshot_url=${PAGES_BASE_URL%/}/${OWNER}/${REPO}/pr/${PR_NUM}/screenshots/home.png" >> "$GITHUB_OUTPUT"
+
+  cleanup:
+    if: github.event.action == 'closed'
+    uses: ncrmro/foundry/.forgejo/workflows/pages-publish.yaml@main
+    with:
+      action: delete
+      kind: pr
+      ref: ${{ github.event.pull_request.number }}
+      pr_number: ${{ github.event.pull_request.number }}
+      runner: ${{ vars.CI_RUNNER || 'ubuntu-slim' }}
