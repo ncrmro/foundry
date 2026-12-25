@@ -21,6 +21,18 @@ inputs:
     description: "Model ID requested from the AI Gateway"
     required: false
     default: "model-a"
+  harness:
+    description: "Execution harness: http (default OpenAI-compatible fetch), pi, claude, codex, or agy"
+    required: false
+    default: "http"
+  thinking:
+    description: "Optional reasoning/effort level forwarded to CLI harnesses (pi/claude/codex/agy)"
+    required: false
+    default: ""
+  tools:
+    description: "Optional tool policy forwarded to CLI harnesses ('none', blank, or comma-separated list)"
+    required: false
+    default: ""
   priority_class:
     description: "Queue priority header (interactive-high | actions-medium | batch-deferrable | evals-low)"
     required: false
@@ -161,6 +173,9 @@ runs:
         INPUT_TARGET: ${{ inputs.target }}
         INPUT_PROMPT: ${{ inputs.prompt }}
         INPUT_MODEL: ${{ inputs.model }}
+        INPUT_HARNESS: ${{ inputs.harness }}
+        INPUT_THINKING: ${{ inputs.thinking }}
+        INPUT_TOOLS: ${{ inputs.tools }}
         INPUT_PRIORITY_CLASS: ${{ inputs.priority_class }}
         INPUT_CLIENT_NAME: ${{ inputs.client_name }}
         INPUT_REQUIRE_LIVE: ${{ inputs.require_live }}

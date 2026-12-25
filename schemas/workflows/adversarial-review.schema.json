@@ -272,6 +272,27 @@
           "title": "Evaluated Model Tier",
           "description": "Optional size/cost tier label for the evaluated Stage 2 proposer model in DuckDB N2K benchmarks."
         },
+        "proposer_harness": {
+          "type": "string",
+          "enum": ["http", "pi", "claude", "codex", "agy"],
+          "default": "http",
+          "title": "Proposer Harness",
+          "description": "Execution harness for Stage 2a proposer (http default, or pi/claude/codex/agy CLI)."
+        },
+        "critic_harness": {
+          "type": "string",
+          "enum": ["http", "pi", "claude", "codex", "agy"],
+          "default": "http",
+          "title": "Critic Harness",
+          "description": "Execution harness for Stage 2b adversarial critic (http default, or pi/claude/codex/agy CLI)."
+        },
+        "judge_harness": {
+          "type": "string",
+          "enum": ["http", "pi", "claude", "codex", "agy"],
+          "default": "http",
+          "title": "Judge Harness",
+          "description": "Execution harness for Stage 3 local judge (http default, or pi/claude/codex/agy CLI)."
+        },
         "semantic_guard": {
           "type": "string",
           "minLength": 1,

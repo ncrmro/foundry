@@ -4,6 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { callGatewayWithRetry, parseCellJudgment, sanitizeCellId } from "../agent-cell/index.mjs";
+import { buildHarnessCommand, normalizeHarness, runCliHarness } from "../agent-cell/harness.mjs";
 import {
   VALID_BOUNDARIES,
   VALID_MODES,
@@ -555,6 +556,11 @@ export function runPrepareStage(opts) {
       proposer: req.models.proposer,
       critic: req.models.critic,
     },
+    harnesses: {
+      proposer: normalizeHarness(req.models.proposer_harness),
+      critic: normalizeHarness(req.models.critic_harness),
+      judge: normalizeHarness(req.models.judge_harness),
+    },
     staged_files: stagedUserFiles.sort(),
     staged_file_digests: userFileDigests,
     staged_env_keys: Object.keys(stagedEnv).sort(),
@@ -768,23 +774,50 @@ export async function runProposeStage(opts) {
   const t0 = Date.now();
   let text = "";
   let model = bundle.models.proposer;
+  const harness = normalizeHarness(bundle.harnesses?.proposer);
   let usage = null;
   let mode = "offline-deterministic";
 
   if (opts.gatewayUrl) {
-    mode = "live-gateway";
-    const res = await callGatewayWithRetry({
-      gatewayUrl: opts.gatewayUrl,
-      token: opts.gatewayToken,
-      model,
-      prompt: fullPrompt,
-      clientName: effectiveClientName,
-      priorityClass: opts.priorityClass,
-      fetchImpl: opts.fetchImpl,
-    });
-    text = res.content;
-    usage = res.usage;
+    mode = harness === "http" ? "live-gateway" : `live-harness:${harness}`;
+    if (harness === "http") {
+      const res = await callGatewayWithRetry({
+        gatewayUrl: opts.gatewayUrl,
+        token: opts.gatewayToken,
+        model,
+        prompt: fullPrompt,
+        clientName: effectiveClientName,
+        priorityClass: opts.priorityClass,
+        fetchImpl: opts.fetchImpl,
+      });
+      text = res.content;
+      usage = res.usage;
+    } else {
+      const res = runCliHarness({
+        harness,
+        prompt: fullPrompt,
+        model,
+        gatewayUrl: opts.gatewayUrl,
+        token: opts.gatewayToken,
+        clientName: effectiveClientName,
+        priorityClass: opts.priorityClass,
+        readOnly: true,
+      });
+      text = res.content;
+    }
   } else {
+    if (harness !== "http") {
+      buildHarnessCommand({
+        harness,
+        prompt: fullPrompt,
+        model,
+        gatewayUrl: "https://gateway.offline.invalid",
+        token: "offline-dry-run-placeholder",
+        clientName: effectiveClientName,
+        priorityClass: opts.priorityClass,
+        readOnly: true,
+      });
+    }
     const tokensFound = extractOpaqueTokens(bundle.prompt);
     const tokenNote = tokensFound.length > 0 ? ` Preserving interfaces: ${tokensFound.join(", ")}.` : "";
     const fileNote = files.length > 0 ? ` Grounded in ${files.length} staged file(s) (${files.map((f) => f.path).join(", ")}).` : "";
@@ -795,6 +828,7 @@ export async function runProposeStage(opts) {
     schema_version: "adversarial-proposal-v1",
     run_id: bundle.run_id,
     model,
+    harness,
     mode,
     duration_ms: Date.now() - t0,
     prompt_tokens_est: estimateTokens(fullPrompt),
@@ -850,25 +884,40 @@ export async function runCritiqueStage(opts) {
   const t0 = Date.now();
   let text = "";
   let model = bundle.models.critic;
+  const harness = normalizeHarness(bundle.harnesses?.critic);
   let usage = null;
   let mode = "offline-deterministic";
   /** @type {Array<{ id: string, severity: string, detail: string }>} */
   let findings = [];
 
   if (opts.gatewayUrl) {
-    mode = "live-gateway";
-    const res = await callGatewayWithRetry({
-      gatewayUrl: opts.gatewayUrl,
-      token: opts.gatewayToken,
-      model,
-      prompt: fullPrompt,
-      clientName: effectiveClientName,
-      priorityClass: opts.priorityClass,
-      fetchImpl: opts.fetchImpl,
-    });
-    text = res.content;
-    usage = res.usage;
-    const parsed = parseCellJudgment(res.content);
+    mode = harness === "http" ? "live-gateway" : `live-harness:${harness}`;
+    if (harness === "http") {
+      const res = await callGatewayWithRetry({
+        gatewayUrl: opts.gatewayUrl,
+        token: opts.gatewayToken,
+        model,
+        prompt: fullPrompt,
+        clientName: effectiveClientName,
+        priorityClass: opts.priorityClass,
+        fetchImpl: opts.fetchImpl,
+      });
+      text = res.content;
+      usage = res.usage;
+    } else {
+      const res = runCliHarness({
+        harness,
+        prompt: fullPrompt,
+        model,
+        gatewayUrl: opts.gatewayUrl,
+        token: opts.gatewayToken,
+        clientName: effectiveClientName,
+        priorityClass: opts.priorityClass,
+        readOnly: true,
+      });
+      text = res.content;
+    }
+    const parsed = parseCellJudgment(text);
     if (Array.isArray(parsed.output?.findings)) {
       findings = parsed.output.findings.map((/** @type {any} */ f, /** @type {number} */ i) => ({
         id: String(f?.id ?? `finding-${i + 1}`),

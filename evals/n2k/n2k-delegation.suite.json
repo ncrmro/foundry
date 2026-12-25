@@ -57,7 +57,7 @@
         "repo": "org/foundry",
         "path": "schemas/workflows/adversarial-review.schema.json",
         "commit_sha": "working-tree",
-        "content_sha256": "4544deabc05bdd21155a864b713dc1373b90ffd3fa4572ffc53a15e9c2cc3037"
+        "content_sha256": "620fc28d204f2a14b3973b839e379a946b5366034a74df7c97d2c71a30130b03"
       }
     },
     {
@@ -174,7 +174,7 @@
         "repo": "org/foundry",
         "path": "schemas/workflows/adversarial-review.schema.json",
         "commit_sha": "working-tree",
-        "content_sha256": "4544deabc05bdd21155a864b713dc1373b90ffd3fa4572ffc53a15e9c2cc3037"
+        "content_sha256": "620fc28d204f2a14b3973b839e379a946b5366034a74df7c97d2c71a30130b03"
       }
     },
     {
