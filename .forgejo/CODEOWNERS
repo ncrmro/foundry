@@ -1,0 +1,14 @@
+# Code owners for Foundry (Forgejo regex CODEOWNERS + automerge policy).
+#
+# - Forgejo CODEOWNERS patterns are anchored regular expressions; when multiple
+#   lines match, Forgejo requests the UNION of matching owners.
+# - `main` requires 1 approval with `block_on_official_review_requests: true`
+#   and `dismiss_stale_approvals: true`.
+# - Never list multiple automated reviewers on a single line or they will all
+#   be required before automerge can proceed.
+
+# Default: single reviewer approval + passing Validate checks enables squash automerge.
+.* @vega
+
+# Policy, workflows, release files, scripts, and deploy manifests require human maintainer approval.
+^(CODEOWNERS|\.forgejo/.*|\.github/.*|AGENTS\.md|CHANGELOG\.md|package\.json|cliff\.toml|scripts/.*|compose/.*|config/.*|docs/runbooks/k8s/.*)$ @ncrmro

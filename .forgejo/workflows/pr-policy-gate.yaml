@@ -17,7 +17,7 @@ on:
 jobs:
   conventional-commits:
     name: conventional-commits
-    runs-on: self-hosted
+    runs-on: ${{ vars.CI_RUNNER || vars.AGENT_RUNNER || 'ubuntu-slim' }}
     steps:
       - name: Validate Conventional Commit title
         shell: sh
@@ -35,8 +35,11 @@ jobs:
   release-pins:
     name: release-pins
     needs: [conventional-commits]
-    runs-on: self-hosted
+    runs-on: ${{ vars.CI_RUNNER || vars.AGENT_RUNNER || 'ubuntu-slim' }}
     steps:
+      - uses: https://data.forgejo.org/actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
       - name: Validate every release URL and sha256 pin in sources.yaml
         shell: sh
         env:

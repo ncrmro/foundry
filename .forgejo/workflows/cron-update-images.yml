@@ -1,0 +1,213 @@
+name: Cron Update Images (containers/forgejo-job & vendor digests)
+
+on:
+  schedule:
+    - cron: '0 3 * * 0'
+  push:
+    branches: [main]
+    paths:
+      - containers/forgejo-job/**
+      - .forgejo/workflows/cron-update-images.yml
+  workflow_dispatch:
+
+concurrency:
+  group: foundry-cron-update-images
+  cancel-in-progress: false
+
+jobs:
+  build-forgejo-job:
+    # Requires a Docker daemon; do not allow vars.CI_RUNNER=ubuntu-slim to override.
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: https://data.forgejo.org/actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+
+      - name: Build containers/forgejo-job image
+        env:
+          IMAGE: git.ncrmro.com/ncrmro/containers/forgejo-job:${{ github.sha }}
+          DOCKER_BUILDKIT: '0'
+        run: |
+          set -euo pipefail
+          if ! docker build \
+            --label "org.opencontainers.image.revision=${{ github.sha }}" \
+            -f containers/forgejo-job/Containerfile \
+            -t "$IMAGE" \
+            containers/forgejo-job >build.log 2>&1; then
+            echo "=== ERRORS ==="
+            grep -iE "ERROR|failed|exit code|denied|no space|stale" build.log | tail -n 10 || true
+            echo "=== LAST 20 LINES ==="
+            tail -n 20 build.log
+            exit 1
+          fi
+          tail -n 15 build.log
+
+      - name: Verify image offline as UID 1000
+        env:
+          IMAGE: git.ncrmro.com/ncrmro/containers/forgejo-job:${{ github.sha }}
+        run: |
+          set -euo pipefail
+          docker run --rm -i --network=none "$IMAGE" sh -eu < containers/forgejo-job/verify.sh
+
+      - name: Push image to Forgejo registry
+        id: push
+        env:
+          IMAGE: git.ncrmro.com/ncrmro/containers/forgejo-job:${{ github.sha }}
+          MAIN_TAG: git.ncrmro.com/ncrmro/containers/forgejo-job:main
+          REGISTRY_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$REGISTRY_TOKEN" | docker login git.ncrmro.com -u "${{ github.actor }}" --password-stdin
+          docker tag "$IMAGE" "$MAIN_TAG"
+          docker push "$IMAGE"
+          docker push "$MAIN_TAG"
+          digest="$(docker inspect --format '{{index .RepoDigests 0}}' "$IMAGE")"
+          echo "Published: $digest"
+          printf 'digest=%s\n' "$digest" >> "$GITHUB_OUTPUT"
+
+      # Future container image signing stub (enable once Kyverno / Policy Controller
+      # verifies container signatures in-cluster). Must use a DEDICATED Transit key
+      # (`hashivault://foundry-container-signer`) and a `workflow_ref`-pinned OIDC role
+      # (`aud=openbao-foundry-container-sign`, allowing `push`, `workflow_dispatch`,
+      # and `schedule`), never the Flux manifest trust root `foundry-oci-signer`.
+      #
+      # - name: Sign published forgejo-job digest with OpenBao Transit KMS
+      #   if: ${{ vars.OPENBAO_ADDR != '' }}
+      #   run: |
+      #     cosign sign --yes --tlog-upload=false \
+      #       --key hashivault://foundry-container-signer "${{ steps.push.outputs.digest }}"
+
+  check-vendor-digests:
+    if: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-slim' }}
+    timeout-minutes: 15
+    env:
+      FORGEJO_SERVER_URL: ${{ github.server_url }}
+      TARGET_REPO: ${{ github.repository }}
+      PR_TOKEN: ${{ secrets.FOUNDRY_PR_TOKEN || github.token }}
+    steps:
+      - uses: https://data.forgejo.org/actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+
+      - name: Check upstream vendor image digests and update pins
+        run: |
+          set -euo pipefail
+          node <<'NODE'
+          const { execFileSync } = require('node:child_process');
+          const fs = require('node:fs');
+          const path = require('node:path');
+
+          const manifestPath = 'config/images.json';
+          const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+          const scanDirs = ['compose', 'docs/runbooks/k8s', 'examples'];
+          const changes = [];
+
+          function walkYaml(dir, acc = []) {
+            if (!fs.existsSync(dir)) return acc;
+            for (const entry of fs.readdirSync(dir)) {
+              if (entry === 'node_modules' || entry === '.git') continue;
+              const full = path.join(dir, entry);
+              const st = fs.statSync(full);
+              if (st.isDirectory()) walkYaml(full, acc);
+              else if (entry.endsWith('.yaml') || entry.endsWith('.yml')) acc.push(full);
+            }
+            return acc;
+          }
+
+          function resolveDigest(ref) {
+            try {
+              const out = execFileSync('crane', ['digest', ref], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+              if (/^sha256:[a-f0-9]{64}$/.test(out)) return out;
+            } catch {}
+            const raw = execFileSync(
+              'docker',
+              ['buildx', 'imagetools', 'inspect', '--format', '{{json .Manifest.Digest}}', ref],
+              { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }
+            ).trim();
+            const parsed = JSON.parse(raw);
+            if (!/^sha256:[a-f0-9]{64}$/.test(parsed)) {
+              throw new Error(`Unexpected digest for ${ref}: ${raw}`);
+            }
+            return parsed;
+          }
+
+          const yamlFiles = scanDirs.flatMap((d) => walkYaml(d));
+
+          for (const img of manifest.images) {
+            if ((img.policy || 'retag-only') !== 'retag-only') continue;
+            const ref = `${img.upstream_repo}:${img.upstream_tag}`;
+            const latestDigest = resolveDigest(ref);
+            if (latestDigest === img.digest) {
+              console.log(`unchanged: ${img.oci_path || img.name} (${img.digest})`);
+              continue;
+            }
+            const oldPinned = img.pinned_ref;
+            const newPinned = img.upstream_tag === 'latest' && !oldPinned.includes(':latest@')
+              ? `${img.upstream_repo}@${latestDigest}`
+              : `${img.upstream_repo}:${img.upstream_tag}@${latestDigest}`;
+
+            img.digest = latestDigest;
+            img.pinned_ref = newPinned;
+            changes.push({ name: img.oci_path || img.name, oldDigest: oldPinned.split('@')[1], newDigest: latestDigest });
+
+            for (const file of yamlFiles) {
+              const content = fs.readFileSync(file, 'utf8');
+              if (content.includes(oldPinned)) {
+                fs.writeFileSync(file, content.split(oldPinned).join(newPinned));
+              }
+            }
+            console.log(`updated: ${img.oci_path || img.name} -> ${latestDigest}`);
+          }
+
+          if (changes.length > 0) {
+            fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + '\n');
+            fs.writeFileSync(
+              '/tmp/vendor-digest-changes.md',
+              changes.map((c) => `- \`${c.name}\`: \`${c.oldDigest}\` -> \`${c.newDigest}\``).join('\n') + '\n'
+            );
+          }
+          NODE
+          node scripts/images-bom.mjs --check
+
+      - name: Open or update rolling chore/update-base-images PR
+        run: |
+          set -euo pipefail
+          if git diff --quiet; then
+            echo "All pinned vendor image digests are up to date."
+            exit 0
+          fi
+
+          API="${FORGEJO_SERVER_URL%/}/api/v1/repos/${TARGET_REPO}"
+          AUTH_HEADER="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$PR_TOKEN" | base64 | tr -d '\n')"
+          BRANCH="chore/update-base-images"
+
+          git config user.name "foundry-image-bot"
+          git config user.email "foundry-image-bot@noreply.local"
+          git checkout -B "$BRANCH"
+          git add config/images.json compose docs/runbooks/k8s examples
+          git commit -m "chore(images): update pinned vendor image digests"
+          git -c "http.${FORGEJO_SERVER_URL}/.extraheader=${AUTH_HEADER}" \
+            push -f "${FORGEJO_SERVER_URL%/}/${TARGET_REPO}.git" "HEAD:refs/heads/${BRANCH}"
+
+          CHANGES="$(cat /tmp/vendor-digest-changes.md)"
+          PR_TITLE="chore(images): update pinned vendor image digests"
+          printf -v PR_BODY '%s\n\n%s' \
+            "Automated weekly vendor image digest check (\`.forgejo/workflows/cron-update-images.yml\`)." \
+            "$CHANGES"
+
+          EXISTING="$(curl --fail --silent --show-error --max-time 20 \
+            -H "Authorization: token ${PR_TOKEN}" "${API}/pulls?state=open&limit=50" \
+            | node -e 'const prs = JSON.parse(require("fs").readFileSync(0,"utf8")); const hit = prs.find(p => p.head?.ref === "chore/update-base-images" && p.base?.ref === "main"); if (hit) process.stdout.write(String(hit.number));')"
+
+          payload="$(node -e 'process.stdout.write(JSON.stringify({title:process.argv[1],body:process.argv[2],head:"chore/update-base-images",base:"main"}))' "$PR_TITLE" "$PR_BODY")"
+          if [ -n "$EXISTING" ]; then
+            curl --fail --silent --show-error --max-time 20 -X PATCH \
+              -H "Authorization: token ${PR_TOKEN}" \
+              -H "Content-Type: application/json" \
+              "${API}/pulls/${EXISTING}" -d "$payload" >/dev/null
+          else
+            curl --fail --silent --show-error --max-time 20 -X POST \
+              -H "Authorization: token ${PR_TOKEN}" \
+              -H "Content-Type: application/json" \
+              "${API}/pulls" -d "$payload" >/dev/null
+          fi

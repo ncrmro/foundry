@@ -1,11 +1,25 @@
 {
-  "schema_version": "foundry-images-v1",
-  "policy": "retag-only",
-  "ghcr_convention": "ghcr.io/<owner>/foundry/<upstream-registry>/<upstream-path>:<tag>@<digest>",
+  "schema_version": "foundry-images-v2",
+  "policy": "retag-only-vendor+first-party-containers",
+  "oci_taxonomy": {
+    "containers": "first-party",
+    "vendor": "retag-only",
+    "charts": "helm-oci",
+    "actions": "forgejo-actions"
+  },
+  "registry_convention": {
+    "forgejo": "git.ncrmro.com/<owner>/<bucket>/<name>:<tag>",
+    "ghcr": "ghcr.io/<owner>/foundry/<bucket>/<name>:<tag>@<digest>"
+  },
+  "ghcr_convention": "ghcr.io/<owner>/foundry/<bucket>/<name>:<tag>@<digest>",
+  "default_owner": "ncrmro",
   "default_ghcr_owner": "ncrmro",
   "images": [
     {
       "name": "forgejo-k8s",
+      "bucket": "vendor",
+      "oci_path": "vendor/forgejo-k8s",
+      "policy": "retag-only",
       "role": "forgejo-k8s",
       "upstream": "codeberg.org/forgejo/forgejo:17.0.2-rootless",
       "upstream_repo": "codeberg.org/forgejo/forgejo",
@@ -15,6 +29,9 @@
     },
     {
       "name": "forgejo-compose",
+      "bucket": "vendor",
+      "oci_path": "vendor/forgejo-compose",
+      "policy": "retag-only",
       "role": "forgejo-compose",
       "upstream": "codeberg.org/forgejo/forgejo:17.0.2",
       "upstream_repo": "codeberg.org/forgejo/forgejo",
@@ -24,6 +41,9 @@
     },
     {
       "name": "rustfs",
+      "bucket": "vendor",
+      "oci_path": "vendor/rustfs",
+      "policy": "retag-only",
       "role": "rustfs",
       "upstream": "docker.io/rustfs/rustfs",
       "upstream_repo": "docker.io/rustfs/rustfs",
@@ -33,6 +53,9 @@
     },
     {
       "name": "node",
+      "bucket": "vendor",
+      "oci_path": "vendor/node",
+      "policy": "retag-only",
       "role": "reconciler-runtime",
       "upstream": "docker.io/library/node:22-alpine",
       "upstream_repo": "docker.io/library/node",
@@ -42,6 +65,9 @@
     },
     {
       "name": "runner",
+      "bucket": "vendor",
+      "oci_path": "vendor/runner",
+      "policy": "retag-only",
       "role": "forgejo-runner-compose",
       "upstream": "data.forgejo.org/forgejo/runner:13.0.0",
       "upstream_repo": "data.forgejo.org/forgejo/runner",
@@ -51,12 +77,40 @@
     },
     {
       "name": "registry",
+      "bucket": "vendor",
+      "oci_path": "vendor/registry",
+      "policy": "retag-only",
       "role": "oci-mirror-compose",
       "upstream": "docker.io/library/registry:3.0.0",
       "upstream_repo": "docker.io/library/registry",
       "upstream_tag": "3.0.0",
       "digest": "sha256:6c5666b861f3505b116bb9aa9b25175e71210414bd010d92035ff64018f9457e",
       "pinned_ref": "docker.io/library/registry:3.0.0@sha256:6c5666b861f3505b116bb9aa9b25175e71210414bd010d92035ff64018f9457e"
+    },
+    {
+      "name": "forgejo-job",
+      "bucket": "containers",
+      "oci_path": "containers/forgejo-job",
+      "policy": "first-party",
+      "role": "forgejo-actions-job-container",
+      "source_dir": "containers/forgejo-job",
+      "containerfile": "containers/forgejo-job/Containerfile",
+      "target_repo": "git.ncrmro.com/ncrmro/containers/forgejo-job",
+      "tags": [
+        "main"
+      ]
+    },
+    {
+      "name": "forgejo-runner-k8s-pilot",
+      "bucket": "containers",
+      "oci_path": "containers/forgejo-runner-k8s-pilot",
+      "policy": "first-party",
+      "role": "forgejo-runner-k8s-pilot",
+      "source_repo": "https://git.ncrmro.com/ncrmro/forgejo-runner-k8s-pilot",
+      "target_repo": "git.ncrmro.com/ncrmro/containers/forgejo-runner-k8s-pilot",
+      "tags": [
+        "main"
+      ]
     }
   ]
 }

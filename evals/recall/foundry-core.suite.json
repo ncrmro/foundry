@@ -47,9 +47,9 @@
       ],
       "source_of_truth": {
         "repo": "ncrmro/foundry",
-        "path": "README.md",
-        "commit_sha": "4d86c6c1e55d5649d545eea87cdaee588435a4df",
-        "content_sha256": "a9868d15a0eccfea3ca1be07421d1c217b765cd24fa22b6a5fd2059930348f74"
+        "path": "e2e/src/env.ts",
+        "commit_sha": "8fee0c261b83c6e3778c9029c7bfa42c8cae907a",
+        "content_sha256": "1acf70a2c30fdcd298f22ace76e705bb99042fb7183c2223789ff540455373af"
       }
     },
     {
@@ -143,9 +143,9 @@
       ],
       "source_of_truth": {
         "repo": "ncrmro/foundry",
-        "path": "README.md",
-        "commit_sha": "4d86c6c1e55d5649d545eea87cdaee588435a4df",
-        "content_sha256": "a9868d15a0eccfea3ca1be07421d1c217b765cd24fa22b6a5fd2059930348f74"
+        "path": "scripts/validate-atif.mjs",
+        "commit_sha": "b636ba1713ac26fc16f6acde4ffc5d8c12c48e20",
+        "content_sha256": "cb73617e48316acb1479f21874427c05bdc901c01f157dd4bdd45ff98313bb29"
       }
     },
     {
@@ -206,17 +206,17 @@
       "source_of_truth": {
         "repo": "ncrmro/foundry",
         "path": "docs/runbooks/openbao-github-integration.md",
-        "commit_sha": "4d86c6c1e55d5649d545eea87cdaee588435a4df",
-        "content_sha256": "dda4806443d06bc1caffdc8cbf7fd896188f453452625bf877252cd1faf5d1d7"
+        "commit_sha": "3de9a03ebded6705534575d80c6bebb9b46d72bd",
+        "content_sha256": "daeb397ade2cb312b34cb69754d5a76e7f7350509c606b01b4e830591750420f"
       }
     },
     {
       "eval_item_id": "EV-0200.G",
       "case_type": "recall",
       "split": "dev",
-      "prompt": "What OpenBao KV path stores Foundry's unified GitHub PAT/App and webhook credentials, and what are the two valid auth_mode values? Return JSON {\"kv_path\": string, \"auth_modes\": string[], \"abstained\": false}.",
+      "prompt": "What OpenBao KV path stores Foundry's outbound GitHub PAT/App credentials, and what are the two valid auth_mode values? Return JSON {\"kv_path\": string, \"auth_modes\": string[], \"abstained\": false}.",
       "oracle_response": {
-        "kv_path": "platform/foundry-github",
+        "kv_path": "apps/foundry/github-mirror",
         "auth_modes": [
           "pat",
           "app"
@@ -227,7 +227,7 @@
         {
           "type": "regex",
           "path": "$.kv_path",
-          "value": "(secret/data/)?platform/foundry-github$"
+          "value": "(secret/data/)?apps/foundry/github-mirror$"
         },
         {
           "type": "json_equals",
@@ -238,8 +238,8 @@
       "source_of_truth": {
         "repo": "ncrmro/foundry",
         "path": "docs/runbooks/openbao-github-integration.md",
-        "commit_sha": "4d86c6c1e55d5649d545eea87cdaee588435a4df",
-        "content_sha256": "dda4806443d06bc1caffdc8cbf7fd896188f453452625bf877252cd1faf5d1d7"
+        "commit_sha": "3de9a03ebded6705534575d80c6bebb9b46d72bd",
+        "content_sha256": "daeb397ade2cb312b34cb69754d5a76e7f7350509c606b01b4e830591750420f"
       }
     },
     {
@@ -278,8 +278,8 @@
       "source_of_truth": {
         "repo": "ncrmro/foundry",
         "path": "docs/runbooks/openbao-github-integration.md",
-        "commit_sha": "4d86c6c1e55d5649d545eea87cdaee588435a4df",
-        "content_sha256": "dda4806443d06bc1caffdc8cbf7fd896188f453452625bf877252cd1faf5d1d7"
+        "commit_sha": "3de9a03ebded6705534575d80c6bebb9b46d72bd",
+        "content_sha256": "daeb397ade2cb312b34cb69754d5a76e7f7350509c606b01b4e830591750420f"
       }
     },
     {
@@ -318,8 +318,8 @@
       "source_of_truth": {
         "repo": "ncrmro/foundry",
         "path": "docs/runbooks/openbao-github-integration.md",
-        "commit_sha": "4d86c6c1e55d5649d545eea87cdaee588435a4df",
-        "content_sha256": "dda4806443d06bc1caffdc8cbf7fd896188f453452625bf877252cd1faf5d1d7"
+        "commit_sha": "3de9a03ebded6705534575d80c6bebb9b46d72bd",
+        "content_sha256": "daeb397ade2cb312b34cb69754d5a76e7f7350509c606b01b4e830591750420f"
       }
     },
     {
@@ -366,8 +366,8 @@
       "source_of_truth": {
         "repo": "ncrmro/foundry",
         "path": "docs/storage.md",
-        "commit_sha": "4d86c6c1e55d5649d545eea87cdaee588435a4df",
-        "content_sha256": "47cfdebf9b1a7cc2fdc7d41ac4863a7ef046295c1fe52457329dec8d96c0c4b4"
+        "commit_sha": "3f074c0c83b4f699af14218f16c5778d5129cfda",
+        "content_sha256": "a23c5f6eacbcd509b1140fb930c99908ac251bba39a20423d72adb1e24781af2"
       }
     },
     {
@@ -408,7 +408,7 @@
       "eval_item_id": "EV-0200.L",
       "case_type": "recall",
       "split": "held_out",
-      "prompt": "In Foundry's local hermetic workflow loop, which command executes all 5 LCD Actions workflows offline and validates emitted ATIF-v1.8 artifacts? Return JSON {\"command\": string, \"abstained\": false}.",
+      "prompt": "In Foundry's local hermetic workflow loop, which command executes the LCD Actions workflow suite offline and validates emitted ATIF-v1.8 artifacts? Return JSON {\"command\": string, \"abstained\": false}.",
       "oracle_response": {
         "command": "pnpm act:all",
         "abstained": false
@@ -427,9 +427,9 @@
       ],
       "source_of_truth": {
         "repo": "ncrmro/foundry",
-        "path": "README.md",
-        "commit_sha": "4d86c6c1e55d5649d545eea87cdaee588435a4df",
-        "content_sha256": "a9868d15a0eccfea3ca1be07421d1c217b765cd24fa22b6a5fd2059930348f74"
+        "path": "docs/action-platforms.md",
+        "commit_sha": "d5e9608d129817de7ef6a1ca745b3d1c9a659a97",
+        "content_sha256": "53fdd26cab3d6f383e39345c5f04392149e7fd321f7373b4e1b633ea583c26a6"
       }
     },
     {
@@ -456,8 +456,8 @@
       "source_of_truth": {
         "repo": "ncrmro/foundry",
         "path": "docs/runbooks/openbao-github-integration.md",
-        "commit_sha": "4d86c6c1e55d5649d545eea87cdaee588435a4df",
-        "content_sha256": "dda4806443d06bc1caffdc8cbf7fd896188f453452625bf877252cd1faf5d1d7"
+        "commit_sha": "3de9a03ebded6705534575d80c6bebb9b46d72bd",
+        "content_sha256": "daeb397ade2cb312b34cb69754d5a76e7f7350509c606b01b4e830591750420f"
       }
     },
     {
@@ -484,8 +484,8 @@
       "source_of_truth": {
         "repo": "ncrmro/foundry",
         "path": "docs/runbooks/openbao-github-integration.md",
-        "commit_sha": "4d86c6c1e55d5649d545eea87cdaee588435a4df",
-        "content_sha256": "dda4806443d06bc1caffdc8cbf7fd896188f453452625bf877252cd1faf5d1d7"
+        "commit_sha": "3de9a03ebded6705534575d80c6bebb9b46d72bd",
+        "content_sha256": "daeb397ade2cb312b34cb69754d5a76e7f7350509c606b01b4e830591750420f"
       }
     },
     {
@@ -507,8 +507,8 @@
       "source_of_truth": {
         "repo": "ncrmro/foundry",
         "path": "README.md",
-        "commit_sha": "4d86c6c1e55d5649d545eea87cdaee588435a4df",
-        "content_sha256": "a9868d15a0eccfea3ca1be07421d1c217b765cd24fa22b6a5fd2059930348f74"
+        "commit_sha": "a5c18bddf43b1604ffbb033b1300b1ca21faced2",
+        "content_sha256": "c35a0f026cb00337ae7ae5ce389e0a48ffb6f81108ec06394a38e018375e0a8e"
       }
     },
     {
@@ -530,8 +530,8 @@
       "source_of_truth": {
         "repo": "ncrmro/foundry",
         "path": "README.md",
-        "commit_sha": "4d86c6c1e55d5649d545eea87cdaee588435a4df",
-        "content_sha256": "a9868d15a0eccfea3ca1be07421d1c217b765cd24fa22b6a5fd2059930348f74"
+        "commit_sha": "a5c18bddf43b1604ffbb033b1300b1ca21faced2",
+        "content_sha256": "c35a0f026cb00337ae7ae5ce389e0a48ffb6f81108ec06394a38e018375e0a8e"
       }
     }
   ]

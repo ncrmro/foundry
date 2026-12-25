@@ -57,6 +57,23 @@ defaults:
   # `--mode reconcile` opens/updates a PR (`chore/foundry-reconcile-workflow-pins`).
   pinned_workflows:
     "example-org/foundry-actions/.forgejo/workflows/mirror-github.yaml": "0123456789abcdef0123456789abcdef01234567"
+  allowed_workflows: [agent, validate, release, "cron-*"]
+  prune_disallowed_workflows: false
+  reconcile_workflow_files: false
+  fail_on_drift_warnings: false
+  workflow_concurrency:
+    validate:
+      group: "validate-${{ forgejo.event.pull_request.number || forgejo.ref }}"
+      cancel-in-progress: true
+    release:
+      group: "release-${{ forgejo.ref_name }}"
+      cancel-in-progress: false
+    agent:
+      group: "agent-${{ forgejo.event.inputs.target_number || forgejo.event.issue.number || forgejo.event.pull_request.number || forgejo.ref }}"
+      cancel-in-progress: false
+    "cron-*":
+      group: "cron-${{ forgejo.workflow }}-${{ forgejo.ref }}"
+      cancel-in-progress: false
   branch_protection:
     branch_name: main
     enable_push: true

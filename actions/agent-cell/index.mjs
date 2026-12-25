@@ -15,44 +15,42 @@ export const sanitizeCellId = (raw) => String(raw).replace(/[^a-zA-Z0-9._-]+/g, 
  */
 export async function searchDuckDuckGo(opts) {
   const query = String(opts.query ?? "").trim();
-  if (!query || !opts.mcpUrl) return [];
+  if (!query || !opts.mcpUrl) throw new Error("Search requires a query and ddg_mcp_url.");
   const maxResults = Math.max(1, Math.min(10, Number(opts.maxResults) || 5));
   const fetchImpl = opts.fetchImpl ?? fetch;
 
-  const res = await fetchWithRetry(
-    opts.mcpUrl,
-    {
-      method: "POST",
-      headers: { "content-type": "application/json", accept: "application/json" },
-      body: JSON.stringify({
-        jsonrpc: "2.0",
-        id: 1,
-        method: "tools/call",
-        params: { name: "search", arguments: { query, max_results: maxResults } },
-      }),
-    },
-    { fetchImpl, maxRetries: 2, baseDelayMs: 300 },
-  );
-  if (!res.ok) throw new Error(`Search MCP request failed (HTTP ${res.status}).`);
-  /** @type {any} */
-  const data = await res.json();
-  const text = String(data?.result?.content?.[0]?.text ?? "[]");
-  try {
-    const arr = JSON.parse(text);
-    if (Array.isArray(arr)) {
-      return arr
-        .slice(0, maxResults)
-        .map((r) => ({
-          title: String(r?.title ?? ""),
-          url: String(r?.url ?? r?.href ?? ""),
-          snippet: String(r?.snippet ?? r?.body ?? ""),
-        }))
-        .filter((r) => /^https?:\/\//.test(r.url));
-    }
-  } catch {
-    return [];
+  // DDGS auto can return only engine-relative redirects. Never cite those paths.
+  for (const backend of ["auto", "bing"]) {
+    const res = await fetchWithRetry(
+      opts.mcpUrl,
+      {
+        method: "POST",
+        headers: { "content-type": "application/json", accept: "application/json, text/event-stream" },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "tools/call",
+          params: { name: "search_text", arguments: { query, max_results: maxResults, backend } },
+        }),
+      },
+      { fetchImpl, maxRetries: 2, baseDelayMs: 300 },
+    );
+    if (!res.ok) throw new Error(`Search MCP request failed (HTTP ${res.status}).`);
+    /** @type {any} */
+    const data = await res.json();
+    if (data?.error || data?.result?.isError) throw new Error("Search MCP tool failed.");
+    const rows = data?.result?.structuredContent?.result ??
+      data?.result?.content?.flatMap((/** @type {any} */ block) => JSON.parse(block.text));
+    if (!Array.isArray(rows)) throw new Error("Invalid search MCP response.");
+    const results = rows.map((r) => ({
+      title: String(r?.title ?? ""),
+      url: String(r?.url ?? r?.href ?? ""),
+      snippet: String(r?.snippet ?? r?.body ?? ""),
+    })).filter((r) => /^https?:\/\//.test(r.url)).slice(0, maxResults);
+    if (results.length) return results;
+    if (!rows.length) break;
   }
-  return [];
+  throw new Error("Search MCP returned no usable URLs.");
 }
 
 /**

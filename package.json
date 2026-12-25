@@ -20,7 +20,7 @@
     "validate:adversarial-review": "node scripts/validate-adversarial-review.mjs examples/usecases/n2k-air-quality-enclosure/adversarial-review-*.json",
     "validate:usecases": "node scripts/validate-usecases.mjs",
     "workflows:check": "node scripts/check-workflows.mjs",
-    "test:actions": "node --test actions/s3-raw-artifact/index.test.mjs actions/pages-publish/index.test.mjs actions/agent-cell/index.test.mjs actions/map-reduce/plan/index.test.mjs actions/map-reduce/reduce/index.test.mjs actions/n2k-preflight/index.test.mjs actions/adversarial-review/index.test.mjs",
+    "test:actions": "node --test actions/s3-raw-artifact/index.test.mjs actions/pages-publish/index.test.mjs actions/agent-cell/index.test.mjs actions/map-reduce/plan/index.test.mjs actions/map-reduce/reduce/index.test.mjs actions/n2k-preflight/index.test.mjs actions/adversarial-review/index.test.mjs scripts/reconcile-repos.test.mjs",
     "test:n2k": "node --test examples/usecases/n2k-air-quality-enclosure/demo-n2k-dag.test.mjs evals/n2k/n2k-eval.test.mjs",
     "eval:recall": "node --test evals/recall/recall.test.mjs",
     "act:deep": "./scripts/run-act.sh deep-research",

@@ -10,6 +10,7 @@
       }
     },
     "release": {
+      "extra_allowed_workflows": ["pr-policy-gate"],
       "file_refs": {
         ".forgejo/workflows/pr-policy-gate.yaml": "pr-policy-gate.yaml"
       },
@@ -55,6 +56,28 @@
     "private": false,
     "default_branch": "main",
     "has_actions": true,
+    "allowed_workflows": ["agent", "validate", "release", "cron-*"],
+    "prune_disallowed_workflows": false,
+    "reconcile_workflow_files": false,
+    "fail_on_drift_warnings": false,
+    "workflow_concurrency": {
+      "validate": {
+        "group": "validate-${{ forgejo.event.pull_request.number || forgejo.ref }}",
+        "cancel-in-progress": true
+      },
+      "release": {
+        "group": "release-${{ forgejo.ref_name }}",
+        "cancel-in-progress": false
+      },
+      "agent": {
+        "group": "agent-${{ forgejo.event.inputs.target_number || forgejo.event.issue.number || forgejo.event.pull_request.number || forgejo.ref }}",
+        "cancel-in-progress": false
+      },
+      "cron-*": {
+        "group": "cron-${{ forgejo.workflow }}-${{ forgejo.ref }}",
+        "cancel-in-progress": false
+      }
+    },
     "branch_protection": {
       "branch_name": "main",
       "enable_push": true,
@@ -126,6 +149,12 @@
         ".forgejo/ISSUE_TEMPLATE/wiki-entry.yaml": "name: Wiki Entry Proposal\ndescription: Propose or update a knowledge-base article in the Foundry wiki\ntitle: \"[Wiki]: \"\nlabels: [\"wiki\", \"documentation\"]\nbody:\n  - type: input\n    id: topic\n    attributes:\n      label: Topic / Page Slug\n      placeholder: e.g. runbooks/forgejo-actions\n    validations:\n      required: true\n  - type: dropdown\n    id: category\n    attributes:\n      label: Knowledge Category\n      options:\n        - Runbook\n        - Architecture\n        - Onboarding\n        - Reference\n    validations:\n      required: true\n  - type: textarea\n    id: summary\n    attributes:\n      label: Summary & Key Takeaways\n      placeholder: Concise summary of the documentation change\n    validations:\n      required: true\n",
         "src/legacy-unused.js": "// @foundry-reaper: dead-code\n// Deprecated helper seeded for scheduled/manual Code Reaper cleanup verification.\nexport function deprecatedNoop() {\n  return null;\n}\n"
       },
+      "extra_allowed_workflows": [
+        "code-reaper",
+        "map-reduce",
+        "pages-publish",
+        "repos-audit"
+      ],
       "file_refs": {
         ".forgejo/workflows/code-reaper.yaml": "code-reaper.yaml",
         ".forgejo/workflows/map-reduce.yaml": "map-reduce.yaml",
@@ -158,6 +187,14 @@
         ".forgejo/ISSUE_TEMPLATE/deep-research.yaml": "name: Deep Research (3-Stage DAG)\ndescription: Launch the 3-stage Deep Research map-reduce DAG (plan -> evidence fan-out -> synthesize) with ATIF-v1.8 evidence\ntitle: \"RQ [Deep]: \"\nlabels: [\"research-question\", \"dag:deep-research\"]\nbody:\n  - type: textarea\n    id: question\n    attributes:\n      label: Research Question\n      placeholder: What architectural or empirical question requires multi-subquestion evidence?\n    validations:\n      required: true\n  - type: dropdown\n    id: data_boundary\n    attributes:\n      label: Data Boundary\n      options:\n        - self-hosted-only\n        - sanitized-external-ok\n    validations:\n      required: true\n  - type: textarea\n    id: acceptance\n    attributes:\n      label: Done When (Acceptance Criteria)\n      placeholder: Reproducible artifacts, ATIF-v1.8 trajectory, and human review criteria\n    validations:\n      required: true\n",
         ".forgejo/ISSUE_TEMPLATE/contemporary-research.yaml": "name: Contemporary Research (2-Stage Brief)\ndescription: Launch the fast 2-stage Contemporary Research DAG (scan -> brief) with ATIF-v1.8 evidence\ntitle: \"RQ [Contemporary]: \"\nlabels: [\"research-question\", \"dag:contemporary-research\"]\nbody:\n  - type: textarea\n    id: question\n    attributes:\n      label: Contemporary Question\n      placeholder: What current ecosystem or tooling question needs a rapid landscape brief?\n    validations:\n      required: true\n  - type: dropdown\n    id: data_boundary\n    attributes:\n      label: Data Boundary\n      options:\n        - sanitized-external-ok\n        - self-hosted-only\n    validations:\n      required: true\n  - type: textarea\n    id: acceptance\n    attributes:\n      label: Done When (Acceptance Criteria)\n      placeholder: Concise brief, ATIF-v1.8 trajectory, and human review criteria\n    validations:\n      required: true\n"
       },
+      "extra_allowed_workflows": [
+        "research-dag",
+        "agent-intake",
+        "adversarial-prompt-review",
+        "pages-publish",
+        "buildx-oci",
+        "nix-build-and-cache"
+      ],
       "file_refs": {
         ".forgejo/workflows/research-dag.yaml": "research-dag.yaml",
         ".forgejo/workflows/agent-intake.yaml": "agent-intake.yaml",

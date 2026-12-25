@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 /**
- * Retag-only image digest verifier, GHCR mirror helper, and per-release BOM generator.
+ * OCI image digest verifier, mirror helper, and per-release BOM generator.
+ * Supports both retag-only vendor images (`vendor/<name>`) and first-party
+ * built images (`containers/<name>`) under the 4-bucket OCI taxonomy.
  *
  * Usage:
  *   node scripts/images-bom.mjs --check
@@ -9,13 +11,14 @@
  */
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const MANIFEST_PATH = join(ROOT, 'config/images.json');
 const SCAN_DIRS = ['compose', 'docs/runbooks/k8s', 'examples'];
+const DIGEST_RE = /^sha256:[a-f0-9]{64}$/;
 
 function parseArgs(argv) {
   const opts = { check: false, bom: false, mirror: false, attest: false, dryRun: false, release: null, owner: null, out: null };
@@ -44,9 +47,75 @@ function walkYaml(dir, acc = []) {
   return acc;
 }
 
-function runCheck(manifest) {
-  const allowed = new Set(manifest.images.map((i) => i.pinned_ref));
+function imagePolicy(img) {
+  return img.policy || 'retag-only';
+}
+
+function imageOciPath(img) {
+  if (img.oci_path) return img.oci_path;
+  const bucket = img.bucket || (imagePolicy(img) === 'first-party' ? 'containers' : 'vendor');
+  return `${bucket}/${img.name}`;
+}
+
+function validateManifest(manifest) {
   const errors = [];
+  const seenNames = new Set();
+  const seenPaths = new Set();
+  for (const img of manifest.images || []) {
+    const policy = imagePolicy(img);
+    const ociPath = imageOciPath(img);
+    if (!img.name) {
+      errors.push('config/images.json: image entry missing name');
+      continue;
+    }
+    if (seenNames.has(img.name)) {
+      errors.push(`config/images.json: duplicate image name '${img.name}'`);
+    }
+    seenNames.add(img.name);
+    if (seenPaths.has(ociPath)) {
+      errors.push(`config/images.json: duplicate oci_path '${ociPath}'`);
+    }
+    seenPaths.add(ociPath);
+
+    if (policy === 'retag-only') {
+      if (!ociPath.startsWith('vendor/')) {
+        errors.push(`config/images.json: retag-only image '${img.name}' must use vendor/<name> oci_path (got '${ociPath}')`);
+      }
+      if (!img.upstream_repo || !img.upstream_tag) {
+        errors.push(`config/images.json: retag-only image '${img.name}' must declare upstream_repo and upstream_tag`);
+      }
+      if (!img.digest || !DIGEST_RE.test(img.digest)) {
+        errors.push(`config/images.json: retag-only image '${img.name}' has invalid digest '${img.digest || ''}'`);
+      }
+      if (!img.pinned_ref || !img.pinned_ref.includes(`@${img.digest}`)) {
+        errors.push(`config/images.json: retag-only image '${img.name}' pinned_ref must include '@${img.digest}'`);
+      }
+    } else if (policy === 'first-party') {
+      if (!ociPath.startsWith('containers/')) {
+        errors.push(`config/images.json: first-party image '${img.name}' must use containers/<name> oci_path (got '${ociPath}')`);
+      }
+      if (!img.target_repo) {
+        errors.push(`config/images.json: first-party image '${img.name}' must declare target_repo`);
+      }
+      if (img.source_dir && !existsSync(join(ROOT, img.source_dir))) {
+        errors.push(`config/images.json: first-party image '${img.name}' source_dir '${img.source_dir}' does not exist`);
+      }
+      if (img.containerfile && !existsSync(join(ROOT, img.containerfile))) {
+        errors.push(`config/images.json: first-party image '${img.name}' containerfile '${img.containerfile}' does not exist`);
+      }
+      if (img.digest && !DIGEST_RE.test(img.digest)) {
+        errors.push(`config/images.json: first-party image '${img.name}' has invalid digest '${img.digest}'`);
+      }
+    } else {
+      errors.push(`config/images.json: image '${img.name}' has unsupported policy '${policy}'`);
+    }
+  }
+  return errors;
+}
+
+function runCheck(manifest) {
+  const errors = validateManifest(manifest);
+  const allowed = new Set(manifest.images.map((i) => i.pinned_ref).filter(Boolean));
   let checked = 0;
   for (const relDir of SCAN_DIRS) {
     const absDir = join(ROOT, relDir);
@@ -70,7 +139,11 @@ function runCheck(manifest) {
     console.error('Image pinning check FAILED:\n' + errors.map((e) => `  - ${e}`).join('\n'));
     process.exit(1);
   }
-  console.log(`images:check passed (${checked} image refs verified against config/images.json; 0 floating tags)`);
+  const vendorCount = manifest.images.filter((i) => imagePolicy(i) === 'retag-only').length;
+  const firstPartyCount = manifest.images.filter((i) => imagePolicy(i) === 'first-party').length;
+  console.log(
+    `images:check passed (${checked} image refs verified against config/images.json; ${vendorCount} retag-only vendor, ${firstPartyCount} first-party containers; 0 floating tags)`
+  );
 }
 
 function gitSha() {
@@ -84,19 +157,49 @@ function gitSha() {
 function buildBom(manifest, releaseTag, owner) {
   const pkg = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8'));
   const rel = releaseTag || `v${pkg.version}`;
-  const ghcrOwner = owner || manifest.default_ghcr_owner;
+  const ghcrOwner = owner || manifest.default_ghcr_owner || manifest.default_owner || 'ncrmro';
   const sha = gitSha();
 
   const entries = manifest.images.map((img) => {
-    const ghcrPath = `ghcr.io/${ghcrOwner}/foundry/${img.upstream_repo}`;
+    const policy = imagePolicy(img);
+    const ociPath = imageOciPath(img);
+    const bucket = img.bucket || (policy === 'first-party' ? 'containers' : 'vendor');
+    const ghcrPath = `ghcr.io/${ghcrOwner}/foundry/${ociPath}`;
+
+    if (policy === 'first-party') {
+      const targetTag = (img.tags && img.tags[0]) || 'main';
+      const forgejoTagRef = `${img.target_repo}:${targetTag}`;
+      const ghcrTagRef = `${ghcrPath}:${rel}`;
+      return {
+        name: img.name,
+        bucket,
+        oci_path: ociPath,
+        role: img.role,
+        policy: 'first-party',
+        source_dir: img.source_dir || null,
+        source_repo: img.source_repo || null,
+        containerfile: img.containerfile || null,
+        target_repo: img.target_repo,
+        forgejo_tag_ref: forgejoTagRef,
+        digest: img.digest || null,
+        pinned_ref: img.pinned_ref || null,
+        ghcr_tag_ref: ghcrTagRef,
+        ghcr_pinned_ref: img.digest ? `${ghcrTagRef}@${img.digest}` : null,
+      };
+    }
+
     const ghcrTag = img.upstream_tag === 'latest' ? rel : img.upstream_tag;
     const ghcrRef = `${ghcrPath}:${ghcrTag}@${img.digest}`;
+    const forgejoTagRef = `git.ncrmro.com/${ghcrOwner}/${ociPath}:${ghcrTag}`;
     return {
       name: img.name,
+      bucket,
+      oci_path: ociPath,
       role: img.role,
       policy: 'retag-only',
       upstream_ref: img.pinned_ref,
       digest: img.digest,
+      forgejo_tag_ref: forgejoTagRef,
       ghcr_tag_ref: `${ghcrPath}:${ghcrTag}`,
       ghcr_pinned_ref: ghcrRef,
       kustomize_override: {
@@ -108,8 +211,8 @@ function buildBom(manifest, releaseTag, owner) {
   });
 
   return {
-    schema_version: 'foundry-images-bom-v1',
-    policy: 'retag-only',
+    schema_version: 'foundry-images-bom-v2',
+    policy: manifest.policy || 'retag-only-vendor+first-party-containers',
     release: rel,
     source_commit: sha,
     generated_at: new Date().toISOString(),
@@ -120,6 +223,10 @@ function buildBom(manifest, releaseTag, owner) {
 
 function runMirror(bom, opts) {
   for (const img of bom.images) {
+    if (img.policy !== 'retag-only') {
+      console.log(`[images-bom:mirror] skipping first-party image '${img.oci_path}' (built and pushed via cron-update-images.yml)`);
+      continue;
+    }
     const copyArgs = ['copy', img.upstream_ref, img.ghcr_tag_ref];
     if (opts.dryRun) {
       console.log(`[dry-run] crane ${copyArgs.join(' ')}`);
@@ -145,7 +252,7 @@ function runMirror(bom, opts) {
       if (opts.dryRun) {
         console.log(`[dry-run] cosign ${cosignArgs.join(' ')} <<< '${pred}'`);
       } else if (!cosignKey) {
-        console.log(`[images-bom:attest] STUB: set COSIGN_KEY (e.g. hashivault://foundry-ci-signer) to sign ${img.ghcr_pinned_ref} privately from Forgejo Actions, or use .github/workflows/release-images-bom.yml (actions/attest@v4) on GitHub.`);
+        console.log(`[images-bom:attest] STUB: set COSIGN_KEY (e.g. hashivault://foundry-container-signer) to sign ${img.ghcr_pinned_ref} privately from Forgejo Actions.`);
       } else {
         execFileSync('cosign', cosignArgs, { input: pred, stdio: ['pipe', 'inherit', 'inherit'] });
       }
