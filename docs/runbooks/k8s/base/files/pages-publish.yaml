@@ -1,14 +1,22 @@
 name: Pages Publish (Single-Bucket RustFS)
 
-# Lowest-Common-Denominator (LCD) static Pages publisher:
+# Lowest-Common-Denominator (LCD) static Pages & PR preview publisher:
 #   - Publishes raw, uncompressed files (`ASSET_COMPRESS_TEXT=none`) to single bucket `foundry`
 #     under `pages/<owner>/<repo>/{site,branch,pr,runs}/` or `pages/tmp/<slug>/`
-#   - ZFS compresses on disk; downstream Envoy Gateway + OIDC negotiates zstd/br/gzip on read
-#   - Posts a Forgejo Commit Status (`foundry/pages`) linking directly to the rendered page
+#   - Supports `action=delete` for ephemeral PR/branch/tmp cleanup (`pull_request: [closed]`)
+#   - Delegates Forgejo Commit Status (`foundry/pages`), bot-authored sticky PR comment
+#     (`<!-- foundry-preview -->`), and ATIF-v1.8 trace to `scripts/pr-preview-feedback.mjs`
 
 on:
   workflow_dispatch:
     inputs:
+      action:
+        description: Operation (publish or delete)
+        type: choice
+        default: publish
+        options:
+          - publish
+          - delete
       source_dir:
         description: Local directory to publish
         type: string
@@ -27,19 +35,42 @@ on:
         description: Branch name, PR number, run ID, or tmp slug (required unless kind=site)
         type: string
         default: ""
+      pr_number:
+        description: Optional PR number for sticky preview comment upsert
+        type: string
+        default: ""
+      commit_sha:
+        description: Optional commit SHA override (defaults to github.sha)
+        type: string
+        default: ""
+      screenshot_urls:
+        description: Optional comma-separated screenshot URLs to embed in the sticky PR comment
+        type: string
+        default: ""
+      runner:
+        description: Runner label override (defaults to vars.CI_RUNNER or self-hosted)
+        type: string
+        default: "self-hosted"
 
 jobs:
   publish:
     name: "Publish Static Pages to foundry/pages/*"
-    runs-on: self-hosted
+    runs-on: ${{ inputs.runner || vars.CI_RUNNER || 'self-hosted' }}
+    outputs:
+      preview_url: ${{ steps.publish.outputs.preview_url }}
     steps:
       - id: publish
+        shell: bash
         env:
+          ACTION_MODE: ${{ inputs.action || 'publish' }}
           SOURCE_DIR: ${{ inputs.source_dir || 'dist' }}
           KIND: ${{ inputs.kind || 'site' }}
-          REF_ID: ${{ inputs.ref || github.run_id }}
+          REF_ID: ${{ inputs.ref || '' }}
+          PR_NUMBER: ${{ inputs.pr_number || '' }}
+          COMMIT_SHA: ${{ inputs.commit_sha || github.sha }}
+          SCREENSHOT_URLS: ${{ inputs.screenshot_urls || '' }}
           REPO_SLUG: ${{ github.repository }}
-          COMMIT_SHA: ${{ github.sha }}
+          FORGEJO_API_URL: ${{ vars.FORGEJO_API_URL || 'http://forgejo:3000/api/v1' }}
           RUSTFS_ENDPOINT: ${{ secrets.RUSTFS_ENDPOINT }}
           RUSTFS_ACCESS_KEY: ${{ secrets.RUSTFS_ACCESS_KEY }}
           RUSTFS_SECRET_KEY: ${{ secrets.RUSTFS_SECRET_KEY }}
@@ -49,35 +80,53 @@ jobs:
           ASSET_COMPRESS_TEXT: "none"
           FOUNDRY_BOT_TOKEN: ${{ secrets.FOUNDRY_BOT_TOKEN }}
         run: |
-          set -eu
+          set -euo pipefail
+          cd "${FOUNDRY_REPO_ROOT:-$( [ -n "${ACT_OUT_DIR:-}" ] && dirname "$ACT_OUT_DIR" || pwd )}"
           OWNER="${REPO_SLUG%%/*}"
           REPO="${REPO_SLUG#*/}"
 
-          if [ -n "${ACT_OUT_DIR:-}" ] || [ -z "${RUSTFS_ENDPOINT:-}" ]; then
-            echo "[pages-publish] Dry-run/act mode: would publish ${SOURCE_DIR} -> ${RUSTFS_BUCKET}/${RUSTFS_PAGES_PREFIX}/${OWNER}/${REPO}/${KIND}/${REF_ID}"
-            exit 0
+          if [ "$KIND" != "site" ] && [ -z "$REF_ID" ]; then
+            echo "ERROR: input 'ref' is required for kind=${KIND}" >&2
+            exit 1
+          fi
+          if [ "$ACTION_MODE" = "delete" ] && [ "$KIND" = "site" ]; then
+            echo "ERROR: refusing to delete permanent kind=site via pages-publish" >&2
+            exit 1
           fi
 
           if [ "$KIND" = "tmp" ]; then
-            node scripts/s3-assets.mjs --kind tmp --ref "$REF_ID" "$SOURCE_DIR"
             TARGET_URL="${PAGES_BASE_URL%/}/tmp/${REF_ID}/"
           elif [ "$KIND" = "site" ]; then
-            node scripts/s3-assets.mjs --owner "$OWNER" --repo "$REPO" --kind site "$SOURCE_DIR"
             TARGET_URL="${PAGES_BASE_URL%/}/${OWNER}/${REPO}/site/"
           else
-            node scripts/s3-assets.mjs --owner "$OWNER" --repo "$REPO" --kind "$KIND" --ref "$REF_ID" "$SOURCE_DIR"
             TARGET_URL="${PAGES_BASE_URL%/}/${OWNER}/${REPO}/${KIND}/${REF_ID}/"
           fi
 
-          if [ -n "${FOUNDRY_BOT_TOKEN:-}" ] && [ -n "${COMMIT_SHA:-}" ]; then
-            WORK="$(mktemp -d)"
-            trap 'rm -rf "$WORK"' EXIT
-            printf '{"state":"success","context":"foundry/pages","description":"Published %s pages (raw/ZFS-first)","target_url":"%s"}\n' \
-              "$KIND" "$TARGET_URL" > "${WORK}/status.json"
-            wget -qO /dev/null \
-              --header="Authorization: token ${FOUNDRY_BOT_TOKEN}" \
-              --header="Content-Type: application/json" \
-              --post-file="${WORK}/status.json" \
-              "http://forgejo:3000/api/v1/repos/${REPO_SLUG}/statuses/${COMMIT_SHA}" || true
+          if [ -n "${GITHUB_OUTPUT:-}" ]; then
+            echo "preview_url=${TARGET_URL}" >> "$GITHUB_OUTPUT"
           fi
-          echo "[pages-publish] Live at ${TARGET_URL}"
+
+          if [ -n "${ACT_OUT_DIR:-}" ]; then
+            PREVIEW_MODE="dry-run"
+            echo "[pages-publish] Dry-run/act mode: action=${ACTION_MODE} ${SOURCE_DIR} -> ${RUSTFS_BUCKET}/${RUSTFS_PAGES_PREFIX}/${OWNER}/${REPO}/${KIND}/${REF_ID} (${TARGET_URL})"
+          else
+            if [ -z "${RUSTFS_ENDPOINT:-}" ]; then
+              echo "ERROR: RUSTFS_ENDPOINT secret is required for live pages-publish" >&2
+              exit 1
+            fi
+            PREVIEW_MODE="live"
+            COMMON_ARGS=(--owner "$OWNER" --repo "$REPO" --kind "$KIND")
+            if [ -n "$REF_ID" ]; then
+              COMMON_ARGS+=(--ref "$REF_ID")
+            fi
+            if [ "$ACTION_MODE" = "delete" ]; then
+              node scripts/s3-assets.mjs delete "${COMMON_ARGS[@]}"
+            else
+              node scripts/s3-assets.mjs "${COMMON_ARGS[@]}" "$SOURCE_DIR"
+            fi
+          fi
+
+          export PREVIEW_MODE TARGET_URL
+          export ATIF_OUT_FILE="${ACT_OUT_DIR:-.act-out}/pages-publish/atif.json"
+          node scripts/pr-preview-feedback.mjs
+          echo "[pages-publish] Done (${PREVIEW_MODE}, action=${ACTION_MODE}) -> ${TARGET_URL}"

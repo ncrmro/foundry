@@ -70,3 +70,14 @@ export function uploadDir(opts: {
   compressText: string;
   url: string;
 }>;
+
+export function deletePrefix(opts: {
+  endpoint: string;
+  accessKey: string;
+  secretKey: string;
+  bucket: string;
+  prefix: string;
+}): Promise<{
+  deleted: number;
+  prefix: string;
+}>;

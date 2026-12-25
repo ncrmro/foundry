@@ -1,0 +1,9 @@
+{
+  "inputs": {
+    "action": "publish",
+    "source_dir": "dist",
+    "kind": "pr",
+    "ref": "42",
+    "pr_number": "42"
+  }
+}

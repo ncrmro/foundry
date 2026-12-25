@@ -1,0 +1,136 @@
+name: Foundry Pages Publish
+description: Publish or delete static site & PR previews via S3/RustFS (SigV4) or OIDC Pages (/api/upload), with optional Forgejo Commit Status and sticky PR comment.
+
+inputs:
+  action:
+    description: "Operation to perform: publish or delete"
+    required: false
+    default: "publish"
+  auth_mode:
+    description: "Auth transport: s3 (SigV4) or oidc-pages (OIDC Bearer /api/upload)"
+    required: false
+    default: "s3"
+  oidc_audience:
+    description: "OIDC audience for oidc-pages (defaults to endpoint host)"
+    required: false
+    default: ""
+  endpoint:
+    description: "S3/RustFS endpoint URL (for s3) or OIDC Pages base URL (for oidc-pages)"
+    required: true
+  bucket:
+    description: "S3 bucket name (for auth_mode=s3)"
+    required: false
+    default: "foundry"
+  region:
+    description: "S3 region (for auth_mode=s3)"
+    required: false
+    default: "us-east-1"
+  access_key:
+    description: "S3 access key ID (for auth_mode=s3)"
+    required: false
+    default: ""
+  secret_key:
+    description: "S3 secret access key (for auth_mode=s3)"
+    required: false
+    default: ""
+  pages_prefix:
+    description: "S3 pages base prefix (for auth_mode=s3)"
+    required: false
+    default: "pages"
+  pages_base_url:
+    description: "Public/tailnet Pages base URL for links (defaults to endpoint)"
+    required: false
+    default: ""
+  source_dir:
+    description: "Local directory to publish (required for action=publish)"
+    required: false
+    default: "dist"
+  kind:
+    description: "Prefix kind: site, branch, pr, runs, or tmp"
+    required: false
+    default: "pr"
+  ref:
+    description: "PR number, branch name, run ID, or tmp slug (required unless kind=site)"
+    required: false
+    default: ""
+  subpath:
+    description: "Optional subpath under the preview prefix (e.g. screenshots)"
+    required: false
+    default: ""
+  owner:
+    description: "Repository owner override (defaults to GITHUB_REPOSITORY owner)"
+    required: false
+    default: ""
+  repo:
+    description: "Repository name override (defaults to GITHUB_REPOSITORY repo)"
+    required: false
+    default: ""
+  forgejo_api_url:
+    description: "Forgejo API base URL (defaults to github.api_url)"
+    required: false
+    default: ""
+  forgejo_token:
+    description: "Forgejo bot token for Commit Status & sticky PR comment"
+    required: false
+    default: ""
+  pr_number:
+    description: "PR number for sticky comment upsert (defaults to ref when kind=pr)"
+    required: false
+    default: ""
+  commit_sha:
+    description: "Optional commit SHA override for Commit Status"
+    required: false
+    default: ""
+  screenshot_urls:
+    description: "Optional comma-separated screenshot URLs to embed in the sticky PR comment"
+    required: false
+    default: ""
+
+outputs:
+  url:
+    description: "Published preview URL"
+    value: ${{ steps.run.outputs.url }}
+  count:
+    description: "Number of files uploaded or deleted"
+    value: ${{ steps.run.outputs.count }}
+  bytes:
+    description: "Total bytes transferred"
+    value: ${{ steps.run.outputs.bytes }}
+  status:
+    description: "Result status (published or deleted)"
+    value: ${{ steps.run.outputs.status }}
+
+runs:
+  using: composite
+  steps:
+    - id: run
+      shell: sh
+      env:
+        INPUT_ACTION: ${{ inputs.action }}
+        INPUT_AUTH_MODE: ${{ inputs.auth_mode }}
+        INPUT_OIDC_AUDIENCE: ${{ inputs.oidc_audience }}
+        INPUT_ENDPOINT: ${{ inputs.endpoint }}
+        INPUT_BUCKET: ${{ inputs.bucket }}
+        INPUT_REGION: ${{ inputs.region }}
+        INPUT_ACCESS_KEY: ${{ inputs.access_key }}
+        INPUT_SECRET_KEY: ${{ inputs.secret_key }}
+        INPUT_PAGES_PREFIX: ${{ inputs.pages_prefix }}
+        INPUT_PAGES_BASE_URL: ${{ inputs.pages_base_url }}
+        INPUT_SOURCE_DIR: ${{ inputs.source_dir }}
+        INPUT_KIND: ${{ inputs.kind }}
+        INPUT_REF: ${{ inputs.ref }}
+        INPUT_SUBPATH: ${{ inputs.subpath }}
+        INPUT_OWNER: ${{ inputs.owner }}
+        INPUT_REPO: ${{ inputs.repo }}
+        INPUT_FORGEJO_API_URL: ${{ inputs.forgejo_api_url || github.api_url }}
+        INPUT_FORGEJO_TOKEN: ${{ inputs.forgejo_token }}
+        INPUT_PR_NUMBER: ${{ inputs.pr_number }}
+        INPUT_COMMIT_SHA: ${{ inputs.commit_sha }}
+        INPUT_SCREENSHOT_URLS: ${{ inputs.screenshot_urls }}
+      run: |
+        set -eu
+        if ! command -v node >/dev/null 2>&1; then
+          echo "ERROR: node (>=22) is required on PATH (or run this job in a pinned node:22-alpine container)." >&2
+          exit 1
+        fi
+        node "${{ github.action_path }}/index.mjs"

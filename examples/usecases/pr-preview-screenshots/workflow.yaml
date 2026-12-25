@@ -1,0 +1,85 @@
+name: PR Preview & Visual Evidence
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, closed]
+
+concurrency:
+  group: pr-preview-${{ github.repository }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  preview:
+    if: github.event.action != 'closed' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build static site for PR subpath
+        shell: bash
+        env:
+          PR_NUM: ${{ github.event.pull_request.number }}
+          REPO_SLUG: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          export BASE_PATH="/${REPO_SLUG}/pr/${PR_NUM}/"
+          # Replace with your framework build (see README.md for Astro/Vite/wiki recipes):
+          mkdir -p dist
+          printf '<!doctype html><html><body><h1>PR #%s Preview</h1></body></html>\n' "$PR_NUM" > dist/index.html
+
+      - name: Publish PR preview
+        id: publish
+        uses: example-org/foundry/actions/pages-publish@main
+        with:
+          action: publish
+          auth_mode: ${{ vars.PAGES_AUTH_MODE || 's3' }}
+          endpoint: ${{ secrets.RUSTFS_ENDPOINT }}
+          access_key: ${{ secrets.RUSTFS_ACCESS_KEY }}
+          secret_key: ${{ secrets.RUSTFS_SECRET_KEY }}
+          pages_base_url: ${{ vars.PAGES_BASE_URL }}
+          source_dir: dist
+          kind: pr
+          ref: ${{ github.event.pull_request.number }}
+
+      - name: Capture Playwright screenshot from live preview
+        shell: bash
+        env:
+          PREVIEW_URL: ${{ steps.publish.outputs.url }}
+        run: |
+          set -euo pipefail
+          PREVIEW_URL="$PREVIEW_URL" OUT_DIR="dist-screenshots" node capture.mjs
+
+      - name: Upload screenshots and upsert sticky PR comment
+        uses: example-org/foundry/actions/pages-publish@main
+        with:
+          action: publish
+          auth_mode: ${{ vars.PAGES_AUTH_MODE || 's3' }}
+          endpoint: ${{ secrets.RUSTFS_ENDPOINT }}
+          access_key: ${{ secrets.RUSTFS_ACCESS_KEY }}
+          secret_key: ${{ secrets.RUSTFS_SECRET_KEY }}
+          pages_base_url: ${{ vars.PAGES_BASE_URL }}
+          source_dir: dist-screenshots
+          kind: pr
+          ref: ${{ github.event.pull_request.number }}
+          subpath: screenshots
+          forgejo_token: ${{ secrets.FOUNDRY_BOT_TOKEN }}
+          commit_sha: ${{ github.event.pull_request.head.sha }}
+          screenshot_urls: "${{ steps.publish.outputs.url }}screenshots/home.png"
+
+  cleanup:
+    if: github.event.action == 'closed' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-slim' }}
+    steps:
+      - name: Delete PR preview and update sticky comment
+        uses: example-org/foundry/actions/pages-publish@main
+        with:
+          action: delete
+          auth_mode: ${{ vars.PAGES_AUTH_MODE || 's3' }}
+          endpoint: ${{ secrets.RUSTFS_ENDPOINT }}
+          access_key: ${{ secrets.RUSTFS_ACCESS_KEY }}
+          secret_key: ${{ secrets.RUSTFS_SECRET_KEY }}
+          pages_base_url: ${{ vars.PAGES_BASE_URL }}
+          kind: pr
+          ref: ${{ github.event.pull_request.number }}
+          forgejo_token: ${{ secrets.FOUNDRY_BOT_TOKEN }}
