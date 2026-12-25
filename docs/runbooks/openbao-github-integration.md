@@ -17,26 +17,20 @@ Foundry separates **inner-loop PR validation & Tier-1 internal builds** from **T
 
 ---
 
-## 2. Unified OpenBao Secret Contract (`secret/data/platform/foundry-github`)
+## 2. Foundry application credentials
 
-A single OpenBao KV v2 path holds all GitHub mirror and webhook credentials for a fleet. It supports **one fine-grained PAT** for simple day-1 operations and seamlessly upgrades to a **per-fleet GitHub App** (via GitHub App Manifests) without changing any downstream workflow or webhook receiver:
-
-```json
-{
-  "auth_mode": "pat",
-  "pat": "github_pat_...",
-  "webhook_secret": "<32-byte hex HMAC-SHA256 secret>",
-  "app_id": "",
-  "installation_id": "",
-  "private_key_pem": ""
-}
-```
+Store outbound GitHub credentials in `secret/data/apps/foundry/github-mirror`.
+Use `auth_mode=pat` with `pat`, or `auth_mode=app` with `app_id`,
+`installation_id` and `private_key_pem`. Keep the inbound `webhook_secret`
+in `secret/data/apps/foundry/github-webhook` under a separate reader policy.
+Tenant-specific automation uses `apps/foundry/<tenant>/agent` and
+`apps/foundry/<tenant>/release`. Each role reads only its own credential.
 
 ### Why per-fleet credentials instead of one shared GitHub App?
 A GitHub App has a single private key and a single webhook URL. Sharing one GitHub App across independent self-hosted Foundry fleets would either require distributing a shared private key (cross-fleet token forgery) or routing every fleet's webhooks through a central broker (breaking self-sovereignty). Storing either a single fleet PAT (`auth_mode=pat`) or a fleet-owned GitHub App (`auth_mode=app`) in the fleet's own OpenBao keeps every deployment autonomous.
 
 ### Required GitHub Permissions
-Whether using a fine-grained PAT (`auth_mode=pat`) or a per-fleet GitHub App (`auth_mode=app`), grant strictly:
+Scope access to the target repositories. For the combined Git and GHCR workflow, a classic PAT needs `repo`, `workflow` and `write:packages`. For Git mirroring, grant the following repository permissions.
 - **Contents:** Read & write (push `main` and `v*` tags)
 - **Workflows:** Read & write (required by GitHub when mirrored commits touch `.github/workflows/*.yaml`)
 - **Webhooks:** Read & write (optional, for automated GitHub → Foundry webhook registration)
@@ -54,7 +48,7 @@ Whether using a fine-grained PAT (`auth_mode=pat`) or a per-fleet GitHub App (`a
 
 2. **Create least-privilege ACL policy** (`foundry-github-mirror`):
    ```hcl
-   path "secret/data/platform/foundry-github" {
+   path "secret/data/apps/foundry/github-mirror" {
      capabilities = ["read"]
    }
    ```
@@ -78,7 +72,7 @@ Whether using a fine-grained PAT (`auth_mode=pat`) or a per-fleet GitHub App (`a
 ## 4. Upstream Mirroring Flow (`main` & `v*` Tags)
 
 1. A human merges a reviewed PR into `main` (or pushes a `v*` tag) on Foundry.
-2. `.forgejo/workflows/mirror-github.yaml` requests a short-lived Forgejo OIDC JWT (`audience=openbao-foundry-mirror`), logs into OpenBao (`POST /v1/auth/jwt-forgejo/login`), and reads `secret/data/platform/foundry-github`.
+2. `.forgejo/workflows/mirror-github.yaml` requests a short-lived Forgejo OIDC JWT (`audience=openbao-foundry-mirror`), logs into OpenBao (`POST /v1/auth/jwt-forgejo/login`), and reads `secret/data/apps/foundry/github-mirror`.
 3. If `auth_mode == "pat"`, it uses `pat`; if `auth_mode == "app"`, it signs a 60-second RS256 App JWT and exchanges it for a 1-hour installation token scoped to the single target repository.
 4. It pushes atomically (`git push --atomic`) via `http.https://github.com/.extraheader` (masked in logs, never written to `.git/config`).
 5. GitHub receives `main` and automatically runs `.github/workflows/*.yaml` to build, push to `ghcr.io`, and attach SLSA build provenance + SBOM attestations.
@@ -89,7 +83,7 @@ Whether using a fine-grained PAT (`auth_mode=pat`) or a per-fleet GitHub App (`a
 
 For future GitHub → Foundry integrations (e.g. mirroring external PRs, issues, or release events into Foundry):
 
-1. Generate a 32-byte random hex secret and store it as `webhook_secret` in `secret/data/platform/foundry-github`.
+1. Generate a 32-byte random hex secret and store it as `webhook_secret` in `secret/data/apps/foundry/github-webhook`.
 2. Sync `webhook_secret` into the webhook receiver's namespace via External Secrets Operator (`ExternalSecret` with a dedicated read-only Kubernetes SA role — never expose `pat` or `private_key_pem` to the webhook receiver).
 3. Verify every inbound GitHub delivery's `X-Hub-Signature-256` header (`hmac.compare_digest`) before dispatching any Foundry API call or `workflow_dispatch` event.
 4. Expose only the dedicated webhook path through Envoy Gateway with strict method (`POST`) and rate-limit policies; never expose Foundry's admin API or runner namespaces publicly.
@@ -102,7 +96,7 @@ When graduating a fleet from `auth_mode=pat` to a self-hosted GitHub App:
 
 1. Create the fleet's own GitHub App using the [GitHub App Manifest flow](https://docs.github.com/en/apps/sharing-github-apps/registering-a-github-app-from-a-manifest) (or manually under org **Settings → Developer settings → GitHub Apps**) with `Contents: R/W`, `Workflows: R/W`, and optional `Webhooks: R/W`.
 2. Install the App on the target GitHub organization and record `app_id`, `installation_id`, and the downloaded `private_key_pem`.
-3. Update `secret/data/platform/foundry-github` in OpenBao with `auth_mode="app"`, `app_id`, `installation_id`, and `private_key_pem`, then revoke the old PAT.
+3. Update `secret/data/apps/foundry/github-mirror` in OpenBao with `auth_mode="app"`, `app_id`, `installation_id`, and `private_key_pem`, then revoke the old PAT.
 4. No repository workflows need to change.
 
 ---
@@ -111,7 +105,7 @@ When graduating a fleet from `auth_mode=pat` to a self-hosted GitHub App:
 
 ```bash
 # 1. Verify OpenBao secret shape (never print secret values)
-bao kv metadata get secret/platform/foundry-github
+bao kv metadata get secret/apps/foundry/github-mirror
 
 # 2. Verify Forgejo JWT role configuration
 bao read auth/jwt-forgejo/role/foundry-github-mirror

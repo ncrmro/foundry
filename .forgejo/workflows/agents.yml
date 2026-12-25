@@ -60,7 +60,7 @@ jobs:
             if (!baoToken) throw new Error("OpenBao login response missing client_token");
 
             const owner = process.env.REPO_OWNER;
-            const secret = await fetchJson(`${openbao}/v1/secret/data/foundry/${owner}/agent`, {
+            const secret = await fetchJson(`${openbao}/v1/secret/data/apps/foundry/${owner}/agent`, {
               headers: { "X-Vault-Token": baoToken },
             });
             const agentToken = (secret.data?.data?.agent_token || "").trim();

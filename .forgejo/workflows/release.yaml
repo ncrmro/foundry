@@ -61,7 +61,7 @@ jobs:
 
           secret_json="$(curl --fail --silent --show-error --max-time 20 \
             --header "X-Vault-Token: ${bao_token}" \
-            "${OPENBAO_ADDR}/v1/secret/data/foundry/${REPO_OWNER}/release")"
+            "${OPENBAO_ADDR}/v1/secret/data/apps/foundry/${REPO_OWNER}/release")"
           release_token="$(printf '%s' "$secret_json" | node -e '
             const d = (JSON.parse(require("fs").readFileSync(0,"utf8")).data || {}).data || {};
             const tok = (d.release_token || "").trim();

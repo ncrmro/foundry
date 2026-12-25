@@ -3,7 +3,7 @@ name: Mirror main and release tags to GitHub
 # Declarative Foundry -> GitHub upstream mirror (main + v* tags only).
 # Feature branches stay private on Foundry. Authenticates to OpenBao via
 # Forgejo OIDC (`auth/jwt-forgejo/role/foundry-github-mirror`) and supports both
-# `auth_mode=pat` and `auth_mode=app` from `secret/data/platform/foundry-github`.
+# `auth_mode=pat` and `auth_mode=app` from `secret/data/apps/foundry/github-mirror`.
 on:
   push:
     branches: [main]
@@ -67,7 +67,7 @@ jobs:
 
           secret_json="$(curl --fail --silent --show-error --max-time 20 \
             --header "X-Vault-Token: ${bao_token}" \
-            "${OPENBAO_ADDR}/v1/secret/data/platform/foundry-github")"
+            "${OPENBAO_ADDR}/v1/secret/data/apps/foundry/github-mirror")"
 
           gh_token="$(SECRET_JSON="$secret_json" TARGET_REPO="$TARGET_REPO" node <<'NODE'
           const crypto = require("node:crypto");
@@ -75,14 +75,14 @@ jobs:
           const mode = (data.auth_mode || "pat").trim();
           async function main() {
             if (mode === "pat") {
-              if (!data.pat) throw new Error("platform/foundry-github missing pat");
+              if (!data.pat) throw new Error("apps/foundry/github-mirror missing pat");
               process.stdout.write(data.pat.trim());
               return;
             }
             if (mode === "app") {
               const { app_id, installation_id, private_key_pem } = data;
               if (!app_id || !installation_id || !private_key_pem) {
-                throw new Error("platform/foundry-github missing app_id, installation_id, or private_key_pem");
+                throw new Error("apps/foundry/github-mirror missing app_id, installation_id, or private_key_pem");
               }
               const now = Math.floor(Date.now() / 1000);
               const b64u = (obj) => Buffer.from(JSON.stringify(obj)).toString("base64url");
