@@ -1,0 +1,50 @@
+name: Validate Foundry
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+concurrency:
+  group: validate-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  validate:
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-slim' }}
+    timeout-minutes: 15
+    steps:
+      - uses: https://data.forgejo.org/actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+
+      - name: Verify image digest pinning
+        run: node scripts/images-bom.mjs --check
+
+      - name: Verify reusable workflows and action contracts
+        run: |
+          node scripts/check-workflows.mjs
+          node --test actions/agent-cell/index.test.mjs actions/map-reduce/*/index.test.mjs actions/s3-raw-artifact/index.test.mjs
+
+      - name: Install verified DuckDB CLI for Linux x86_64
+        run: |
+          python3 - <<'PYTHON'
+          import hashlib, io, os, pathlib, urllib.request, zipfile
+          url = "https://files.pythonhosted.org/packages/fa/41/3f28d3d645be28160878b4e153c9b8dc890f9a487eac1eb3e95c5ca09fdc/duckdb_cli-1.4.4-py3-none-manylinux_2_17_x86_64.manylinux2014_x86_64.whl"
+          with urllib.request.urlopen(url, timeout=60) as response:
+              wheel = response.read()
+          if hashlib.sha256(wheel).hexdigest() != "4640a00c13dba8a065e0e67e14f1fcd92d897b15a64db1593881b6c4fb79819c":
+              raise SystemExit("DuckDB CLI checksum mismatch")
+          binary = pathlib.Path(os.environ["RUNNER_TEMP"]) / "duckdb"
+          binary.write_bytes(zipfile.ZipFile(io.BytesIO(wheel)).read("duckdb_cli-1.4.4.data/scripts/duckdb"))
+          binary.chmod(0o755)
+          with open(os.environ["GITHUB_PATH"], "a") as path:
+              print(binary.parent, file=path)
+          PYTHON
+
+      - name: Verify DuckDB SQL macro library
+        run: node scripts/check-sql.mjs
+
+      - name: Verify ATIF-v1.8 fixtures
+        run: node scripts/validate-atif.mjs examples/atif/*.json

@@ -4,7 +4,7 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { callGatewayWithRetry, parseCellJudgment, runAgentCell } from "./index.mjs";
+import { callGatewayWithRetry, parseCellJudgment, runAgentCell, searchDuckDuckGo } from "./index.mjs";
 
 test("callGatewayWithRetry retries 429 + X-Keystone-Preempted and succeeds", async () => {
   let calls = 0;
@@ -181,4 +181,48 @@ test("parseCellJudgment extracts structured score and runAgentCell records DuckD
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test("DDGS search_text accepts structured results and individual MCP content blocks", async () => {
+  const rows = ["a", "b"].map((id) => ({ title: id, href: "https://example.com/" + id, body: id }));
+  for (const result of [
+    { structuredContent: { result: rows } },
+    { content: rows.map((row) => ({ type: "text", text: JSON.stringify(row) })) },
+  ]) {
+    const hits = await searchDuckDuckGo({
+      query: "term", mcpUrl: "https://example.com/mcp",
+      fetchImpl: async (_, init) => {
+        assert.equal(init.headers.accept, "application/json, text/event-stream");
+        assert.deepEqual(JSON.parse(init.body).params, {
+          name: "search_text", arguments: { query: "term", max_results: 5, backend: "auto" },
+        });
+        return Response.json({ result });
+      },
+    });
+    assert.deepEqual(hits, rows.map(({ title, href, body }) => ({ title, url: href, snippet: body })));
+  }
+});
+
+test("requested grounding fails closed on missing configuration, MCP errors or empty results", async () => {
+  await assert.rejects(searchDuckDuckGo({ query: "term" }), /ddg_mcp_url/);
+  for (const body of [{ error: {} }, { result: { isError: true } }, { result: { content: [] } }, {}]) {
+    await assert.rejects(searchDuckDuckGo({
+      query: "term", mcpUrl: "https://example.com/mcp", fetchImpl: async () => Response.json(body),
+    }), /MCP/);
+  }
+});
+
+test("DDGS retries relative redirects without inventing a citation host", async () => {
+  const backends = [];
+  const hits = await searchDuckDuckGo({
+    query: "term", mcpUrl: "https://example.com/mcp",
+    fetchImpl: async (_, init) => {
+      const { backend } = JSON.parse(init.body).params.arguments;
+      backends.push(backend);
+      const href = backend === "auto" ? "/go/v1/opaque" : "https://example.org/source";
+      return Response.json({ result: { structuredContent: { result: [{ href }] } } });
+    },
+  });
+  assert.deepEqual(backends, ["auto", "bing"]);
+  assert.deepEqual(hits.map(hit => hit.url), ["https://example.org/source"]);
 });

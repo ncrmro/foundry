@@ -34,7 +34,7 @@ inputs:
     required: false
     default: "false"
   enable_search:
-    description: "Enable grounded DuckDuckGo search (MCP or HTML) recorded as ATIF-v1.8 tool_calls + observation"
+    description: "Enable grounded DuckDuckGo search (MCP) recorded as ATIF-v1.8 tool_calls + observation"
     required: false
     default: "false"
   search_query:
@@ -42,7 +42,7 @@ inputs:
     required: false
     default: ""
   ddg_mcp_url:
-    description: "Optional DuckDuckGo MCP JSON-RPC endpoint URL"
+    description: "DuckDuckGo MCP JSON-RPC endpoint URL, required when search is enabled"
     required: false
     default: ""
   openai_base_url:
