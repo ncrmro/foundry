@@ -1,7 +1,7 @@
 name: Release (OpenBao OIDC + git-cliff)
 
 # Host-agnostic Forgejo Actions semantic release workflow.
-# - Normal push to main: opens/updates `release/next` PR (`chore(main): release vX.Y.Z`)
+# - Normal push to main: updates moving `alpha` prerelease and opens/updates `release/next` PR (`chore(main): release vX.Y.Z`)
 # - Human-merged `release/next` PR (verified via Forgejo PR API against `RELEASE_HUMANS`):
 #   idempotently tags `vX.Y.Z` and publishes the Forgejo Release, triggering `mirror-github.yaml`.
 on:
@@ -70,6 +70,37 @@ jobs:
           ')"
           echo "::add-mask::${release_token}"
           echo "RELEASE_TOKEN=${release_token}" >> "$GITHUB_ENV"
+
+      - name: Update moving alpha prerelease
+        run: |
+          set -euo pipefail
+          API="${FORGEJO_SERVER_URL%/}/api/v1/repos/${TARGET_REPO}"
+          AUTH_HEADER="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$RELEASE_TOKEN" | base64 | tr -d '\n')"
+          NOTES="$(git-cliff --unreleased --strip header)"
+          if [ -z "$NOTES" ]; then
+            NOTES="Rolling alpha snapshot of \`main\` at \`$(git rev-parse --short HEAD)\`."
+          fi
+
+          git tag -f alpha HEAD
+          git -c "http.${FORGEJO_SERVER_URL}/.extraheader=${AUTH_HEADER}" \
+            push -f "${FORGEJO_SERVER_URL%/}/${TARGET_REPO}.git" "refs/tags/alpha"
+
+          payload="$(node -e 'process.stdout.write(JSON.stringify({tag_name:"alpha",target_commitish:"main",name:"Foundry Alpha (Rolling)",prerelease:true,body:process.argv[1]}))' "$NOTES")"
+          existing_id="$(curl --silent --max-time 20 \
+            -H "Authorization: token ${RELEASE_TOKEN}" \
+            "${API}/releases/tags/alpha" \
+            | node -e 'try { const d = JSON.parse(require("fs").readFileSync(0,"utf8")); if (d.id) process.stdout.write(String(d.id)); } catch {}')"
+          if [ -n "$existing_id" ]; then
+            curl --fail --silent --show-error --max-time 20 -X PATCH \
+              -H "Authorization: token ${RELEASE_TOKEN}" \
+              -H "Content-Type: application/json" \
+              "${API}/releases/${existing_id}" -d "$payload" >/dev/null
+          else
+            curl --fail --silent --show-error --max-time 20 -X POST \
+              -H "Authorization: token ${RELEASE_TOKEN}" \
+              -H "Content-Type: application/json" \
+              "${API}/releases" -d "$payload" >/dev/null
+          fi
 
       - name: Tag verified human-merged release or update release/next PR
         run: |

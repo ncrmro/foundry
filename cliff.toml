@@ -1,6 +1,6 @@
 # git-cliff configuration — Conventional Commits in, semver + CHANGELOG.md out.
 # Drives both the moving `alpha` prerelease and the automated release PR flow
-# in `.github/workflows/release.yml`.
+# in `.forgejo/workflows/release.yaml`.
 
 [bump]
 features_always_bump_minor = true

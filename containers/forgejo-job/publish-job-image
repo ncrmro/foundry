@@ -1,0 +1,70 @@
+#!/usr/bin/env bash
+# Operator-owned publisher; consumes the existing Podman registry login.
+set -euo pipefail
+ctx="$(cd "$(dirname "$0")" && pwd)"
+cd "$ctx"
+repo="${IMAGE_REPO:-git.ncrmro.com/ncrmro/containers/forgejo-job}"
+revision="$(git rev-parse HEAD)"
+sources=(
+  flake.lock
+  publish-job-image
+  Containerfile
+  runner-tools.nix
+)
+if ! git diff --quiet HEAD -- "${sources[@]}"; then
+  echo 'Commit the image sources before publishing.' >&2
+  exit 1
+fi
+image="$repo:$revision"
+digest_file="$(mktemp)"
+trap 'rm -f "$digest_file"' EXIT
+podman build --label "org.opencontainers.image.revision=$revision" \
+  -f Containerfile \
+  -t "$image" .
+# Mandatory post-build verification offline as UID 1000: shared tools, Nix GC
+# root retention, writable single-user store build, and garbage collection.
+podman run --rm -i --network=none "$image" sh -eu <<'EOF'
+test "$(id -u)" = 1000
+test "$(id -g)" = 1000
+yq --version
+kubectl version --client
+helm version --short
+yamlfmt --version
+forgejo-runner --version
+shellcheck --version
+python3 --version
+node --version
+test "$(pnpm --version)" = 12.28.0
+test "$(pi --version)" = 1.7.0
+test "$(claude --version)" = "2.1.353 (Claude Code)"
+test "$(codex --version)" = "codex-cli 0.179.0"
+test "$(agy --version)" = 1.5.3
+pi --offline --no-extensions -e /opt/pi-atif/src/index.ts --help | grep -q -- '--atif-out'
+pi-atif --help > /dev/null
+nix --version
+docker --version
+docker compose version
+docker buildx version
+nix store info --store local
+nix-store --gc
+test -L /opt/runner-tools
+test -x /opt/runner-tools/bin/yq
+probe="$(nix build --no-link --print-out-paths --expr '
+  derivation {
+    name = "runner-store-probe";
+    system = "x86_64-linux";
+    builder = "/bin/sh";
+    args = [ "-c" "echo ok > \"$out\"" ];
+  }
+')"
+test "$(cat "$probe")" = ok
+nix-store --gc
+test ! -e "$probe"
+yq --version > /dev/null
+EOF
+podman push --digestfile "$digest_file" "$image"
+digest="$(cat "$digest_file")"
+[[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+podman pull "$repo@$digest" > /dev/null
+test "$(podman image inspect --format '{{.Digest}}' "$repo@$digest")" = "$digest"
+printf 'Published and verified: %s@%s\n' "$repo" "$digest"
