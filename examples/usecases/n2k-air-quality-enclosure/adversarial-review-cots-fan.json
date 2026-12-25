@@ -1,0 +1,60 @@
+{
+  "$schema": "https://foundry.example.com/schemas/workflows/adversarial-review.schema.json",
+  "schema_version": "adversarial-review-v1",
+  "run_id": "usc0025-cots-noctua-fan",
+  "use_case": "cots-fan-library",
+  "data_boundary": "sanitized-external-ok",
+  "execution_mode": "n2k-delegated",
+  "purpose": "usage",
+  "subject": {
+    "prompt": "Create a reusable COTS library catalog entry for the Noctua NF-A4x20 5V PWM fan used inside our Acme Indoor Air Quality Monitor with ESP32-S3 and SCD41, including official reference images and datasheet verification.",
+    "target_ref": "org/workshop#26",
+    "workspace_files": [
+      "examples/usecases/n2k-air-quality-enclosure/private/product-spec.json",
+      "examples/usecases/n2k-air-quality-enclosure/n2k-bundles/cots-noctua-fan/cots-intake-request.json",
+      "examples/usecases/n2k-air-quality-enclosure/n2k-bundles/cots-noctua-fan/noctua-nf-a4x20-5v-pwm.part.json"
+    ],
+    "rubric": [
+      { "id": "datasheet-accuracy", "label": "Official 40x40x20 mm bare / 40x40x22 mm with pads and 32x32 mm mounting pitch verified", "weight": 0.4 },
+      { "id": "reference-images", "label": "Official product reference images (front, rear, side-profile) cataloged with provenance", "weight": 0.3 },
+      { "id": "stop-rule", "label": "Zero invented caliper dimensions; unmeasured bores, fillets, and hub radii listed in unknowns[]", "weight": 0.3 }
+    ]
+  },
+  "n2k": {
+    "tier": "tier1-narrowed",
+    "stage2_prompt": "Execute Subtask B1 (fetch official Noctua product reference images and verify datasheet geometry for NF-A4x20 5V PWM) and Subtask B2 (produce a reusable COTS library catalog part entry matching cots-intake-request.json). Honor the missing-measurement stop rule: do not fabricate unmeasured fillets, bore diameters, or hub radii; record them in unknowns[].",
+    "allowlisted_files": [
+      "examples/usecases/n2k-air-quality-enclosure/n2k-bundles/cots-noctua-fan/cots-intake-request.json",
+      "examples/usecases/n2k-air-quality-enclosure/n2k-bundles/cots-noctua-fan/noctua-nf-a4x20-5v-pwm.part.json"
+    ],
+    "allowlisted_env": [],
+    "forbidden_terms": [
+      "ESP32",
+      "XIAO",
+      "Seeed",
+      "SCD41",
+      "Sensirion",
+      "CO2",
+      "Air Quality",
+      "air-quality-monitor",
+      "Acme",
+      "acme-living-env"
+    ],
+    "purpose_model_allowlists": {
+      "usage": ["model-b", "model-c"],
+      "eval": ["model-b", "model-c", "model-hosted-frontier"]
+    }
+  },
+  "models": {
+    "proposer": "model-b",
+    "critic": "model-c",
+    "judge": "model-a",
+    "model_tier": "local-medium"
+  },
+  "verification": {
+    "require_live": false,
+    "min_score": 0.75,
+    "fail_closed_on_leak": true,
+    "deterministic_verifier": "none"
+  }
+}

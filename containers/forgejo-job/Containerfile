@@ -1,0 +1,48 @@
+FROM docker.io/library/docker@sha256:851f91d241214e7c6db86513b270d58776379aacc5eb9c4a87e5b47115e3065c AS docker
+FROM docker.io/nixos/nix@sha256:b49cb33f3a7e5cf3933ad8774529de0e3807ec5cf54987aa7ccdfb49f2fc55ed AS nix
+FROM docker.io/library/node@sha256:6642ef280aebc09c4541bee0b15c9f89f0f3f3c247ddee79ae1d37eddfdcbbaa AS node
+# Build with the repository root as context. Keep tools on the project lock.
+FROM nix AS ci-tools
+COPY flake.lock /tmp/runner-tools/flake.lock
+COPY runner-tools.nix /tmp/runner-tools/default.nix
+RUN nix --extra-experimental-features 'nix-command flakes' build \
+      --file /tmp/runner-tools/default.nix \
+      --out-link /nix/var/nix/gcroots/runner-tools \
+    && nix-store --gc
+FROM mirror.gcr.io/library/ubuntu@sha256:9a04f13b3f80ef056361e30868593b1cfd2279fe19e4081cb93a90bf56819d6a AS job
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+      bash ca-certificates curl file git git-lfs gnupg gzip jq libatomic1 openssh-client \
+      python3 ripgrep sudo tar unzip xz-utils zip zstd && apt-get clean && rm -rf /var/lib/apt/lists/*
+COPY --from=node /usr/local/bin/node /usr/local/bin/
+COPY --from=node /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/npm
+RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm && \
+    ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx && \
+    node -v && npm -v && ! command -v dockerd
+COPY --from=docker /usr/local/bin/docker /usr/local/bin/docker
+COPY --from=docker /usr/local/libexec/docker/cli-plugins/ /usr/local/libexec/docker/cli-plugins/
+# Shared action runtime: install before copying /nix to preserve cheap layer rebuilds.
+RUN npm install --global --omit=dev pnpm@12.28.0 && npm cache clean --force
+RUN npm install --global --omit=dev @earendil-works/pi-coding-agent@1.7.0 && npm cache clean --force
+RUN npm install --global --omit=dev @anthropic-ai/claude-code@2.1.353 && npm cache clean --force
+RUN npm install --global --omit=dev @openai/codex@0.179.0 && npm cache clean --force
+# Native Pi ATIF-v1.7 extension (pinned commit from ncrmro/pi-atif, no npm publish).
+ARG PI_ATIF_REV=a235de1241f29c687633860a5200ac98b7a872ae
+RUN mkdir -p /opt/pi-atif \
+    && curl -fsSL "https://git.ncrmro.com/ncrmro/pi-atif/archive/${PI_ATIF_REV}.tar.gz" \
+       | tar -xz -C /opt/pi-atif --strip-components=1 \
+    && chmod +x /opt/pi-atif/src/cli.mjs \
+    && ln -s /opt/pi-atif/src/cli.mjs /usr/local/bin/pi-atif
+FROM job AS general
+RUN mkdir -p /etc/nix /opt /home/ubuntu/.codex \
+    && chown 1000:1000 /home/ubuntu/.codex \
+    && chmod 700 /home/ubuntu/.codex \
+    && ln -s /nix/var/nix/gcroots/runner-tools /opt/runner-tools \
+    && printf 'experimental-features = nix-command flakes\nbuild-users-group =\nsandbox = false\n' > /etc/nix/nix.conf
+ENV PATH="/opt/runner-tools/bin:/nix/var/nix/profiles/default/bin:${PATH}"
+ENV HOME=/tmp
+ENV CODEX_HOME=/home/ubuntu/.codex
+ENV DISABLE_AUTOUPDATER=1
+USER 1000:1000
+# The store belongs only to this disposable job rootfs, never a host daemon.
+# Keep this COPY last so no subsequent RUN diffs /nix under fuse-overlayfs.
+COPY --from=ci-tools --chown=1000:1000 /nix /nix

@@ -1,0 +1,33 @@
+# Purpose: Build, sign, publish, or deploy artifacts on main pushes or tags.
+# Foundry manages: top-level `concurrency:` block via repos.yaml (cancel-in-progress: false).
+# Safe knobs: look for `# TUNE:` comments below (runner, triggers, build/publish steps).
+# Local debug: `act workflow_dispatch -W .forgejo/workflows/release.yaml`.
+# Not dogma: customize freely or omit this file if the repo has no release artifacts; see docs/workflows.md.
+
+name: Release
+
+# MANAGED by foundry-reconciler (repos.yaml -> workflow_concurrency.release)
+# Serialize releases per ref and never kill an in-flight deployment mid-way.
+concurrency:
+  group: release-${{ forgejo.ref_name }}
+  cancel-in-progress: false
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+
+jobs:
+  # --- Repo customizations ---
+  release:
+    name: release
+    # TUNE: Use `ubuntu-slim` for OIDC/OCI/Flux publishes; `ubuntu-latest` for heavy builds.
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-slim' }}
+    timeout-minutes: 30 # TUNE: Increase only if image/package builds legitimately require it.
+    steps:
+      - uses: actions/checkout@v4
+      - name: Publish release artifacts
+        # TUNE: Prefer Cosign-signed OCI bundles reconciled by Flux over imperative kubectl apply.
+        run: |
+          echo "Replace with your release/publish command"

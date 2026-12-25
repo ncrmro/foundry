@@ -1,0 +1,363 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://foundry.example.com/schemas/workflows/adversarial-review.schema.json",
+  "title": "Foundry Adversarial Review Contract (v1)",
+  "description": "Schema-validated, dual-mode interface contract for Foundry's 3-stage adversarial review DAG (propose -> critique -> adjudicate). Runs identically in local-only mode (zero external egress) and n2k-delegated mode (Stage 1 local narrowing + n2k-preflight across prompts, files, and env -> isolated Stage 2 delegation -> Stage 3 local re-hydration and verification).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "use_case",
+    "data_boundary",
+    "execution_mode",
+    "purpose",
+    "subject",
+    "models"
+  ],
+  "properties": {
+    "$schema": {
+      "type": "string",
+      "title": "Schema URI",
+      "description": "Canonical Foundry JSON Schema URL governing this request payload.",
+      "format": "uri"
+    },
+    "schema_version": {
+      "const": "adversarial-review-v1",
+      "type": "string",
+      "title": "Schema Version",
+      "description": "Immutable contract version identifier (adversarial-review-v1)."
+    },
+    "run_id": {
+      "type": "string",
+      "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$",
+      "title": "Run ID",
+      "description": "Optional correlation identifier for deterministic branch, artifact, and ATIF lookup."
+    },
+    "use_case": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9-]{1,47}$",
+      "title": "Use Case Slug",
+      "description": "Caller-defined use-case slug recorded in ATIF-v1.8 trajectories (e.g. architecture-review, blind-enclosure-cad, cots-fan-library)."
+    },
+    "data_boundary": {
+      "type": "string",
+      "enum": ["local-only", "sanitized-external-ok"],
+      "default": "local-only",
+      "title": "Data Boundary",
+      "description": "Most-restrictive-wins disclosure tier (local-only blocks all external egress; sanitized-external-ok allows Stage 2 delegation only after Stage 1 narrowing and n2k-preflight pass)."
+    },
+    "execution_mode": {
+      "type": "string",
+      "enum": ["local-only", "n2k-delegated"],
+      "default": "local-only",
+      "title": "Execution Mode",
+      "description": "Execution topology for the same contract: local-only keeps all stages on self-hosted models; n2k-delegated requires data_boundary=sanitized-external-ok and isolates Stage 2 to the allowlisted N2K payload directory and env."
+    },
+    "purpose": {
+      "type": "string",
+      "enum": ["usage", "eval"],
+      "default": "usage",
+      "title": "Routing Purpose",
+      "description": "Splits production usage policy from benchmark evaluation policy (auto-sets Client-Name: evals when purpose=eval)."
+    },
+    "subject": {
+      "type": "object",
+      "title": "Review Subject",
+      "description": "Task prompt, optional evaluation rubric, and local workspace references.",
+      "additionalProperties": false,
+      "required": ["prompt"],
+      "properties": {
+        "prompt": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 8000,
+          "title": "Task Prompt",
+          "description": "Primary task or design question evaluated by propose -> critique -> adjudicate."
+        },
+        "target_ref": {
+          "type": "string",
+          "maxLength": 200,
+          "pattern": "^[a-zA-Z0-9._/@#:-]*$",
+          "title": "Target Reference",
+          "description": "Optional issue, artifact, or file reference (stripped from Stage 2 in n2k-delegated mode)."
+        },
+        "rubric": {
+          "type": "array",
+          "title": "Evaluation Rubric",
+          "description": "Weighted review criteria checked by critic and judge stages (de-identified and preflight-scanned before Stage 2).",
+          "minItems": 1,
+          "maxItems": 8,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "label", "weight"],
+            "properties": {
+              "id": {
+                "type": "string",
+                "pattern": "^[a-z0-9][a-z0-9_-]{0,31}$",
+                "title": "Criterion ID",
+                "description": "Stable criterion slug."
+              },
+              "label": {
+                "type": "string",
+                "minLength": 3,
+                "maxLength": 160,
+                "title": "Criterion Label",
+                "description": "Human-readable review criterion."
+              },
+              "weight": {
+                "type": "number",
+                "exclusiveMinimum": 0,
+                "maximum": 1,
+                "title": "Weight",
+                "description": "Relative criterion weight in (0, 1]."
+              }
+            }
+          }
+        },
+        "workspace_files": {
+          "type": "array",
+          "title": "Local Workspace Files",
+          "description": "Safe repo-relative non-hidden files available to local Stage 1 and Stage 3 (never forwarded raw to Stage 2 in n2k-delegated mode).",
+          "maxItems": 32,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200,
+            "pattern": "^[a-zA-Z0-9._/-]+$",
+            "not": { "pattern": "(\\.\\.|://|^/|(^|/)\\.)" }
+          }
+        }
+      }
+    },
+    "n2k": {
+      "type": "object",
+      "title": "Need-to-Know (N2K) Isolation Policy",
+      "description": "Stage 1 narrowing, allowlisted workspace/env staging, forbidden-term rules, and optional Tier 2 opaque token map (required when execution_mode=n2k-delegated).",
+      "additionalProperties": false,
+      "required": ["tier", "allowlisted_files", "allowlisted_env", "forbidden_terms"],
+      "properties": {
+        "tier": {
+          "type": "string",
+          "enum": ["tier1-narrowed", "tier2-deidentified"],
+          "title": "N2K Tier",
+          "description": "tier1-narrowed strips org/DAG/repo metadata while keeping generic domain specs; tier2-deidentified replaces sensitive literals with opaque tokens re-hydrated in Stage 3."
+        },
+        "stage2_prompt": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 8000,
+          "title": "Narrowed Stage 2 Prompt",
+          "description": "Optional explicit narrowed prompt for Stage 2; when omitted, Stage 1 derives it from subject.prompt after applying token_map."
+        },
+        "allowlisted_files": {
+          "type": "array",
+          "title": "Allowlisted Staged Files",
+          "description": "Explicit repo-relative files copied into the isolated Stage 2 payload directory (no parent checkout, no symlinks, no dotfiles).",
+          "maxItems": 16,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200,
+            "pattern": "^[a-zA-Z0-9._/-]+$",
+            "not": { "pattern": "(\\.\\.|://|^/|(^|/)\\.)" }
+          }
+        },
+        "allowlisted_env": {
+          "type": "array",
+          "title": "Allowlisted Environment Variables",
+          "description": "Explicit non-secret environment variable names forwarded to Stage 2 (secrets, tokens, and forge vars are unconditionally blocked).",
+          "maxItems": 16,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Z][A-Z0-9_]{1,47}$"
+          }
+        },
+        "forbidden_terms": {
+          "type": "array",
+          "title": "Forbidden Disclosure Terms",
+          "description": "Identifiers, component names, org names, or codenames that must never appear in Stage 2 prompts, rubric, staged files, or staged env.",
+          "maxItems": 64,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 2,
+            "maxLength": 120
+          }
+        },
+        "token_map": {
+          "type": "object",
+          "title": "Tier 2 Opaque Token Map",
+          "description": "Private Stage 1 -> Stage 3 substitution map (e.g. {\"KEEP_001\": \"Private Component\"}). Kept strictly in local vault and never staged to Stage 2.",
+          "propertyNames": {
+            "pattern": "^[A-Z][A-Z0-9_]{2,23}$"
+          },
+          "additionalProperties": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          }
+        },
+        "allowed_delegated_models": {
+          "type": "array",
+          "title": "Allowed Delegated Models",
+          "description": "Optional default allowlist of Stage 2 model IDs when execution_mode=n2k-delegated.",
+          "maxItems": 16,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120
+          }
+        },
+        "purpose_model_allowlists": {
+          "type": "object",
+          "title": "Per-Purpose Delegated Model Allowlists",
+          "description": "Optional split usage-vs-eval Stage 2 model allowlists (overrides allowed_delegated_models per purpose so eval-only models cannot be used in production usage).",
+          "additionalProperties": false,
+          "properties": {
+            "usage": {
+              "type": "array",
+              "maxItems": 16,
+              "uniqueItems": true,
+              "items": { "type": "string", "minLength": 1, "maxLength": 120 }
+            },
+            "eval": {
+              "type": "array",
+              "maxItems": 16,
+              "uniqueItems": true,
+              "items": { "type": "string", "minLength": 1, "maxLength": 120 }
+            }
+          }
+        }
+      }
+    },
+    "models": {
+      "type": "object",
+      "title": "Stage Model Assignments",
+      "description": "Model IDs for proposer, adversarial critic, local judge, and optional Stage B local semantic leak guard.",
+      "additionalProperties": false,
+      "required": ["proposer", "critic", "judge"],
+      "properties": {
+        "proposer": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "default": "model-a",
+          "title": "Proposer Model",
+          "description": "Model ID drafting the initial proposal or design."
+        },
+        "critic": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "default": "model-b",
+          "title": "Critic Model",
+          "description": "Independent adversarial critic model ID attacking assumptions and risks."
+        },
+        "judge": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "default": "model-a",
+          "title": "Local Judge Model",
+          "description": "Self-hosted judge model ID adjudicating Stage 3 after deterministic re-hydration and verification."
+        },
+        "model_tier": {
+          "type": "string",
+          "enum": ["local-small", "local-medium", "local-large", "hosted-frontier"],
+          "title": "Evaluated Model Tier",
+          "description": "Optional size/cost tier label for the evaluated Stage 2 proposer model in DuckDB N2K benchmarks."
+        },
+        "proposer_harness": {
+          "type": "string",
+          "enum": ["http", "pi", "claude", "codex", "agy"],
+          "default": "http",
+          "title": "Proposer Harness",
+          "description": "Execution harness for Stage 2a proposer (http default, or pi/claude/codex/agy CLI)."
+        },
+        "critic_harness": {
+          "type": "string",
+          "enum": ["http", "pi", "claude", "codex", "agy"],
+          "default": "http",
+          "title": "Critic Harness",
+          "description": "Execution harness for Stage 2b adversarial critic (http default, or pi/claude/codex/agy CLI)."
+        },
+        "judge_harness": {
+          "type": "string",
+          "enum": ["http", "pi", "claude", "codex", "agy"],
+          "default": "http",
+          "title": "Judge Harness",
+          "description": "Execution harness for Stage 3 local judge (http default, or pi/claude/codex/agy CLI)."
+        },
+        "semantic_guard": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "title": "Optional Stage B Semantic Guard Model",
+          "description": "Optional local small model (e.g. model-small-4b) for monotonic Stage B quasi-identifier leak checking on sanitized-external-ok bundles."
+        }
+      }
+    },
+    "verification": {
+      "type": "object",
+      "title": "Verification & Fail-Closed Gates",
+      "description": "Thresholds and deterministic checks enforced in Stage 1 and Stage 3.",
+      "additionalProperties": false,
+      "properties": {
+        "require_live": {
+          "type": "boolean",
+          "default": false,
+          "title": "Require Live Gateway",
+          "description": "Fail closed when no OpenAI-compatible gateway URL is configured instead of running deterministic offline mode."
+        },
+        "min_score": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1,
+          "default": 0.75,
+          "title": "Minimum Approval Score",
+          "description": "Minimum adjudicated score [0, 1] required for APPROVE / REVISE_APPLIED."
+        },
+        "fail_closed_on_leak": {
+          "const": true,
+          "type": "boolean",
+          "default": true,
+          "title": "Fail Closed On Leak",
+          "description": "Always true; any n2k-preflight hit terminates execution before Stage 2 delegation."
+        },
+        "deterministic_verifier": {
+          "type": "string",
+          "enum": ["none", "assembly-lint", "json-schema"],
+          "default": "none",
+          "title": "Deterministic Stage 3 Verifier",
+          "description": "Optional deterministic Stage 3 verifier executed locally after re-hydration (non-'none' fails closed unless verifier report is provided)."
+        }
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": { "data_boundary": { "const": "local-only" } },
+        "required": ["data_boundary"]
+      },
+      "then": {
+        "properties": { "execution_mode": { "const": "local-only" } }
+      }
+    },
+    {
+      "if": {
+        "properties": { "execution_mode": { "const": "n2k-delegated" } },
+        "required": ["execution_mode"]
+      },
+      "then": {
+        "required": ["n2k"],
+        "properties": { "data_boundary": { "const": "sanitized-external-ok" } }
+      }
+    }
+  ]
+}

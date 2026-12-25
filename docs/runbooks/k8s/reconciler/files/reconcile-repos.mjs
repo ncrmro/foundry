@@ -11,6 +11,7 @@
 
 import fs from "node:fs";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 
 function parseScalar(raw) {
@@ -199,6 +200,20 @@ function applyLayer(base, layer) {
   if (base.file_refs || layer.file_refs) {
     merged.file_refs = { ...(base.file_refs ?? {}), ...(layer.file_refs ?? {}) };
   }
+  if (base.seed_files || layer.seed_files) {
+    merged.seed_files = { ...(base.seed_files ?? {}), ...(layer.seed_files ?? {}) };
+  }
+  if (base.seed_file_refs || layer.seed_file_refs) {
+    merged.seed_file_refs = { ...(base.seed_file_refs ?? {}), ...(layer.seed_file_refs ?? {}) };
+  }
+  if (base.extra_allowed_workflows || layer.extra_allowed_workflows) {
+    merged.extra_allowed_workflows = [
+      ...new Set([
+        ...(base.extra_allowed_workflows ?? []),
+        ...(layer.extra_allowed_workflows ?? []),
+      ]),
+    ];
+  }
   if (base.actions_variables || layer.actions_variables) {
     merged.actions_variables = { ...(base.actions_variables ?? {}), ...(layer.actions_variables ?? {}) };
   }
@@ -227,6 +242,19 @@ function applyLayer(base, layer) {
       layer.tag_protections,
       (tp) => tp.name_pattern
     );
+  }
+  if (base.workflow_concurrency || layer.workflow_concurrency) {
+    const mergedWc = { ...(base.workflow_concurrency ?? {}) };
+    for (const [wf, policy] of Object.entries(layer.workflow_concurrency ?? {})) {
+      if (policy === null || policy === false) {
+        // Keep explicit false tombstone so exact opt-outs override wildcard policies like "cron-*".
+        mergedWc[wf] = false;
+      } else {
+        const prev = mergedWc[wf] && typeof mergedWc[wf] === "object" ? mergedWc[wf] : {};
+        mergedWc[wf] = { ...prev, ...policy };
+      }
+    }
+    merged.workflow_concurrency = mergedWc;
   }
   return merged;
 }
@@ -257,11 +285,144 @@ function listsEqual(a, b) {
   return na.length === nb.length && na.every((v, i) => v === nb[i]);
 }
 
+function formatYamlScalar(val) {
+  if (typeof val === "boolean" || typeof val === "number") return String(val);
+  const s = String(val);
+  if (s === "" || /[:#]/.test(s) || /^[\s{\[\*&!|>'"%@`]/.test(s)) {
+    return JSON.stringify(s);
+  }
+  return s;
+}
+
+/** Match a workflow stem (e.g. "cron-fleet-audit") against exact or `*` glob patterns (e.g. "cron-*"). */
+export function workflowMatchesPattern(stem, pattern) {
+  const cleanPattern = String(pattern).replace(/\.(ya?ml)$/i, "");
+  if (!cleanPattern.includes("*")) return stem === cleanPattern;
+  const escaped = cleanPattern.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*");
+  return new RegExp(`^${escaped}$`).test(stem);
+}
+
+/** Read a ref file strictly contained under specDir (rejects `..` traversal, symlinks escaping specDir, directories, and missing files). */
+export function readContainedSpecFile(specDir, refName) {
+  const realBase = fs.realpathSync(specDir);
+  const candidate = path.resolve(realBase, refName);
+  if (!fs.existsSync(candidate)) {
+    throw new Error(`Referenced file "${refName}" does not exist under ${specDir}`);
+  }
+  const realTarget = fs.realpathSync(candidate);
+  const rel = path.relative(realBase, realTarget);
+  if (rel.startsWith("..") || path.isAbsolute(rel)) {
+    throw new Error(`Referenced file "${refName}" escapes spec directory ${specDir}`);
+  }
+  if (!fs.statSync(realTarget).isFile()) {
+    throw new Error(`Referenced file "${refName}" is not a regular file`);
+  }
+  return fs.readFileSync(realTarget, "utf-8");
+}
+
+/**
+ * Inspect and optionally update the top-level `concurrency:` block of a Forgejo
+ * Actions workflow YAML without disturbing comments or job definitions.
+ */
+export function reconcileWorkflowConcurrencyContent(yamlText, policy) {
+  const wantGroup = String(policy.group);
+  const rawCancel = policy["cancel-in-progress"] ?? policy.cancel_in_progress ?? false;
+  const wantCancel =
+    typeof rawCancel === "boolean"
+      ? rawCancel
+      : rawCancel === "true"
+        ? true
+        : rawCancel === "false"
+          ? false
+          : String(rawCancel);
+  const desiredBlock = [
+    "concurrency:",
+    `  group: ${formatYamlScalar(wantGroup)}`,
+    `  cancel-in-progress: ${formatYamlScalar(wantCancel)}`,
+  ];
+
+  const hasTrailingNewline = yamlText.endsWith("\n");
+  const lines = yamlText.replace(/\r\n/g, "\n").split("\n");
+  if (hasTrailingNewline) lines.pop();
+
+  let concStart = -1;
+  let concEnd = -1;
+  let nameEndIdx = -1;
+  let docSepIdx = -1;
+
+  for (let i = 0; i < lines.length; i++) {
+    const cleaned = stripComment(lines[i]);
+    const trimmed = cleaned.trim();
+    if (trimmed === "") continue;
+    const indent = cleaned.search(/\S/);
+    if (indent === 0) {
+      if (trimmed === "---" && docSepIdx === -1 && i === 0) {
+        docSepIdx = i;
+        continue;
+      }
+      const kv = splitKeyVal(trimmed);
+      if (kv) {
+        if (kv[0] === "name" && nameEndIdx === -1) {
+          let end = i;
+          if (/^[>|][-+]?$/.test(kv[1]) || kv[1] === "") {
+            let j = i + 1;
+            while (j < lines.length) {
+              const c = stripComment(lines[j]);
+              if (c.trim() !== "" && c.search(/\S/) === 0) break;
+              j++;
+            }
+            end = j - 1;
+            while (end > i && stripComment(lines[end]).trim() === "") end--;
+          }
+          nameEndIdx = end;
+        }
+        if (kv[0] === "concurrency" && concStart === -1) {
+          concStart = i;
+          let j = i + 1;
+          while (j < lines.length) {
+            const c = stripComment(lines[j]);
+            if (c.trim() !== "" && c.search(/\S/) === 0) break;
+            j++;
+          }
+          // Preserve trailing blank and comment-only lines belonging to the next section
+          let end = j;
+          while (end > concStart + 1 && stripComment(lines[end - 1]).trim() === "") end--;
+          concEnd = end;
+          break;
+        }
+      }
+    }
+  }
+
+  if (concStart !== -1) {
+    let existingGroup = null;
+    let existingCancel = null;
+    for (let i = concStart + 1; i < concEnd; i++) {
+      const cleaned = stripComment(lines[i]);
+      if (cleaned.trim() === "") continue;
+      const kv = splitKeyVal(cleaned.trim());
+      if (!kv) continue;
+      if (kv[0] === "group") existingGroup = parseScalar(kv[1]);
+      if (kv[0] === "cancel-in-progress") existingCancel = parseScalar(kv[1]);
+    }
+    const existingGroupStr = existingGroup == null ? null : String(existingGroup);
+    if (existingGroupStr === wantGroup && existingCancel === wantCancel) {
+      return { status: "in_sync", content: yamlText };
+    }
+    const updated = [...lines.slice(0, concStart), ...desiredBlock, ...lines.slice(concEnd)];
+    return { status: "drifted", content: updated.join("\n") + "\n" };
+  }
+
+  const insertAt = nameEndIdx !== -1 ? nameEndIdx + 1 : docSepIdx !== -1 ? docSepIdx + 1 : 0;
+  const updated = [...lines.slice(0, insertAt), ...desiredBlock, ...lines.slice(insertAt)];
+  return { status: "missing", content: updated.join("\n") + "\n" };
+}
+
 async function reconcileRepo(baseUrl, token, spec, currentUser, mode, specDir) {
   const { owner, name } = spec;
   const rp = `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}`;
   const defaultBranch = spec.default_branch ?? "main";
-  const result = { repo: `${owner}/${name}`, drift: [], actions: [], status: "in_sync" };
+  const result = { repo: `${owner}/${name}`, drift: [], warnings: [], actions: [], status: "in_sync" };
 
   let repo = await api(baseUrl, token, "GET", rp, null, true);
   if (repo === null) {
@@ -302,10 +463,10 @@ async function reconcileRepo(baseUrl, token, spec, currentUser, mode, specDir) {
     }
   }
 
-  // 2. Managed files (inline `files` + relative `file_refs` resolved from specDir)
+  // 2. Managed files (inline `files` + relative `file_refs` strictly contained under specDir)
   const managedFiles = { ...(spec.files ?? {}) };
   for (const [relPath, refName] of Object.entries(spec.file_refs ?? {})) {
-    managedFiles[relPath] = fs.readFileSync(path.join(specDir, refName), "utf-8");
+    managedFiles[relPath] = readContainedSpecFile(specDir, refName);
   }
 
   for (const [relPath, desired] of Object.entries(managedFiles)) {
@@ -341,6 +502,39 @@ async function reconcileRepo(baseUrl, token, spec, currentUser, mode, specDir) {
             sha: existing.sha,
           });
           result.actions.push(`updated_file:${relPath}`);
+        }
+      }
+    }
+  }
+
+  // 2a. Seed-once files (inline `seed_files` + strictly contained `seed_file_refs`; create if missing, never overwrite)
+  const seedFiles = { ...(spec.seed_files ?? {}) };
+  for (const [relPath, refName] of Object.entries(spec.seed_file_refs ?? {})) {
+    seedFiles[relPath] = readContainedSpecFile(specDir, refName);
+  }
+  for (const [relPath, desired] of Object.entries(seedFiles)) {
+    const encodedRel = relPath.split("/").map(encodeURIComponent).join("/");
+    const ep = `${rp}/contents/${encodedRel}`;
+    const existing = await api(
+      baseUrl,
+      token,
+      "GET",
+      `${ep}?ref=${encodeURIComponent(defaultBranch)}`,
+      null,
+      true
+    );
+    if (existing === null) {
+      result.drift.push(`seed_file:${relPath}_missing`);
+      if (mode === "reconcile") {
+        try {
+          await api(baseUrl, token, "POST", ep, {
+            branch: defaultBranch,
+            content: Buffer.from(String(desired), "utf-8").toString("base64"),
+            message: `chore: seed ${relPath} via Foundry reconciler`,
+          });
+          result.actions.push(`seeded_file:${relPath}`);
+        } catch (err) {
+          result.warnings.push(`seed_file_blocked:${relPath} (${err.message})`);
         }
       }
     }
@@ -467,7 +661,7 @@ async function reconcileRepo(baseUrl, token, spec, currentUser, mode, specDir) {
     }
   }
 
-  // 6. Pinned workflow SHAs (audit & open/update a single PR advancing stale or @main refs)
+  // 6a. Pinned workflow SHAs (audit & open/update a single PR advancing stale or @main refs)
   const pinnedWorkflows = spec.pinned_workflows ?? {};
   const pinnedEntries = Object.entries(pinnedWorkflows).filter(([, sha]) => typeof sha === "string" && sha.trim());
   if (pinnedEntries.length > 0) {
@@ -479,13 +673,13 @@ async function reconcileRepo(baseUrl, token, spec, currentUser, mode, specDir) {
       null,
       true
     );
-    const wfFiles = Array.isArray(wfEntries)
+    const pinWfFiles = Array.isArray(wfEntries)
       ? wfEntries.filter((e) => e.type === "file" && /\.ya?ml$/i.test(e.name))
       : [];
     const pinBranch = "chore/foundry-reconcile-workflow-pins";
     const updates = [];
 
-    for (const wf of wfFiles) {
+    for (const wf of pinWfFiles) {
       const fileObj = await api(
         baseUrl,
         token,
@@ -567,7 +761,135 @@ async function reconcileRepo(baseUrl, token, spec, currentUser, mode, specDir) {
     }
   }
 
-  if (result.drift.length > 0) {
+  // 6b. Workflow allowlist & concurrency policies (standard <agent,validate,release,cron-*> workflows)
+  const allowedPatterns = Array.isArray(spec.allowed_workflows)
+    ? [
+        ...new Set([
+          ...spec.allowed_workflows.map((w) => String(w).replace(/\.(ya?ml)$/i, "")),
+          ...(spec.extra_allowed_workflows ?? []).map((w) => String(w).replace(/\.(ya?ml)$/i, "")),
+        ]),
+      ]
+    : null;
+  const desiredWc = spec.workflow_concurrency ?? {};
+  const hasWildcardWc = Object.keys(desiredWc).some((k) => k.includes("*"));
+
+  let wfFiles = [];
+  if (allowedPatterns !== null || hasWildcardWc) {
+    const wfDir = await api(
+      baseUrl,
+      token,
+      "GET",
+      `${rp}/contents/.forgejo/workflows?ref=${encodeURIComponent(defaultBranch)}`,
+      null,
+      true
+    );
+    if (Array.isArray(wfDir)) {
+      wfFiles = wfDir.filter((e) => e?.type === "file" && /\.(ya?ml)$/i.test(e.name ?? ""));
+    }
+  }
+
+  if (allowedPatterns !== null) {
+    for (const entry of wfFiles) {
+      const stem = entry.name.replace(/\.(ya?ml)$/i, "");
+      if (!allowedPatterns.some((pat) => workflowMatchesPattern(stem, pat))) {
+        const relPath = `.forgejo/workflows/${entry.name}`;
+        result.drift.push(`workflow_disallowed:${relPath}`);
+        if (mode === "reconcile" && Boolean(spec.prune_disallowed_workflows)) {
+          const encodedRel = relPath.split("/").map(encodeURIComponent).join("/");
+          try {
+            await api(baseUrl, token, "DELETE", `${rp}/contents/${encodedRel}`, {
+              branch: defaultBranch,
+              message: `chore: prune disallowed workflow ${relPath} via Foundry reconciler`,
+              sha: entry.sha,
+            });
+            result.actions.push(`deleted_workflow:${relPath}`);
+          } catch (err) {
+            result.warnings.push(`workflow_prune_blocked:${relPath} (${err.message})`);
+          }
+        } else {
+          result.warnings.push(
+            `workflow_disallowed:${relPath} (for scheduled jobs rename to cron-${stem}.yaml, otherwise add "${stem}" to extra_allowed_workflows in repos.yaml)`
+          );
+        }
+      }
+    }
+  }
+
+  // Resolve exact + wildcard workflow_concurrency targets (exact match & false tombstones take precedence over glob)
+  const excludedStems = new Set(
+    Object.entries(desiredWc)
+      .filter(([k, v]) => !k.includes("*") && (v === false || v === null))
+      .map(([k]) => k.replace(/\.(ya?ml)$/i, ""))
+  );
+  const wcTargets = new Map();
+  for (const [wfKey, policy] of Object.entries(desiredWc)) {
+    if (!policy || typeof policy !== "object" || !policy.group) continue;
+    if (wfKey.includes("*")) {
+      for (const entry of wfFiles) {
+        const stem = entry.name.replace(/\.(ya?ml)$/i, "");
+        if (excludedStems.has(stem)) continue;
+        if (workflowMatchesPattern(stem, wfKey)) {
+          const relPath = `.forgejo/workflows/${entry.name}`;
+          if (!wcTargets.has(relPath)) wcTargets.set(relPath, policy);
+        }
+      }
+    } else {
+      const candidates = /\.(ya?ml)$/i.test(wfKey)
+        ? [wfKey.includes("/") ? wfKey : `.forgejo/workflows/${wfKey}`]
+        : [`.forgejo/workflows/${wfKey}.yaml`, `.forgejo/workflows/${wfKey}.yml`];
+      for (const relPath of candidates) {
+        const encodedRel = relPath.split("/").map(encodeURIComponent).join("/");
+        const ep = `${rp}/contents/${encodedRel}`;
+        const res = await api(
+          baseUrl,
+          token,
+          "GET",
+          `${ep}?ref=${encodeURIComponent(defaultBranch)}`,
+          null,
+          true
+        );
+        if (res !== null) {
+          wcTargets.set(relPath, { ...policy, _existing: res });
+          break;
+        }
+      }
+    }
+  }
+
+  const canWriteWorkflows = Boolean(spec.reconcile_workflow_files);
+  for (const [foundPath, policy] of wcTargets.entries()) {
+    const encodedRel = foundPath.split("/").map(encodeURIComponent).join("/");
+    const ep = `${rp}/contents/${encodedRel}`;
+    const existing =
+      policy._existing ??
+      (await api(baseUrl, token, "GET", `${ep}?ref=${encodeURIComponent(defaultBranch)}`, null, true));
+    if (existing === null) continue;
+
+    const actual = Buffer.from(existing.content ?? "", "base64").toString("utf-8");
+    const check = reconcileWorkflowConcurrencyContent(actual, policy);
+    if (check.status !== "in_sync") {
+      result.drift.push(`workflow_concurrency_${check.status}:${foundPath}`);
+      if (mode === "reconcile" && canWriteWorkflows) {
+        try {
+          await api(baseUrl, token, "PUT", ep, {
+            branch: defaultBranch,
+            content: Buffer.from(check.content, "utf-8").toString("base64"),
+            message: `chore: enforce concurrency policy in ${foundPath} via Foundry reconciler`,
+            sha: existing.sha,
+          });
+          result.actions.push(`updated_workflow_concurrency:${foundPath}`);
+        } catch (err) {
+          result.warnings.push(`workflow_concurrency_update_blocked:${foundPath} (${err.message})`);
+        }
+      } else {
+        result.warnings.push(`workflow_concurrency_${check.status}:${foundPath}`);
+      }
+    }
+  }
+
+  if (result.warnings.length > 0) {
+    result.status = mode === "reconcile" ? "reconciled_with_warnings" : "drift_detected";
+  } else if (result.drift.length > 0) {
     result.status = mode === "reconcile" ? "reconciled" : "drift_detected";
   }
   return result;
@@ -580,6 +902,10 @@ async function main() {
       mode: { type: "string", default: process.env.RECONCILE_MODE ?? "reconcile" },
       url: { type: "string", default: process.env.FORGEJO_URL ?? "http://127.0.0.1:3000" },
       token: { type: "string", default: process.env.FORGEJO_TOKEN ?? "" },
+      "fail-on-warnings": {
+        type: "boolean",
+        default: process.env.RECONCILE_FAIL_ON_WARNINGS === "true",
+      },
     },
   });
 
@@ -616,20 +942,40 @@ async function main() {
   }
 
   const driftCount = results.filter((r) => r.drift.length > 0).length;
+  const warningCount = results.reduce((n, r) => n + r.warnings.length, 0);
+  const failOnWarnings =
+    values["fail-on-warnings"] || Boolean(defaults.fail_on_drift_warnings);
+  const isActions = Boolean(process.env.GITHUB_ACTIONS || process.env.FORGEJO_ACTIONS);
+
   console.log(
-    `[foundry-reconcile] mode=${values.mode} user=${currentUser} repos=${results.length} drift=${driftCount}`
+    `[foundry-reconcile] mode=${values.mode} user=${currentUser} repos=${results.length} drift=${driftCount} warnings=${warningCount}`
   );
   for (const r of results) {
     console.log(
       `  - ${r.repo}: status=${r.status} ` +
         `drift=[${r.drift.join(", ") || "none"}] ` +
+        `warnings=[${r.warnings.join(", ") || "none"}] ` +
         `actions=[${r.actions.join(", ") || "none"}]`
     );
+    for (const w of r.warnings) {
+      if (isActions) console.log(`::warning title=${r.repo}::${w}`);
+      else console.warn(`WARN [${r.repo}]: ${w}`);
+    }
   }
-  process.exit(values.mode === "audit" && driftCount > 0 ? 2 : 0);
+  if ((values.mode === "audit" && driftCount > 0) || (failOnWarnings && warningCount > 0)) {
+    process.exit(2);
+  }
+  process.exit(0);
 }
 
-main().catch((err) => {
-  console.error(err?.message ?? err);
-  process.exit(1);
-});
+export { applyLayer, mergeSpec, parseYaml };
+
+const isEntrypoint =
+  process.argv[1] && import.meta.url === pathToFileURL(fs.realpathSync(process.argv[1])).href;
+
+if (isEntrypoint) {
+  main().catch((err) => {
+    console.error(err?.message ?? err);
+    process.exit(1);
+  });
+}

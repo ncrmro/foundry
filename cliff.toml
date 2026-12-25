@@ -1,6 +1,6 @@
 # git-cliff configuration — Conventional Commits in, semver + CHANGELOG.md out.
 # Drives both the moving `alpha` prerelease and the automated release PR flow
-# in `.github/workflows/release.yml`.
+# in `.forgejo/workflows/release.yaml`.
 
 [bump]
 features_always_bump_minor = true
@@ -27,7 +27,7 @@ trim = true
 conventional_commits = true
 filter_unconventional = false
 protect_breaking_commits = true
-tag_pattern = "v[0-9]*"
+tag_pattern = "^v[0-9]+\\.[0-9]+\\.[0-9]+$"
 commit_parsers = [
   { message = "^feat", group = "<!-- 0 -->Features" },
   { message = "^fix", group = "<!-- 1 -->Bug fixes" },

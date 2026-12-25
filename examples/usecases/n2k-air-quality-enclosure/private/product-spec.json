@@ -1,0 +1,52 @@
+{
+  "schema_version": 1,
+  "classification": "local-only",
+  "project_id": "air-quality-monitor-evt1",
+  "org_codename": "acme-living-env",
+  "product_name": "Acme Indoor Air Quality Monitor (ESP32-S3 + SCD41)",
+  "internal_components": [
+    {
+      "token": "KEEP_001",
+      "library_id": "library/catalog/seeed-xiao-esp32-s3",
+      "name": "Seeed Studio XIAO ESP32-S3",
+      "status": "provisional",
+      "nominal_pcb_mm": [21.0, 17.8, 1.4],
+      "usb_c_envelope_mm": [6.5, 9.0, 3.2],
+      "rf_shield_envelope_mm": [11.2, 10.0, 2.0],
+      "header_drop_below_pcb_mm": 4.0,
+      "unknowns": [
+        "Owned-board caliper PCB outline and exact header pin length",
+        "Onboard vs U.FL antenna clearance variant"
+      ]
+    },
+    {
+      "token": "KEEP_002",
+      "library_id": "library/catalog/sensirion-scd41-breakout",
+      "name": "Sensirion SCD41 CO2 sensor breakout",
+      "status": "provisional",
+      "interface": "I2C 0x62",
+      "nominal_carrier_pcb_mm": [15.0, 18.0, 1.6],
+      "sensor_envelope_mm": [10.0, 10.0, 6.5],
+      "unknowns": [
+        "Purchased breakout carrier vendor, mounting hole spacing, and measured height"
+      ]
+    },
+    {
+      "token": "KEEP_003",
+      "library_id": "library/catalog/noctua-nf-a4x20-5v-pwm",
+      "name": "Noctua NF-A4x20 5V PWM",
+      "status": "provisional",
+      "nominal_body_mm": [40.0, 40.0, 20.0],
+      "nominal_with_pads_mm": [40.0, 40.0, 22.0],
+      "mounting_pitch_mm": [32.0, 32.0],
+      "rated_voltage_v": 5,
+      "connector": "4-pin PWM"
+    }
+  ],
+  "port_token_map": {
+    "PORT_A": "Seeed XIAO ESP32-S3 USB-C power & serial port",
+    "PORT_B": "SCD41 ambient air intake grille",
+    "PORT_C": "Noctua NF-A4x20 40mm exhaust grille"
+  },
+  "confidential_notes": "Internal pre-release environmental sensing device integrating local-first telemetry into org/workshop and org/product. Must never disclose board selection, CO2 sensing purpose, or brand codename to external enclosure or COTS subcontractors."
+}

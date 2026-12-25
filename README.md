@@ -164,10 +164,13 @@ These visuals are planned for `docs/assets/readme/` (and the Foundry lab page) s
 - [Verified Core Use Cases](docs/usecases/USC-0001-core-use-cases.md)
 - [Research DAG Map-Reduce as a "Free Eval"](docs/usecases/USC-0003-research-dag-map-reduce.md)
 - [Composable Workflow Primitives: Persona Panel Map-Reduce & Freshness Hooks](docs/usecases/USC-0017-composable-dag-matrix-reduce.md)
+- [Forgejo OIDC Agents, GitHub Mirroring, CODEOWNERS Automerge & Flux Release](docs/usecases/USC-0024-forgejo-oidc-mirror-and-flux-release.md)
 - [Automated Skill Ablation & New-Model Regression Evals](docs/usecases/USC-0015-automated-skill-ablation-evals.md)
 - [Standardized Foundry Measurement Benchmarks](docs/usecases/USC-0005-measurement-benchmarks.md)
 - [Constrained Hill Climbing & Automated RSI Guardrails](docs/usecases/USC-0008-constrained-hill-climbing-rsi.md)
 - [Monotonic Eval Issue Templates & Tool-Surface Matrix (`MCP` × `tea` × `fj`)](docs/usecases/USC-0020-monotonic-eval-issue-tool-matrix.md)
+- [Need-to-Know (N2K) Adversarial Review & Blind Hardware Subtask DAG (`USC-0025`)](docs/usecases/USC-0025-need-to-know-adversarial-review-dag.md)
+- [Markdown-to-Manifest Parallel Persona Panel (`USC-0026`)](docs/usecases/USC-0026-persona-panel-markdown-fanout.md)
 - [Code Reaper — Scheduled & Manual Dead-Code Hygiene](docs/usecases/USC-0010-code-reaper.md)
 
 </details>

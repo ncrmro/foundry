@@ -1,0 +1,39 @@
+# Purpose: Thin caller for automated Foundry agent turns on issues and pull requests.
+# Foundry manages: top-level `concurrency:` block via repos.yaml (cancel-in-progress: false).
+# Safe knobs: look for `# TUNE:` comments below (triggers, model/runner inputs).
+# Local debug: `act issue_comment -W .forgejo/workflows/agent.yaml`.
+# Not dogma: delete or disable via repos.yaml if this repo does not use automated agent turns; see docs/workflows.md.
+
+name: Agent
+
+# MANAGED by foundry-reconciler (repos.yaml -> workflow_concurrency.agent)
+# Never cancel an active agent turn mid-flight; serialize per dispatched target/issue/PR/ref.
+concurrency:
+  group: agent-${{ forgejo.event.inputs.target_number || forgejo.event.issue.number || forgejo.event.pull_request.number || forgejo.ref }}
+  cancel-in-progress: false
+
+on:
+  issue_comment:
+    types: [created]
+  pull_request_review_comment:
+    types: [created]
+  workflow_dispatch:
+    inputs:
+      target_number:
+        description: "Issue or PR number for concurrency serialization"
+        required: false
+        default: ""
+      cell:
+        description: "Foundry agent cell name (e.g. triage, implement, review)"
+        required: false
+        default: "triage"
+
+jobs:
+  # --- Foundry defaults (thin caller) ---
+  agent:
+    # TUNE: Pin to a reviewed tag (e.g. @v0.1.0) for production stability or @main for latest.
+    uses: ncrmro/foundry/.forgejo/workflows/agent.yaml@main
+    with:
+      # TUNE: Required cell input for ncrmro/foundry/.forgejo/workflows/agent.yaml.
+      cell: ${{ inputs.cell || 'triage' }}
+    secrets: inherit

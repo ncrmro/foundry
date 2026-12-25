@@ -1,0 +1,186 @@
+name: Persona Panel (Markdown-to-Manifest Parallel Fan-Out)
+# Low-code reference workflow: parses docs/personas.md into a JSON manifest,
+# fans out one parallel agent-cell job per persona x harness, and reduces into ATIF-v1.8 + summary.
+
+on:
+  workflow_dispatch:
+    inputs:
+      personas_file:
+        description: "Markdown file defining personas as ## Title (`slug`) sections"
+        required: false
+        default: "docs/personas.md"
+      target:
+        description: "Review target (PR number, doc path, or summary)"
+        required: false
+        default: "docs/usecases/USC-0025-need-to-know-adversarial-review-dag.md"
+      model:
+        description: "Model identifier passed to agent-cell"
+        required: false
+        default: "model-a"
+      harnesses:
+        description: "Comma-separated or JSON array of harnesses (http, pi, claude, codex, agy)"
+        required: false
+        default: "http"
+
+jobs:
+  plan:
+    name: plan
+    runs-on: self-hosted
+    outputs:
+      personas_json: ${{ steps.parse.outputs.personas_json }}
+      harnesses_json: ${{ steps.parse.outputs.harnesses_json }}
+      manifest_path: ${{ steps.parse.outputs.manifest_path }}
+    steps:
+      - name: Parse Markdown personas into JSON manifest
+        id: parse
+        shell: sh
+        env:
+          PERSONAS_FILE: "${{ inputs.personas_file || 'docs/personas.md' }}"
+          TARGET: "${{ inputs.target || 'docs/usecases/USC-0025-need-to-know-adversarial-review-dag.md' }}"
+          HARNESSES_RAW: "${{ inputs.harnesses || 'http' }}"
+          ACT_OUT_DIR: "${{ env.ACT_OUT_DIR }}"
+        run: |
+          set -eu
+          node -e '
+            const fs = require("node:fs");
+            const path = require("node:path");
+            const outBase = process.env.ACT_OUT_DIR ? path.join(process.env.ACT_OUT_DIR, "persona-panel") : path.resolve(".act-out/persona-panel");
+            const repoRoot = process.env.ACT_OUT_DIR ? path.dirname(process.env.ACT_OUT_DIR) : process.cwd();
+            const rel = process.env.PERSONAS_FILE;
+            const filePath = fs.existsSync(rel) ? path.resolve(rel) : path.join(repoRoot, rel);
+            const md = fs.readFileSync(filePath, "utf8");
+            const personas = [];
+            const seen = new Set();
+            const re = /^##\s+(.+?)\s+\(`([a-z0-9-]+)`\)\s*\n+([\s\S]*?)(?=^##\s+|(?![\s\S]))/gm;
+            for (const m of md.matchAll(re)) {
+              const slug = m[2].trim();
+              if (seen.has(slug)) {
+                console.error(`ERROR: Duplicate persona slug "${slug}" in ${filePath}`);
+                process.exit(1);
+              }
+              seen.add(slug);
+              personas.push({
+                title: m[1].trim(),
+                slug,
+                focus: m[3].trim().replace(/\s+/g, " "),
+              });
+            }
+            if (personas.length === 0) {
+              console.error(`ERROR: No "## Title (\`slug\`)" sections found in ${filePath}`);
+              process.exit(1);
+            }
+            const allowedHarnesses = new Set(["http", "pi", "claude", "codex", "agy"]);
+            const rawH = String(process.env.HARNESSES_RAW || "http").trim();
+            const harnesses = [...new Set(
+              (rawH.startsWith("[") ? JSON.parse(rawH) : rawH.split(","))
+                .map(h => String(h).trim().toLowerCase())
+                .filter(Boolean)
+            )];
+            for (const h of harnesses) {
+              if (!allowedHarnesses.has(h)) {
+                console.error(`ERROR: Unsupported harness "${h}"`);
+                process.exit(1);
+              }
+            }
+            fs.mkdirSync(path.join(outBase, "cells"), { recursive: true });
+            const manifestPath = path.join(outBase, "manifest.json");
+            fs.writeFileSync(manifestPath, JSON.stringify({
+              schema_version: "persona-panel-manifest-v1",
+              source_file: rel,
+              target: process.env.TARGET,
+              harnesses,
+              personas,
+            }, null, 2) + "\n");
+            fs.appendFileSync(process.env.GITHUB_OUTPUT, `personas_json=${JSON.stringify(personas)}\n`);
+            fs.appendFileSync(process.env.GITHUB_OUTPUT, `harnesses_json=${JSON.stringify(harnesses)}\n`);
+            fs.appendFileSync(process.env.GITHUB_OUTPUT, `manifest_path=${manifestPath}\n`);
+            console.log(`OK: Parsed ${personas.length} personas x ${harnesses.length} harness(es) from ${rel}`);
+          '
+
+  review:
+    name: review (${{ matrix.persona.slug }} / ${{ matrix.harness }})
+    needs: [plan]
+    runs-on: self-hosted
+    strategy:
+      fail-fast: false
+      matrix:
+        persona: ${{ fromJSON(needs.plan.outputs.personas_json) }}
+        harness: ${{ fromJSON(needs.plan.outputs.harnesses_json) }}
+    steps:
+      - name: Run persona critique via agent-cell
+        uses: https://github.com/ncrmro/foundry/actions/agent-cell@main
+        with:
+          cell: "${{ matrix.persona.slug }}--${{ matrix.harness }}"
+          use_case: persona-panel
+          target: "${{ inputs.target || 'docs/usecases/USC-0025-need-to-know-adversarial-review-dag.md' }}"
+          prompt: "Review as ${{ matrix.persona.title }} (${{ matrix.persona.slug }}): ${{ matrix.persona.focus }}"
+          model: "${{ inputs.model || 'model-a' }}"
+          harness: "${{ matrix.harness }}"
+          run_id: persona-panel
+          out_dir: "${{ env.ACT_OUT_DIR || '.act-out' }}"
+
+  synthesize:
+    name: synthesize
+    needs: [plan, review]
+    runs-on: self-hosted
+    steps:
+      - name: Reduce parallel agent-cell ATIF receipts into summary and ATIF-v1.8
+        shell: sh
+        env:
+          TARGET: "${{ inputs.target || 'docs/usecases/USC-0025-need-to-know-adversarial-review-dag.md' }}"
+          MODEL: "${{ inputs.model || 'model-a' }}"
+          ACT_OUT_DIR: "${{ env.ACT_OUT_DIR }}"
+        run: |
+          set -eu
+          node -e '
+            const fs = require("node:fs");
+            const path = require("node:path");
+            const outBase = process.env.ACT_OUT_DIR ? path.join(process.env.ACT_OUT_DIR, "persona-panel") : path.resolve(".act-out/persona-panel");
+            const manifest = JSON.parse(fs.readFileSync(path.join(outBase, "manifest.json"), "utf8"));
+            const cells = [];
+            for (const p of manifest.personas) {
+              for (const h of (manifest.harnesses || ["http"])) {
+                const cellPath = path.join(outBase, "cells", `cell-${p.slug}--${h}.atif.json`);
+                const atif = JSON.parse(fs.readFileSync(cellPath, "utf8"));
+                const ex = atif.final_metrics?.extra || {};
+                cells.push({
+                  slug: p.slug,
+                  title: p.title,
+                  harness: ex.harness || h,
+                  mode: ex.mode || "offline-dry-run",
+                  verdict: ex.verdict || "DRY_RUN",
+                  prompt_tokens: Number(atif.final_metrics?.total_prompt_tokens) || 0,
+                  completion_tokens: Number(atif.final_metrics?.total_completion_tokens) || 0,
+                  cost_usd: Number(atif.final_metrics?.total_cost_usd) || 0,
+                });
+              }
+            }
+            const summary = {
+              schema_version: "persona-panel-summary-v1",
+              target: process.env.TARGET,
+              persona_count: manifest.personas.length,
+              cell_count: cells.length,
+              cells,
+            };
+            fs.writeFileSync(path.join(outBase, "summary.json"), JSON.stringify(summary, null, 2) + "\n");
+            const atif = {
+              schema_version: "ATIF-v1.8",
+              session_id: "persona-panel-summary",
+              agent: { name: "foundry-persona-panel", version: "1.0.0", model_name: process.env.MODEL },
+              steps: cells.map((c, i) => ({
+                step_id: i + 1,
+                source: "agent",
+                message: `Persona review [${c.slug}/${c.harness}] (${c.title}) on ${process.env.TARGET}: ${c.verdict}`,
+                extra: { persona_slug: c.slug, harness: c.harness, mode: c.mode, verdict: c.verdict },
+              })),
+              final_metrics: {
+                total_steps: cells.length,
+                total_prompt_tokens: cells.reduce((s, c) => s + c.prompt_tokens, 0),
+                total_completion_tokens: cells.reduce((s, c) => s + c.completion_tokens, 0),
+                total_cost_usd: cells.reduce((s, c) => s + c.cost_usd, 0),
+                extra: { persona_count: manifest.personas.length, cell_count: cells.length, target: process.env.TARGET },
+              },
+            };
+            fs.writeFileSync(path.join(outBase, "atif.json"), JSON.stringify(atif, null, 2) + "\n");
+            console.log(`OK: Synthesized ${cells.length} cells (${manifest.personas.length} personas x ${manifest.harnesses.length} harnesses) -> ${path.join(outBase, "atif.json")}`);
+          '

@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { fetchWithRetry, mintForgejoOidcToken, presignS3Url, putOidcArtifact, putRawArtifact } from "../s3-raw-artifact/index.mjs";
+import { buildHarnessCommand, normalizeHarness, runCliHarness } from "./harness.mjs";
 
 /** @param {string} raw */
 export const sanitizeCellId = (raw) => String(raw).replace(/[^a-zA-Z0-9._-]+/g, "_").replace(/^_+|_+$/g, "") || "cell";
@@ -15,44 +16,42 @@ export const sanitizeCellId = (raw) => String(raw).replace(/[^a-zA-Z0-9._-]+/g, 
  */
 export async function searchDuckDuckGo(opts) {
   const query = String(opts.query ?? "").trim();
-  if (!query || !opts.mcpUrl) return [];
+  if (!query || !opts.mcpUrl) throw new Error("Search requires a query and ddg_mcp_url.");
   const maxResults = Math.max(1, Math.min(10, Number(opts.maxResults) || 5));
   const fetchImpl = opts.fetchImpl ?? fetch;
 
-  const res = await fetchWithRetry(
-    opts.mcpUrl,
-    {
-      method: "POST",
-      headers: { "content-type": "application/json", accept: "application/json" },
-      body: JSON.stringify({
-        jsonrpc: "2.0",
-        id: 1,
-        method: "tools/call",
-        params: { name: "search", arguments: { query, max_results: maxResults } },
-      }),
-    },
-    { fetchImpl, maxRetries: 2, baseDelayMs: 300 },
-  );
-  if (!res.ok) throw new Error(`Search MCP request failed (HTTP ${res.status}).`);
-  /** @type {any} */
-  const data = await res.json();
-  const text = String(data?.result?.content?.[0]?.text ?? "[]");
-  try {
-    const arr = JSON.parse(text);
-    if (Array.isArray(arr)) {
-      return arr
-        .slice(0, maxResults)
-        .map((r) => ({
-          title: String(r?.title ?? ""),
-          url: String(r?.url ?? r?.href ?? ""),
-          snippet: String(r?.snippet ?? r?.body ?? ""),
-        }))
-        .filter((r) => /^https?:\/\//.test(r.url));
-    }
-  } catch {
-    return [];
+  // DDGS auto can return only engine-relative redirects. Never cite those paths.
+  for (const backend of ["auto", "bing"]) {
+    const res = await fetchWithRetry(
+      opts.mcpUrl,
+      {
+        method: "POST",
+        headers: { "content-type": "application/json", accept: "application/json, text/event-stream" },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "tools/call",
+          params: { name: "search_text", arguments: { query, max_results: maxResults, backend } },
+        }),
+      },
+      { fetchImpl, maxRetries: 2, baseDelayMs: 300 },
+    );
+    if (!res.ok) throw new Error(`Search MCP request failed (HTTP ${res.status}).`);
+    /** @type {any} */
+    const data = await res.json();
+    if (data?.error || data?.result?.isError) throw new Error("Search MCP tool failed.");
+    const rows = data?.result?.structuredContent?.result ??
+      data?.result?.content?.flatMap((/** @type {any} */ block) => JSON.parse(block.text));
+    if (!Array.isArray(rows)) throw new Error("Invalid search MCP response.");
+    const results = rows.map((r) => ({
+      title: String(r?.title ?? ""),
+      url: String(r?.url ?? r?.href ?? ""),
+      snippet: String(r?.snippet ?? r?.body ?? ""),
+    })).filter((r) => /^https?:\/\//.test(r.url)).slice(0, maxResults);
+    if (results.length) return results;
+    if (!rows.length) break;
   }
-  return [];
+  throw new Error("Search MCP returned no usable URLs.");
 }
 
 /**
@@ -181,7 +180,7 @@ export async function callGatewayWithRetry(opts) {
 /**
  * Execute one agent cell, emit a standard ATIF-v1.8 trajectory (the sole inter-job contract),
  * and optionally upload it via OIDC or S3.
- * @param {{ cell: string, useCase: string, target?: string, prompt?: string, model?: string, priorityClass?: string, clientName?: string, requireLive?: boolean, enableSearch?: boolean, searchQuery?: string, ddgMcpUrl?: string, gatewayUrl?: string, gatewayToken?: string, gatewayOidcAudience?: string, runId: string, outDir: string, putUrl?: string, oidcArtifact?: { mode: "oidc-http" | "oidc-pages", baseUrl: string, key: string, allowedPrefix: string, audience?: string, jwt?: string }, s3?: { endpoint: string, bucket: string, region: string, accessKey: string, secretKey: string, key: string, allowedPrefix: string }, maxRetries?: number, baseDelayMs?: number, timeoutMs?: number, fetchImpl?: typeof fetch, sleep?: (ms: number) => Promise<void> }} opts
+ * @param {{ cell: string, useCase: string, target?: string, prompt?: string, model?: string, harness?: string, thinking?: string, tools?: string, priorityClass?: string, clientName?: string, requireLive?: boolean, enableSearch?: boolean, searchQuery?: string, ddgMcpUrl?: string, gatewayUrl?: string, gatewayToken?: string, gatewayOidcAudience?: string, runId: string, outDir: string, putUrl?: string, oidcArtifact?: { mode: "oidc-http" | "oidc-pages", baseUrl: string, key: string, allowedPrefix: string, audience?: string, jwt?: string }, s3?: { endpoint: string, bucket: string, region: string, accessKey: string, secretKey: string, key: string, allowedPrefix: string }, maxRetries?: number, baseDelayMs?: number, timeoutMs?: number, fetchImpl?: typeof fetch, sleep?: (ms: number) => Promise<void> }} opts
  */
 export async function runAgentCell(opts) {
   const cell = String(opts.cell ?? "").trim();
@@ -217,42 +216,86 @@ export async function runAgentCell(opts) {
     ? `Assigned cell: ${cell}\n\n${opts.prompt}${searchContext}`
     : `Evaluate "${opts.target || "target"}" for use case "${opts.useCase}" as cell "${cell}".${searchContext}`;
 
+  const harness = normalizeHarness(/** @type {any} */ (opts).harness);
   let mode = "offline-dry-run";
   let verdict = "DRY_RUN";
   let score = 0.0;
   let confidence = 1.0;
-  let summary = `Offline dry-run ATIF trajectory for cell=${cell} (no OPENAI_API_KEY or gateway configured).`;
+  let summary = `Offline dry-run ATIF trajectory for cell=${cell} harness=${harness} (no OPENAI_API_KEY or gateway configured).`;
   /** @type {any} */
-  let output = { verdict: "DRY_RUN", summary };
+  let output = { verdict: "DRY_RUN", harness, summary };
   /** @type {string[]} */
   let citations = [];
   let attempts = 0;
   let retries = 0;
   let preempted = false;
   let usage = null;
+  /** @type {string | null} */
+  let harnessCommand = null;
+
+  if (harness !== "http" && !opts.gatewayUrl) {
+    // Validate CLI harness command construction offline without leaking any secret.
+    const spec = buildHarnessCommand({
+      harness,
+      prompt: basePrompt,
+      model,
+      gatewayUrl: "https://gateway.offline.invalid",
+      token: "offline-dry-run-placeholder",
+      thinking: /** @type {any} */ (opts).thinking,
+      tools: /** @type {any} */ (opts).tools,
+      clientName: opts.clientName,
+      priorityClass: opts.priorityClass,
+      readOnly: true,
+    });
+    harnessCommand = spec.command;
+  }
 
   if (opts.gatewayUrl) {
-    mode = "live-gateway";
-    const gw = await callGatewayWithRetry({
-      gatewayUrl: opts.gatewayUrl,
-      token: opts.gatewayToken,
-      oidcAudience: opts.gatewayOidcAudience,
-      model,
-      prompt: basePrompt,
-      priorityClass: opts.priorityClass,
-      clientName: opts.clientName,
-      maxRetries: opts.maxRetries,
-      baseDelayMs: opts.baseDelayMs,
-      timeoutMs: opts.timeoutMs,
-      fetchImpl: opts.fetchImpl,
-      sleep: opts.sleep,
-    });
-    attempts = gw.attempts;
-    retries = gw.retries;
-    preempted = gw.preempted;
-    usage = gw.usage;
-    if (!gw.content) throw new Error(`AI Gateway returned empty content for cell="${cell}".`);
-    const judged = parseCellJudgment(gw.content);
+    mode = harness === "http" ? "live-gateway" : `live-harness:${harness}`;
+    let rawContent = "";
+    if (harness === "http") {
+      const gw = await callGatewayWithRetry({
+        gatewayUrl: opts.gatewayUrl,
+        token: opts.gatewayToken,
+        oidcAudience: opts.gatewayOidcAudience,
+        model,
+        prompt: basePrompt,
+        priorityClass: opts.priorityClass,
+        clientName: opts.clientName,
+        maxRetries: opts.maxRetries,
+        baseDelayMs: opts.baseDelayMs,
+        timeoutMs: opts.timeoutMs,
+        fetchImpl: opts.fetchImpl,
+        sleep: opts.sleep,
+      });
+      attempts = gw.attempts;
+      retries = gw.retries;
+      preempted = gw.preempted;
+      usage = gw.usage;
+      rawContent = gw.content;
+    } else {
+      attempts = 1;
+      const token =
+        opts.gatewayToken ||
+        (await mintForgejoOidcToken({ audience: opts.gatewayOidcAudience || new URL(opts.gatewayUrl).host }));
+      const res = runCliHarness({
+        harness,
+        prompt: basePrompt,
+        model,
+        gatewayUrl: opts.gatewayUrl,
+        token,
+        thinking: /** @type {any} */ (opts).thinking,
+        tools: /** @type {any} */ (opts).tools,
+        clientName: opts.clientName,
+        priorityClass: opts.priorityClass,
+        timeoutMs: opts.timeoutMs,
+        readOnly: true,
+      });
+      harnessCommand = res.command;
+      rawContent = res.content;
+    }
+    if (!rawContent) throw new Error(`Harness "${harness}" returned empty content for cell="${cell}".`);
+    const judged = parseCellJudgment(rawContent);
     verdict = judged.verdict;
     score = judged.score;
     confidence = judged.confidence;
@@ -326,6 +369,8 @@ export async function runAgentCell(opts) {
       extra: {
         run_id: runId,
         cell,
+        harness,
+        harness_command: harnessCommand,
         mode,
         status: "ok",
         verdict,
@@ -387,6 +432,10 @@ export async function runCli(env = process.env) {
     target: env.INPUT_TARGET || "",
     prompt: env.INPUT_PROMPT || "",
     model: env.INPUT_MODEL || "model-a",
+    /** @type {any} */
+    harness: env.INPUT_HARNESS || "http",
+    thinking: env.INPUT_THINKING || "",
+    tools: env.INPUT_TOOLS || "",
     priorityClass: env.INPUT_PRIORITY_CLASS || "actions-medium",
     clientName: env.INPUT_CLIENT_NAME || "",
     requireLive: String(env.INPUT_REQUIRE_LIVE ?? "false").toLowerCase() === "true",

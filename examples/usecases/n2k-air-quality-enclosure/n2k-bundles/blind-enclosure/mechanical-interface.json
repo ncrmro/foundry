@@ -1,0 +1,72 @@
+{
+  "schema_version": "mechanical-interface-v1",
+  "units": "mm",
+  "manufacturing": {
+    "process": "FDM 3D printing",
+    "nozzle_mm": 0.4,
+    "wall_thickness_mm": 2.4,
+    "dimensional_tolerance_mm": 0.25,
+    "max_unsupported_overhang_deg": 45,
+    "material_hint": "PETG"
+  },
+  "inner_cavity_aabb": [0.0, 0.0, 0.0, 88.0, 56.0, 46.0],
+  "outer_envelope_max_mm": [95.0, 62.0, 52.0],
+  "keepout_volumes": [
+    {
+      "id": "KEEP_001",
+      "aabb": [4.0, 19.1, 5.0, 25.0, 36.9, 10.0],
+      "bottom_recess_clearance_mm": 4.0,
+      "support_rails": [
+        [4.0, 17.0, 0.0, 27.0, 20.0, 5.0],
+        [4.0, 36.0, 0.0, 27.0, 39.0, 5.0]
+      ],
+      "mount_points_xy": [[6.0, 19.5], [23.0, 36.5]]
+    },
+    {
+      "id": "KEEP_002",
+      "aabb": [35.5, 19.0, 8.0, 50.5, 37.0, 16.1],
+      "support_pad_aabb": [34.0, 17.0, 0.0, 52.0, 39.0, 8.0],
+      "mount_points_xy": [[37.5, 21.0], [48.5, 35.0]],
+      "requires_unobstructed_airflow": true
+    },
+    {
+      "id": "KEEP_003",
+      "aabb": [66.0, 8.0, 3.0, 88.0, 48.0, 43.0],
+      "note": "Includes 2.0 mm vibration-isolation pad stack along X axis (20.0 mm body + 2.0 mm pads = 22.0 mm).",
+      "mounting_boss_pattern_yz_mm": [32.0, 32.0],
+      "support_rails": [
+        [64.0, 8.0, 0.0, 88.0, 48.0, 3.0],
+        [64.0, 8.0, 43.0, 88.0, 48.0, 46.0]
+      ]
+    }
+  ],
+  "shell_openings": [
+    {
+      "id": "PORT_A",
+      "face": "-x",
+      "center_yz_mm": [28.0, 7.5],
+      "opening_mm": [10.0, 6.0],
+      "external_plug_clearance_mm": 6.0
+    },
+    {
+      "id": "PORT_B",
+      "face": "+z",
+      "center_xy_mm": [43.0, 28.0],
+      "grille_window_mm": [24.0, 24.0],
+      "role": "intake"
+    },
+    {
+      "id": "PORT_C",
+      "face": "+x",
+      "center_yz_mm": [28.0, 23.0],
+      "circular_aperture_diameter_mm": 38.0,
+      "mounting_hole_pitch_mm": [32.0, 32.0],
+      "role": "exhaust"
+    }
+  ],
+  "internal_cable_corridor": {
+    "side_channel_y_range_mm": [9.5, 13.0],
+    "inter_module_gap_x_range_mm": [25.0, 35.5],
+    "min_bend_radius_mm": 3.0
+  }
+}

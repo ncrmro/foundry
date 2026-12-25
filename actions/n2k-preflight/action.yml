@@ -1,0 +1,104 @@
+name: Foundry Need-to-Know (N2K) Preflight
+description: >-
+  Fail-closed Stage 1 Need-to-Know (N2K) disclosure gate across prompts, staged workspace files,
+  staged environment variables, and data_boundary / purpose policy before Stage 2 delegation.
+
+inputs:
+  payload_dir:
+    description: "Directory containing ONLY the allowlisted Stage 2 payload files (never the full repository)"
+    required: true
+  prompt_file:
+    description: "Optional path to staged Stage 2 prompt file (if outside payload_dir; fails closed if set and missing)"
+    required: false
+    default: ""
+  data_boundary:
+    description: "Declared disclosure boundary (local-only | sanitized-external-ok)"
+    required: false
+    default: "local-only"
+  source_boundaries_json:
+    description: "Optional JSON array of source boundaries joined through the most-restrictive-wins lattice"
+    required: false
+    default: "[]"
+  execution_mode:
+    description: "Requested execution mode (local-only | n2k-delegated)"
+    required: false
+    default: "local-only"
+  purpose:
+    description: "Policy purpose (usage | eval)"
+    required: false
+    default: "usage"
+  allowlisted_files_json:
+    description: "JSON array of exact relative paths allowed inside payload_dir (empty array permits zero files when delegated)"
+    required: false
+    default: "[]"
+  allowlisted_env_json:
+    description: "JSON array of non-secret env variable names permitted for Stage 2"
+    required: false
+    default: "[]"
+  staged_env_file:
+    description: "Optional JSON file containing the exact key->value env map staged for Stage 2 (fails closed if set and missing)"
+    required: false
+    default: ""
+  forbidden_terms_json:
+    description: "JSON array of private org/product/component terms forbidden in Stage 2 prompt, files, or env"
+    required: false
+    default: "[]"
+  requested_model:
+    description: "Optional Stage 2 model ID validated against allowed_models_json"
+    required: false
+    default: ""
+  allowed_models_json:
+    description: "Optional JSON array of permitted Stage 2 model IDs for this purpose"
+    required: false
+    default: "[]"
+  audit_out:
+    description: "Optional output path for the structured JSON preflight audit report"
+    required: false
+    default: ""
+
+outputs:
+  passed:
+    description: "true if fail-closed preflight passed, false otherwise"
+    value: ${{ steps.run.outputs.passed }}
+  egress_allowed:
+    description: "true only when effective data_boundary=sanitized-external-ok, execution_mode=n2k-delegated, and preflight passed"
+    value: ${{ steps.run.outputs.egress_allowed }}
+  leaked_count:
+    description: "Number of policy/leak violations detected"
+    value: ${{ steps.run.outputs.leaked_count }}
+  staged_file_count:
+    description: "Count of allowlisted files hashed inside payload_dir"
+    value: ${{ steps.run.outputs.staged_file_count }}
+  est_tokens:
+    description: "Estimated Stage 2 token count across prompt + staged files + env"
+    value: ${{ steps.run.outputs.est_tokens }}
+  manifest_sha256:
+    description: "SHA-256 digest of the audited Stage 2 payload manifest (prompt + files + env)"
+    value: ${{ steps.run.outputs.manifest_sha256 }}
+
+runs:
+  using: composite
+  steps:
+    - id: run
+      shell: sh
+      env:
+        INPUT_PAYLOAD_DIR: ${{ inputs.payload_dir }}
+        INPUT_PROMPT_FILE: ${{ inputs.prompt_file }}
+        INPUT_DATA_BOUNDARY: ${{ inputs.data_boundary }}
+        INPUT_SOURCE_BOUNDARIES_JSON: ${{ inputs.source_boundaries_json }}
+        INPUT_EXECUTION_MODE: ${{ inputs.execution_mode }}
+        INPUT_PURPOSE: ${{ inputs.purpose }}
+        INPUT_ALLOWLISTED_FILES_JSON: ${{ inputs.allowlisted_files_json }}
+        INPUT_ALLOWLISTED_ENV_JSON: ${{ inputs.allowlisted_env_json }}
+        INPUT_STAGED_ENV_FILE: ${{ inputs.staged_env_file }}
+        INPUT_FORBIDDEN_TERMS_JSON: ${{ inputs.forbidden_terms_json }}
+        INPUT_REQUESTED_MODEL: ${{ inputs.requested_model }}
+        INPUT_ALLOWED_MODELS_JSON: ${{ inputs.allowed_models_json }}
+        INPUT_AUDIT_OUT: ${{ inputs.audit_out }}
+      run: |
+        set -eu
+        if ! command -v node >/dev/null 2>&1; then
+          echo "ERROR: node (>=20) is required on PATH." >&2
+          exit 1
+        fi
+        node "${{ github.action_path }}/index.mjs"

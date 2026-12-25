@@ -1,0 +1,33 @@
+# Purpose: Validate proposed changes (PRs) and main branch pushes.
+# Foundry manages: top-level `concurrency:` block via repos.yaml (cancel-in-progress: true).
+# Safe knobs: look for `# TUNE:` comments below (runner, commands, matrix, timeout).
+# Local debug: run your repo check script locally or `act pull_request -W .forgejo/workflows/validate.yaml`.
+# Not dogma: override concurrency or add jobs freely; see docs/workflows.md in ncrmro/foundry.
+
+name: Validate
+
+# MANAGED by foundry-reconciler (repos.yaml -> workflow_concurrency.validate)
+# Always cancel superseded runs on both PRs and main so stale builds never queue up.
+concurrency:
+  group: validate-${{ forgejo.event.pull_request.number || forgejo.ref }}
+  cancel-in-progress: true
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  # --- Repo customizations ---
+  check:
+    name: check
+    # TUNE: Use `ubuntu-slim` for fast lint/JS/Python checks; use `ubuntu-latest` for heavy/Nix builds.
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-slim' }}
+    timeout-minutes: 15 # TUNE: Adjust to match your repo's normal test duration.
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run repository checks
+        # TUNE: Keep checks in a single locally runnable script so CI and local dev stay identical.
+        run: |
+          echo "Replace with your repo check command (e.g. pnpm check, pytest, cargo test)"

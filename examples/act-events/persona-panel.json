@@ -1,0 +1,8 @@
+{
+  "inputs": {
+    "personas_file": "docs/personas.md",
+    "target": "docs/usecases/USC-0025-need-to-know-adversarial-review-dag.md",
+    "model": "model-a",
+    "harnesses": "pi,claude"
+  }
+}

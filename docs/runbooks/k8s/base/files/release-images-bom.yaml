@@ -8,9 +8,9 @@ on:
         required: false
         default: v0.1.0
       ghcr_owner:
-        description: Target GHCR owner/org (e.g. ncrmro or keystone-systems)
+        description: Target GHCR owner/org (defaults to repository owner)
         required: false
-        default: ncrmro
+        default: ""
       dry_run:
         description: Print crane/cosign commands without pushing to GHCR
         required: false
@@ -38,7 +38,7 @@ jobs:
       - name: Generate per-release image BOM and SHA-256 checksum
         env:
           RELEASE_TAG: ${{ inputs.release_tag || 'v0.1.0' }}
-          GHCR_OWNER: ${{ inputs.ghcr_owner || 'ncrmro' }}
+          GHCR_OWNER: ${{ inputs.ghcr_owner || vars.GHCR_OWNER || github.repository_owner || 'foundry' }}
           OUT_DIR: ${{ env.ACT_OUT_DIR || 'dist' }}/release-images-bom
         run: |
           set -euo pipefail
@@ -53,13 +53,13 @@ jobs:
       - name: Retag-only GHCR mirror and provenance attestation
         env:
           RELEASE_TAG: ${{ inputs.release_tag || 'v0.1.0' }}
-          GHCR_OWNER: ${{ inputs.ghcr_owner || 'ncrmro' }}
+          GHCR_OWNER: ${{ inputs.ghcr_owner || vars.GHCR_OWNER || github.repository_owner || 'foundry' }}
           DRY_RUN: ${{ inputs.dry_run || 'true' }}
         run: |
           set -euo pipefail
           cd "${FOUNDRY_REPO_ROOT:-.}"
           EXTRA_FLAGS=""
-          if [ "${ACT:-}" = "true" ] || [ "$DRY_RUN" = "true" ]; then
+          if [ -n "${ACT_OUT_DIR:-}" ] || [ "$DRY_RUN" = "true" ]; then
             EXTRA_FLAGS="--dry-run"
           fi
           node scripts/images-bom.mjs --mirror --attest \

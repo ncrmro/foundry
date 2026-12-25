@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+# Operator-owned publisher; consumes the existing Podman registry login.
+set -euo pipefail
+ctx="$(cd "$(dirname "$0")" && pwd)"
+cd "$ctx"
+repo="${IMAGE_REPO:-git.ncrmro.com/ncrmro/containers/forgejo-job}"
+revision="$(git rev-parse HEAD)"
+sources=(
+  flake.lock
+  publish-job-image
+  verify.sh
+  Containerfile
+  runner-tools.nix
+)
+if ! git diff --quiet HEAD -- "${sources[@]}"; then
+  echo 'Commit the image sources before publishing.' >&2
+  exit 1
+fi
+image="$repo:$revision"
+digest_file="$(mktemp)"
+trap 'rm -f "$digest_file"' EXIT
+podman build --label "org.opencontainers.image.revision=$revision" \
+  -f Containerfile \
+  -t "$image" .
+# Mandatory post-build verification offline as UID 1000: shared tools, Nix GC
+# root retention, writable single-user store build, and garbage collection.
+podman run --rm -i --network=none "$image" sh -eu < verify.sh
+podman push --digestfile "$digest_file" "$image"
+digest="$(cat "$digest_file")"
+[[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+podman pull "$repo@$digest" > /dev/null
+test "$(podman image inspect --format '{{.Digest}}' "$repo@$digest")" = "$digest"
+printf 'Published and verified: %s@%s\n' "$repo" "$digest"

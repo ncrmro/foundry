@@ -78,6 +78,16 @@ case "$FLOW" in
     WORKFLOW_FILE="actions/workflows/pages-publish.yaml"
     VALIDATE_FILES=(".act-out/${FLOW}/atif.json")
     ;;
+  adversarial-review)
+    EVENT_NAME="workflow_dispatch"
+    WORKFLOW_FILE="actions/workflows/adversarial-review.yaml"
+    VALIDATE_FILES=(".act-out/${FLOW}/atif.json" ".act-out/${FLOW}/dag.json")
+    ;;
+  persona-panel)
+    EVENT_NAME="workflow_dispatch"
+    WORKFLOW_FILE="actions/workflows/persona-panel.yaml"
+    VALIDATE_FILES=(".act-out/${FLOW}/atif.json")
+    ;;
   *)
     echo "ERROR: Unknown flow '${FLOW}'." >&2
     exit 1
@@ -93,7 +103,12 @@ fi
 
 echo "==> Running ${WORKFLOW_FILE} locally via nektos/act (event=${EVENT_NAME}, flow=${FLOW})..."
 ACT_WORKFLOW_FILE="$WORKFLOW_FILE"
-if grep -qE 'uses: https://github.com/|enable-openid-connect:' "$WORKFLOW_FILE"; then
+if [ "$FLOW" = "pr-policy-gate" ]; then
+  # act resolves remote actions even when skipped. Use the local checkout offline.
+  mkdir -p ".act-out/.workflows"
+  ACT_WORKFLOW_FILE=".act-out/.workflows/pr-policy-gate.yaml"
+  sed '/^      - uses: https:.*actions\/checkout@/,/^          persist-credentials: false$/d' "$WORKFLOW_FILE" > "$ACT_WORKFLOW_FILE"
+elif grep -qE 'uses: https://github.com/|enable-openid-connect:' "$WORKFLOW_FILE"; then
   mkdir -p ".act-out/.workflows"
   ACT_WORKFLOW_FILE=".act-out/.workflows/$(basename "$WORKFLOW_FILE")"
   sed -e 's|uses: https://github.com/|uses: |g' -e '/^[[:space:]]*enable-openid-connect:/d' "$WORKFLOW_FILE" > "$ACT_WORKFLOW_FILE"
@@ -102,7 +117,9 @@ fi
   -W "$ACT_WORKFLOW_FILE" \
   -e "$EVENT_FILE" \
   -P self-hosted=-self-hosted \
+  --var CI_RUNNER=self-hosted \
   --local-repository "ncrmro/foundry@main=${REPO_ROOT}" \
+  --env "FOUNDRY_REPO_ROOT=${REPO_ROOT}" \
   --env "ACT_OUT_DIR=${REPO_ROOT}/.act-out" \
   --action-offline-mode
 

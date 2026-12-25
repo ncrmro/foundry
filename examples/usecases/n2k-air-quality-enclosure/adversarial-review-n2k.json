@@ -1,0 +1,72 @@
+{
+  "$schema": "https://foundry.example.com/schemas/workflows/adversarial-review.schema.json",
+  "schema_version": "adversarial-review-v1",
+  "run_id": "usc0025-blind-enclosure",
+  "use_case": "blind-enclosure-cad",
+  "data_boundary": "sanitized-external-ok",
+  "execution_mode": "n2k-delegated",
+  "purpose": "usage",
+  "subject": {
+    "prompt": "Design a 3D-printed FDM enclosure for the Acme Indoor Air Quality Monitor housing the Seeed Studio XIAO ESP32-S3, Sensirion SCD41 CO2 breakout, and Noctua NF-A4x20 5V PWM cooling fan with USB-C side opening and top-to-side airflow.",
+    "target_ref": "org/workshop#25",
+    "workspace_files": [
+      "examples/usecases/n2k-air-quality-enclosure/private/product-spec.json",
+      "examples/usecases/n2k-air-quality-enclosure/n2k-bundles/blind-enclosure/mechanical-interface.json"
+    ],
+    "rubric": [
+      { "id": "clearance", "label": "Zero 3D clash and full containment across KEEP_001, KEEP_002, KEEP_003 and anti-vibration pad stack", "weight": 0.4 },
+      { "id": "printability", "label": "2.4 mm walls, +/-0.25 mm FDM tolerance, and zero unsupported overhangs >45 deg", "weight": 0.3 },
+      { "id": "airflow-and-ports", "label": "Unobstructed PORT_A external plug access and PORT_B -> KEEP_002 -> PORT_C airflow path", "weight": 0.3 }
+    ]
+  },
+  "n2k": {
+    "tier": "tier2-deidentified",
+    "stage2_prompt": "Design a 3D-printed FDM enclosure matching the allowlisted mechanical-interface.json specification. Respect inner cavity, 2.4 mm wall thickness, +/-0.25 mm tolerance, mounting bosses, and keepout volumes KEEP_001, KEEP_002, and KEEP_003 with shell openings PORT_A, PORT_B, and PORT_C. Preserve all opaque identifiers verbatim and list any unmeasured geometry in unknowns[].",
+    "allowlisted_files": [
+      "examples/usecases/n2k-air-quality-enclosure/n2k-bundles/blind-enclosure/mechanical-interface.json"
+    ],
+    "allowlisted_env": [
+      "PRINT_NOZZLE_MM",
+      "TARGET_MATERIAL"
+    ],
+    "forbidden_terms": [
+      "ESP32",
+      "XIAO",
+      "Seeed",
+      "SCD41",
+      "Sensirion",
+      "CO2",
+      "Air Quality",
+      "air-quality-monitor",
+      "Noctua",
+      "NF-A4x20",
+      "Acme",
+      "acme-living-env"
+    ],
+    "token_map": {
+      "KEEP_001": "Seeed Studio XIAO ESP32-S3",
+      "KEEP_002": "Sensirion SCD41 CO2 breakout",
+      "KEEP_003": "Noctua NF-A4x20 5V PWM",
+      "PORT_A": "USB-C power and serial port",
+      "PORT_B": "ambient air intake grille",
+      "PORT_C": "40mm exhaust grille"
+    },
+    "purpose_model_allowlists": {
+      "usage": ["model-b", "model-c"],
+      "eval": ["model-b", "model-c", "model-hosted-frontier"]
+    }
+  },
+  "models": {
+    "proposer": "model-b",
+    "critic": "model-c",
+    "judge": "model-a",
+    "model_tier": "local-medium",
+    "semantic_guard": "model-small-4b"
+  },
+  "verification": {
+    "require_live": false,
+    "min_score": 0.75,
+    "fail_closed_on_leak": true,
+    "deterministic_verifier": "none"
+  }
+}
