@@ -4,7 +4,7 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { callGatewayWithRetry, runAgentCell } from "./index.mjs";
+import { callGatewayWithRetry, parseCellJudgment, runAgentCell } from "./index.mjs";
 
 test("callGatewayWithRetry retries 429 + X-Keystone-Preempted and succeeds", async () => {
   let calls = 0;
@@ -142,5 +142,36 @@ test("callGatewayWithRetry refreshes Forgejo OIDC JWT per attempt when no static
     else process.env.ACTIONS_ID_TOKEN_REQUEST_URL = prevUrl;
     if (prevTok === undefined) delete process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN;
     else process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN = prevTok;
+  }
+});
+
+test("parseCellJudgment extracts structured score and runAgentCell records DuckDuckGo search in ATIF-v1.8", async () => {
+  const j = parseCellJudgment('```json\n{"score":0.91,"confidence":0.95,"verdict":"APPROVE","summary":"Solid","findings":[{"source_url":"https://example.com/a"}]}\n```');
+  assert.equal(j.score, 0.91);
+  assert.equal(j.verdict, "APPROVE");
+  assert.deepEqual(j.citations, ["https://example.com/a"]);
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "foundry-ddg-cell-"));
+  try {
+    const { atif, receiptPath } = await runAgentCell({
+      cell: "ai-watch",
+      useCase: "weekly-research",
+      runId: "r7",
+      outDir: tmpDir,
+      enableSearch: true,
+      searchQuery: "local vllm release",
+      fetchImpl: async () =>
+        new Response(
+          '<a class="result__a" href="https://duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.com%2Fvllm">vLLM Release</a>',
+          { status: 200 },
+        ),
+    });
+    assert.equal(atif.schema_version, "ATIF-v1.8");
+    assert.equal(atif.steps.length, 3);
+    assert.equal(atif.steps[1].tool_calls[0].function_name, "duckduckgo_search");
+    assert.deepEqual(atif.steps[1].extra.observed_urls, ["https://example.com/vllm"]);
+    assert.match(receiptPath, /cell-ai-watch\.atif\.json$/);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });

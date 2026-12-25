@@ -105,9 +105,9 @@ if [ "${#VALIDATE_FILES[@]}" -gt 0 ]; then
   echo "==> Validating emitted ATIF-v1.8 / eval-dag-v1 artifacts..."
   node scripts/validate-atif.mjs "${VALIDATE_FILES[@]}"
 elif [ "$FLOW" = "agent" ]; then
-  echo "==> Verifying emitted agent-cell receipt..."
-  test -s ".act-out/1/cells/cell-agent-1.json"
-  echo "OK: .act-out/1/cells/cell-agent-1.json verified."
+  echo "==> Verifying emitted agent-cell ATIF-v1.8 trajectory..."
+  node scripts/validate-atif.mjs ".act-out/1/cells/cell-agent-1.atif.json"
+  echo "OK: .act-out/1/cells/cell-agent-1.atif.json verified."
 else
   echo "==> Verifying emitted BOM artifact..."
   test -s ".act-out/${FLOW}/foundry-images-bom.json"

@@ -40,7 +40,7 @@ test.describe("3-Layer Reusable Actions (s3-raw-artifact -> agent-cell -> map-re
       expect(plan.s3Prefix).toBe(`runs/e2e-org/caller-repo/${runId}`);
 
       for (const cell of plan.items) {
-        const key = `${plan.s3Prefix}/cells/cell-${cell}.json`;
+        const key = `${plan.s3Prefix}/cells/cell-${cell}.atif.json`;
         await runAgentCell({
           cell,
           useCase: "e2e-3layer",

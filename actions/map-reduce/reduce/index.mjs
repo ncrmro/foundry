@@ -6,36 +6,118 @@ import { sanitizeCellId } from "../../agent-cell/index.mjs";
 import { getOidcArtifact, getRawArtifact, presignS3Url, putOidcArtifact, putRawArtifact } from "../../s3-raw-artifact/index.mjs";
 
 /**
- * Validate one cell receipt against expected run_id and cell identity.
- * @param {any} receipt
+ * Validate a child cell's ATIF-v1.8 trajectory and extract its structured interop state.
+ * @param {any} atif
  * @param {string} expectedRunId
  * @param {string} expectedCell
  */
-export function validateCellReceipt(receipt, expectedRunId, expectedCell) {
-  if (!receipt || typeof receipt !== "object") {
-    throw new Error(`Cell "${expectedCell}" receipt is not a JSON object.`);
+export function validateCellAtif(atif, expectedRunId, expectedCell) {
+  if (!atif || typeof atif !== "object") {
+    throw new Error(`Cell "${expectedCell}" ATIF artifact is not a JSON object.`);
   }
-  if (receipt.schema_version !== "foundry-cell-receipt-v1") {
-    throw new Error(`Cell "${expectedCell}" receipt has invalid schema_version "${receipt.schema_version}".`);
+  if (atif.schema_version !== "ATIF-v1.8") {
+    throw new Error(`Cell "${expectedCell}" artifact has invalid schema_version "${atif.schema_version}" (expected ATIF-v1.8).`);
   }
-  if (receipt.run_id !== expectedRunId) {
-    throw new Error(`Cell "${expectedCell}" receipt run_id mismatch: got "${receipt.run_id}", expected "${expectedRunId}".`);
+  if (!Array.isArray(atif.steps) || atif.steps.length === 0) {
+    throw new Error(`Cell "${expectedCell}" ATIF trajectory has no steps.`);
   }
-  if (receipt.cell !== expectedCell) {
-    throw new Error(`Cell "${expectedCell}" receipt identity mismatch: got "${receipt.cell}".`);
+  const finalStep = atif.steps[atif.steps.length - 1];
+  const meta = finalStep?.extra ?? {};
+  const fmExtra = atif.final_metrics?.extra ?? {};
+  const runId = meta.run_id ?? fmExtra.run_id;
+  const cell = meta.cell ?? fmExtra.cell;
+  const status = meta.status ?? fmExtra.status;
+  const verdict = meta.verdict ?? fmExtra.verdict;
+  if (runId !== expectedRunId) {
+    throw new Error(`Cell "${expectedCell}" ATIF run_id mismatch: got "${runId}", expected "${expectedRunId}".`);
   }
-  if (receipt.status !== "ok") {
-    throw new Error(`Cell "${expectedCell}" did not succeed (status="${receipt.status}").`);
+  if (cell !== expectedCell) {
+    throw new Error(`Cell "${expectedCell}" ATIF identity mismatch: got "${cell}".`);
   }
-  if (!["APPROVE", "REJECT", "DRY_RUN"].includes(receipt.verdict)) {
-    throw new Error(`Cell "${expectedCell}" has invalid verdict "${receipt.verdict}".`);
+  if (status !== "ok") {
+    throw new Error(`Cell "${expectedCell}" did not succeed (status="${status}").`);
   }
-  return receipt;
+  if (!["APPROVE", "REJECT", "NEEDS_REVIEW", "DRY_RUN"].includes(verdict)) {
+    throw new Error(`Cell "${expectedCell}" has invalid verdict "${verdict}".`);
+  }
+  const score = Number.isFinite(Number(meta.score)) ? Number(meta.score) : verdict === "APPROVE" ? 0.85 : 0.25;
+  const confidence = Number.isFinite(Number(meta.confidence)) ? Number(meta.confidence) : 0.8;
+  /** @type {string[]} */
+  const observedUrls = Array.isArray(meta.observed_urls) ? meta.observed_urls.map(String) : [];
+  /** @type {string[]} */
+  const citations = Array.isArray(meta.citations) ? meta.citations.map(String) : [];
+  const ungrounded = fmExtra.search_enabled
+    ? citations.filter((u) => !observedUrls.includes(u))
+    : [];
+
+  return {
+    session_id: String(atif.session_id || ""),
+    run_id: runId,
+    cell,
+    mode: String(meta.mode ?? fmExtra.mode ?? "live-gateway"),
+    status,
+    verdict,
+    score,
+    confidence,
+    model: String(atif.agent?.model_name ?? "model-a"),
+    retries: Number(meta.retries) || 0,
+    preempted: Boolean(meta.preempted),
+    usage: {
+      prompt_tokens: Number(atif.final_metrics?.total_prompt_tokens) || 0,
+      completion_tokens: Number(atif.final_metrics?.total_completion_tokens) || 0,
+    },
+    summary: String(finalStep.message ?? ""),
+    output: meta.output ?? null,
+    observed_urls: observedUrls,
+    citations,
+    ungrounded_citations: ungrounded,
+    timestamp: String(finalStep.timestamp ?? new Date().toISOString()),
+  };
 }
 
 /**
- * Collect all cell receipts, validate them, write run-scoped conclusion.json + ATIF-v1.8, and upload via OIDC or S3.
- * @param {{ items: string[], useCase: string, target?: string, runId: string, transport: string, requireLive?: boolean, outDir: string, actOutFile?: string, oidcArtifact?: { mode: "oidc-http" | "oidc-pages", baseUrl: string, prefix: string, audience?: string, jwt?: string }, s3?: { endpoint: string, bucket: string, region: string, accessKey: string, secretKey: string, prefix: string }, fetchImpl?: typeof fetch, sleep?: (ms: number) => Promise<void> }} opts
+ * Compute statistical judge consensus across cell ATIF states (mean, spread, quorum, 3-way verdict).
+ * @param {Array<ReturnType<typeof validateCellAtif>>} cells
+ * @param {{ approveThreshold?: number, maxSpread?: number }} [opts]
+ */
+export function aggregateJudgeScores(cells, opts = {}) {
+  const approveThreshold = opts.approveThreshold ?? 0.7;
+  const maxSpread = opts.maxSpread ?? 0.35;
+  const dryCount = cells.filter((c) => c.verdict === "DRY_RUN").length;
+  const totalWeight = cells.reduce((acc, c) => acc + Math.max(0.1, c.confidence), 0);
+  const meanScore = Number(
+    (cells.reduce((acc, c) => acc + c.score * Math.max(0.1, c.confidence), 0) / totalWeight).toFixed(4),
+  );
+  const scores = cells.map((c) => c.score);
+  const minScore = Math.min(...scores);
+  const maxScore = Math.max(...scores);
+  const spread = Number((maxScore - minScore).toFixed(4));
+  const ungroundedCount = cells.reduce((acc, c) => acc + c.ungrounded_citations.length, 0);
+
+  let verdict = "REJECT";
+  if (dryCount === cells.length) {
+    verdict = "DRY_RUN";
+  } else if (spread > maxSpread || ungroundedCount > 0) {
+    verdict = "NEEDS_REVIEW";
+  } else if (meanScore >= approveThreshold) {
+    verdict = "APPROVE";
+  }
+
+  return {
+    verdict,
+    mean_score: meanScore,
+    min_score: minScore,
+    max_score: maxScore,
+    spread,
+    approve_threshold: approveThreshold,
+    max_spread: maxSpread,
+    ungrounded_citations: ungroundedCount,
+  };
+}
+
+/**
+ * Collect child ATIF-v1.8 trajectories, compute statistical consensus, emit conclusion.json + aggregate ATIF-v1.8.
+ * @param {{ items: string[], useCase: string, target?: string, runId: string, transport: string, requireLive?: boolean, approveThreshold?: number, maxSpread?: number, outDir: string, actOutFile?: string, oidcArtifact?: { mode: "oidc-http" | "oidc-pages", baseUrl: string, prefix: string, audience?: string, jwt?: string }, s3?: { endpoint: string, bucket: string, region: string, accessKey: string, secretKey: string, prefix: string }, fetchImpl?: typeof fetch, sleep?: (ms: number) => Promise<void> }} opts
  */
 export async function reduceMapReduce(opts) {
   if (!Array.isArray(opts.items) || opts.items.length === 0) {
@@ -47,9 +129,10 @@ export async function reduceMapReduce(opts) {
   fs.mkdirSync(cellsDir, { recursive: true });
 
   const isOidc = opts.transport === "oidc-http" || opts.transport === "oidc-pages";
-  const receipts = [];
+  const cells = [];
   for (const cell of opts.items) {
     const safe = sanitizeCellId(cell);
+    const filename = `cell-${safe}.atif.json`;
     let rawText = "";
     if (isOidc) {
       if (!opts.oidcArtifact?.baseUrl || !opts.oidcArtifact.prefix) {
@@ -58,7 +141,7 @@ export async function reduceMapReduce(opts) {
       const res = await getOidcArtifact({
         mode: opts.oidcArtifact.mode,
         baseUrl: opts.oidcArtifact.baseUrl,
-        key: `${opts.oidcArtifact.prefix}/cells/cell-${safe}.json`,
+        key: `${opts.oidcArtifact.prefix}/cells/${filename}`,
         allowedPrefix: `${opts.oidcArtifact.prefix}/cells/`,
         audience: opts.oidcArtifact.audience,
         jwt: opts.oidcArtifact.jwt,
@@ -74,41 +157,41 @@ export async function reduceMapReduce(opts) {
         secretKey: opts.s3.secretKey,
         bucket: opts.s3.bucket,
         region: opts.s3.region,
-        key: `${opts.s3.prefix}/cells/cell-${safe}.json`,
+        key: `${opts.s3.prefix}/cells/${filename}`,
         allowedPrefix: `${opts.s3.prefix}/cells/`,
         method: "GET",
       });
       const res = await getRawArtifact({ url, fetchImpl: opts.fetchImpl, sleep: opts.sleep });
       rawText = res.body.toString("utf-8");
     } else {
-      const file = path.join(cellsDir, `cell-${safe}.json`);
-      if (!fs.existsSync(file)) throw new Error(`Missing local cell receipt: ${file}`);
+      const file = path.join(cellsDir, filename);
+      if (!fs.existsSync(file)) throw new Error(`Missing local cell ATIF trajectory: ${file}`);
       rawText = fs.readFileSync(file, "utf-8");
     }
     let parsed;
     try {
       parsed = JSON.parse(rawText);
     } catch {
-      throw new Error(`Malformed JSON in cell receipt for "${cell}".`);
+      throw new Error(`Malformed JSON in cell ATIF trajectory for "${cell}".`);
     }
-    receipts.push(validateCellReceipt(parsed, runId, cell));
+    cells.push(validateCellAtif(parsed, runId, cell));
   }
 
-  const dryCount = receipts.filter((r) => r.verdict === "DRY_RUN").length;
+  const dryCount = cells.filter((c) => c.verdict === "DRY_RUN").length;
   if (opts.requireLive && dryCount > 0) {
-    throw new Error(`require_live=true rejected ${dryCount} offline DRY_RUN cell receipt(s).`);
+    throw new Error(`require_live=true rejected ${dryCount} offline DRY_RUN cell trajectory(ies).`);
   }
-  if (dryCount > 0 && dryCount < receipts.length) {
-    throw new Error(`Mixed offline DRY_RUN (${dryCount}) and live receipts are not allowed.`);
+  if (dryCount > 0 && dryCount < cells.length) {
+    throw new Error(`Mixed offline DRY_RUN (${dryCount}) and live trajectories are not allowed.`);
   }
 
-  const verdict = receipts.some((r) => r.verdict === "REJECT")
-    ? "REJECT"
-    : dryCount === receipts.length
-      ? "DRY_RUN"
-      : "APPROVE";
-
+  const stats = aggregateJudgeScores(cells, {
+    approveThreshold: opts.approveThreshold,
+    maxSpread: opts.maxSpread,
+  });
+  const verdict = stats.verdict;
   const now = new Date().toISOString();
+
   const conclusion = {
     schema_version: "foundry-map-reduce-conclusion-v1",
     run_id: runId,
@@ -116,48 +199,58 @@ export async function reduceMapReduce(opts) {
     target: opts.target || "",
     transport: opts.transport,
     verdict,
-    cell_count: receipts.length,
-    cells: receipts,
+    stats,
+    cell_count: cells.length,
+    cells,
     timestamp: now,
   };
 
-  const totalPromptTokens = receipts.reduce((acc, r) => acc + (Number(r.usage?.prompt_tokens) || 0), 0);
-  const totalCompletionTokens = receipts.reduce((acc, r) => acc + (Number(r.usage?.completion_tokens) || 0), 0);
+  const totalPromptTokens = cells.reduce((acc, c) => acc + c.usage.prompt_tokens, 0);
+  const totalCompletionTokens = cells.reduce((acc, c) => acc + c.usage.completion_tokens, 0);
   const atif = {
     schema_version: "ATIF-v1.8",
     session_id: `map-reduce-${runId}`,
     agent: {
       name: "foundry-map-reduce",
-      version: "0.2.0",
-      model_name: receipts[0]?.model || "model-a",
+      version: "0.3.0",
+      model_name: cells[0]?.model || "model-a",
     },
     steps: [
       {
         step_id: 1,
         timestamp: now,
         source: "user",
-        message: `Run map-reduce use_case=${opts.useCase} target=${opts.target || "none"} across ${receipts.length} cells.`,
+        message: `Run map-reduce use_case=${opts.useCase} target=${opts.target || "none"} across ${cells.length} cells.`,
       },
-      ...receipts.map((r, idx) => ({
+      ...cells.map((c, idx) => ({
         step_id: idx + 2,
-        timestamp: r.timestamp || now,
+        timestamp: c.timestamp || now,
         source: "agent",
-        message: `[${r.cell}] (${r.mode}) verdict=${r.verdict}: ${r.summary}`,
-        extra: { stage: "map", cell: r.cell, verdict: r.verdict, retries: r.retries, preempted: r.preempted },
+        message: `[${c.cell}] (${c.mode}) score=${c.score} verdict=${c.verdict}: ${c.summary}`,
+        extra: {
+          stage: "map",
+          cell: c.cell,
+          child_session_id: c.session_id,
+          verdict: c.verdict,
+          score: c.score,
+          retries: c.retries,
+          preempted: c.preempted,
+        },
       })),
       {
-        step_id: receipts.length + 2,
+        step_id: cells.length + 2,
         timestamp: now,
         source: "agent",
-        message: `Reduce validated ${receipts.length}/${opts.items.length} cell receipts with verdict=${verdict}.`,
-        extra: { stage: "reduce", verdict, transport: opts.transport },
+        message: `Reduce aggregated ${cells.length}/${opts.items.length} ATIF trajectories: mean_score=${stats.mean_score}, spread=${stats.spread}, verdict=${verdict}.`,
+        extra: { stage: "reduce", verdict, stats, transport: opts.transport },
       },
     ],
     final_metrics: {
-      total_steps: receipts.length + 2,
+      total_steps: cells.length + 2,
       total_prompt_tokens: totalPromptTokens,
       total_completion_tokens: totalCompletionTokens,
       total_cost_usd: 0,
+      extra: stats,
     },
   };
 
@@ -216,7 +309,7 @@ export async function reduceMapReduce(opts) {
     }
   }
 
-  return { verdict, conclusion, atif, conclusionPath, atifPath };
+  return { verdict, stats, conclusion, atif, conclusionPath, atifPath };
 }
 
 /** @param {NodeJS.ProcessEnv} [env] */
@@ -234,6 +327,8 @@ export async function runCli(env = process.env) {
     runId: env.INPUT_RUN_ID || env.GITHUB_RUN_ID || "local-run",
     transport,
     requireLive: String(env.INPUT_REQUIRE_LIVE ?? "false").toLowerCase() === "true",
+    approveThreshold: env.INPUT_APPROVE_THRESHOLD ? Number(env.INPUT_APPROVE_THRESHOLD) : undefined,
+    maxSpread: env.INPUT_MAX_SPREAD ? Number(env.INPUT_MAX_SPREAD) : undefined,
     outDir: env.INPUT_OUT_DIR || env.ACT_OUT_DIR || ".foundry-out",
     actOutFile,
     oidcArtifact: isOidc
@@ -260,12 +355,14 @@ export async function runCli(env = process.env) {
   if (env.GITHUB_OUTPUT) {
     const out = [
       `verdict=${res.verdict}`,
+      `mean_score=${res.stats.mean_score}`,
+      `spread=${res.stats.spread}`,
       `atif_path=${res.atifPath}`,
       `conclusion_path=${res.conclusionPath}`,
     ].join("\n");
     fs.appendFileSync(env.GITHUB_OUTPUT, `${out}\n`);
   }
-  console.log(`OK: Reduced ${items.length} cells -> verdict=${res.verdict} (${res.atifPath})`);
+  console.log(`OK: Reduced ${items.length} ATIF trajectories -> verdict=${res.verdict} mean_score=${res.stats.mean_score} spread=${res.stats.spread}`);
   return res;
 }
 

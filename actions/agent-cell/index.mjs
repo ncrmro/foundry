@@ -2,10 +2,132 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { mintForgejoOidcToken, presignS3Url, putOidcArtifact, putRawArtifact } from "../s3-raw-artifact/index.mjs";
+import { fetchWithRetry, mintForgejoOidcToken, presignS3Url, putOidcArtifact, putRawArtifact } from "../s3-raw-artifact/index.mjs";
 
 /** @param {string} raw */
 export const sanitizeCellId = (raw) => String(raw).replace(/[^a-zA-Z0-9._-]+/g, "_").replace(/^_+|_+$/g, "") || "cell";
+
+/**
+ * Grounded web search via DuckDuckGo MCP endpoint (JSON-RPC tools/call) or DuckDuckGo HTML fallback.
+ * Returns normalized `{ title, url, snippet }[]` so every citation can be verified against ATIF observations.
+ * @param {{ query: string, maxResults?: number, mcpUrl?: string, fetchImpl?: typeof fetch }} opts
+ * @returns {Promise<Array<{ title: string, url: string, snippet: string }>>}
+ */
+export async function searchDuckDuckGo(opts) {
+  const query = String(opts.query ?? "").trim();
+  if (!query) return [];
+  const maxResults = Math.max(1, Math.min(10, Number(opts.maxResults) || 5));
+  const fetchImpl = opts.fetchImpl ?? fetch;
+
+  if (opts.mcpUrl) {
+    const res = await fetchWithRetry(
+      opts.mcpUrl,
+      {
+        method: "POST",
+        headers: { "content-type": "application/json", accept: "application/json" },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "tools/call",
+          params: { name: "search", arguments: { query, max_results: maxResults } },
+        }),
+      },
+      { fetchImpl, maxRetries: 2, baseDelayMs: 300 },
+    );
+    if (!res.ok) throw new Error(`DuckDuckGo MCP search failed (HTTP ${res.status}).`);
+    /** @type {any} */
+    const data = await res.json();
+    const text = String(data?.result?.content?.[0]?.text ?? "[]");
+    try {
+      const arr = JSON.parse(text);
+      if (Array.isArray(arr)) {
+        return arr.slice(0, maxResults).map((r) => ({
+          title: String(r?.title ?? ""),
+          url: String(r?.url ?? r?.href ?? ""),
+          snippet: String(r?.snippet ?? r?.body ?? ""),
+        })).filter((r) => /^https?:\/\//.test(r.url));
+      }
+    } catch {
+      // Fall through if MCP returned plain text
+    }
+    return [];
+  }
+
+  const url = `https://html.duckduckgo.com/html/?q=${encodeURIComponent(query)}`;
+  const res = await fetchWithRetry(
+    url,
+    {
+      method: "GET",
+      headers: { "user-agent": "FoundryAgentCell/0.3 (+https://github.com/ncrmro/foundry)" },
+    },
+    { fetchImpl, maxRetries: 2, baseDelayMs: 400 },
+  );
+  if (!res.ok) throw new Error(`DuckDuckGo search failed (HTTP ${res.status}).`);
+  const html = await res.text();
+  /** @type {Array<{ title: string, url: string, snippet: string }>} */
+  const results = [];
+  const linkRe = /<a[^>]+class="result__a"[^>]+href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/gi;
+  let match;
+  while ((match = linkRe.exec(html)) && results.length < maxResults) {
+    let href = match[1].replace(/&amp;/g, "&");
+    const uddg = /[?&]uddg=([^&]+)/.exec(href);
+    if (uddg) href = decodeURIComponent(uddg[1]);
+    const title = match[2].replace(/<[^>]+>/g, "").replace(/\s+/g, " ").trim();
+    if (/^https?:\/\//.test(href) && title) {
+      results.push({ title, url: href, snippet: "" });
+    }
+  }
+  return results;
+}
+
+/**
+ * Parse an optional JSON judgment `{ score, confidence, verdict, summary, findings }` from model output.
+ * Falls back cleanly to prose with heuristic score/verdict when the model replies in Markdown.
+ * @param {string} raw
+ */
+export function parseCellJudgment(raw) {
+  const trimmed = raw.trim();
+  const fenced = /```(?:json)?\s*([\s\S]*?)```/i.exec(trimmed);
+  const candidate = fenced ? fenced[1].trim() : trimmed;
+  if (candidate.startsWith("{") && candidate.endsWith("}")) {
+    try {
+      const obj = JSON.parse(candidate);
+      if (obj && typeof obj === "object") {
+        const rawScore = Number(obj.score);
+        const score = Number.isFinite(rawScore) ? Math.max(0, Math.min(1, rawScore)) : null;
+        const rawConf = Number(obj.confidence);
+        const confidence = Number.isFinite(rawConf) ? Math.max(0, Math.min(1, rawConf)) : 0.8;
+        const verdict =
+          typeof obj.verdict === "string" && ["APPROVE", "REJECT", "NEEDS_REVIEW"].includes(obj.verdict.toUpperCase())
+            ? obj.verdict.toUpperCase()
+            : score !== null
+              ? score >= 0.75
+                ? "APPROVE"
+                : "REJECT"
+              : /\bREJECT\b/i.test(trimmed)
+                ? "REJECT"
+                : "APPROVE";
+        const summary = typeof obj.summary === "string" && obj.summary.trim() ? obj.summary.trim() : trimmed;
+        const citations = Array.isArray(obj.findings)
+          ? obj.findings.map((/** @type {any} */ f) => String(f?.source_url ?? "")).filter((/** @type {string} */ u) => /^https?:\/\//.test(u))
+          : [];
+        return { score: score ?? (verdict === "APPROVE" ? 0.85 : 0.25), confidence, verdict, summary, output: obj, citations };
+      }
+    } catch {
+      // Fall through to prose extraction
+    }
+  }
+  const verdict = /\bREJECT\b/i.test(trimmed) ? "REJECT" : "APPROVE";
+  const urls = Array.from(new Set(trimmed.match(/https?:\/\/[^\s)>\]]+/g) ?? []));
+  return {
+    score: verdict === "APPROVE" ? 0.85 : 0.25,
+    confidence: 0.7,
+    verdict,
+    summary: trimmed,
+    output: { verdict, summary: trimmed },
+    citations: urls,
+  };
+}
 
 /**
  * Call an OpenAI-compatible chat completions endpoint with bounded retry on 429/503/X-Keystone-Preempted.
@@ -34,8 +156,6 @@ export async function callGatewayWithRetry(opts) {
 
   for (let attempt = 1; attempt <= maxRetries; attempt++) {
     attempts = attempt;
-    // Standard OPENAI_API_KEY if supplied; otherwise transparently mint a fresh OIDC JWT per attempt
-    // so long 429/503 preemption backoffs never fail with an expired short-lived JWT.
     const token =
       opts.token ||
       (process.env.ACTIONS_ID_TOKEN_REQUEST_URL
@@ -84,26 +204,53 @@ export async function callGatewayWithRetry(opts) {
 }
 
 /**
- * Execute one agent cell, persist its receipt locally, and upload via OIDC or S3 when configured.
- * @param {{ cell: string, useCase: string, target?: string, prompt?: string, model?: string, priorityClass?: string, clientName?: string, requireLive?: boolean, gatewayUrl?: string, gatewayToken?: string, gatewayOidcAudience?: string, runId: string, outDir: string, putUrl?: string, oidcArtifact?: { mode: "oidc-http" | "oidc-pages", baseUrl: string, key: string, allowedPrefix: string, audience?: string, jwt?: string }, s3?: { endpoint: string, bucket: string, region: string, accessKey: string, secretKey: string, key: string, allowedPrefix: string }, maxRetries?: number, baseDelayMs?: number, timeoutMs?: number, fetchImpl?: typeof fetch, sleep?: (ms: number) => Promise<void> }} opts
+ * Execute one agent cell, emit a standard ATIF-v1.8 trajectory (the sole inter-job contract),
+ * and optionally upload it via OIDC or S3.
+ * @param {{ cell: string, useCase: string, target?: string, prompt?: string, model?: string, priorityClass?: string, clientName?: string, requireLive?: boolean, enableSearch?: boolean, searchQuery?: string, ddgMcpUrl?: string, gatewayUrl?: string, gatewayToken?: string, gatewayOidcAudience?: string, runId: string, outDir: string, putUrl?: string, oidcArtifact?: { mode: "oidc-http" | "oidc-pages", baseUrl: string, key: string, allowedPrefix: string, audience?: string, jwt?: string }, s3?: { endpoint: string, bucket: string, region: string, accessKey: string, secretKey: string, key: string, allowedPrefix: string }, maxRetries?: number, baseDelayMs?: number, timeoutMs?: number, fetchImpl?: typeof fetch, sleep?: (ms: number) => Promise<void> }} opts
  */
 export async function runAgentCell(opts) {
   const cell = String(opts.cell ?? "").trim();
   if (!cell) throw new Error("cell is required.");
   const runId = sanitizeCellId(opts.runId || "local-run");
+  const safeCell = sanitizeCellId(cell);
   const model = opts.model || "model-a";
-  const prompt = opts.prompt
-    ? `Assigned cell: ${cell}\n\n${opts.prompt}`
-    : `Evaluate "${opts.target || "target"}" for use case "${opts.useCase}" as cell "${cell}".`;
+  const now = new Date().toISOString();
 
   if (opts.requireLive && !opts.gatewayUrl) {
-    throw new Error("require_live=true but no gateway_url / AI_GATEWAY_URL is configured.");
+    throw new Error("require_live=true but no OPENAI_BASE_URL / OPENAI_API_KEY / AI_GATEWAY_URL is configured.");
   }
 
+  /** @type {Array<{ title: string, url: string, snippet: string }>} */
+  let searchResults = [];
+  const query = opts.searchQuery || `${opts.useCase} ${cell} ${opts.target || ""}`.trim();
+  if (opts.enableSearch) {
+    searchResults = await searchDuckDuckGo({
+      query,
+      mcpUrl: opts.ddgMcpUrl || "",
+      fetchImpl: opts.fetchImpl,
+    });
+  }
+  const observedUrls = searchResults.map((r) => r.url);
+
+  const searchContext =
+    searchResults.length > 0
+      ? `\n\nGrounded DuckDuckGo search results (cite ONLY these URLs):\n${searchResults
+          .map((r, i) => `${i + 1}. ${r.title} — ${r.url}`)
+          .join("\n")}`
+      : "";
+  const basePrompt = opts.prompt
+    ? `Assigned cell: ${cell}\n\n${opts.prompt}${searchContext}`
+    : `Evaluate "${opts.target || "target"}" for use case "${opts.useCase}" as cell "${cell}".${searchContext}`;
+
   let mode = "offline-dry-run";
-  let status = "ok";
   let verdict = "DRY_RUN";
-  let summary = `Offline dry-run receipt for cell=${cell} (no gateway_url configured).`;
+  let score = 0.0;
+  let confidence = 1.0;
+  let summary = `Offline dry-run ATIF trajectory for cell=${cell} (no OPENAI_API_KEY or gateway configured).`;
+  /** @type {any} */
+  let output = { verdict: "DRY_RUN", summary };
+  /** @type {string[]} */
+  let citations = [];
   let attempts = 0;
   let retries = 0;
   let preempted = false;
@@ -116,7 +263,7 @@ export async function runAgentCell(opts) {
       token: opts.gatewayToken,
       oidcAudience: opts.gatewayOidcAudience,
       model,
-      prompt,
+      prompt: basePrompt,
       priorityClass: opts.priorityClass,
       clientName: opts.clientName,
       maxRetries: opts.maxRetries,
@@ -129,35 +276,95 @@ export async function runAgentCell(opts) {
     retries = gw.retries;
     preempted = gw.preempted;
     usage = gw.usage;
-    summary = gw.content;
-    if (!summary) {
-      throw new Error(`AI Gateway returned empty content for cell="${cell}".`);
-    }
-    verdict = /\bREJECT\b/i.test(summary) ? "REJECT" : "APPROVE";
+    if (!gw.content) throw new Error(`AI Gateway returned empty content for cell="${cell}".`);
+    const judged = parseCellJudgment(gw.content);
+    verdict = judged.verdict;
+    score = judged.score;
+    confidence = judged.confidence;
+    summary = judged.summary;
+    output = judged.output;
+    citations = judged.citations;
   }
 
-  const receipt = {
-    schema_version: "foundry-cell-receipt-v1",
-    run_id: runId,
-    cell,
-    use_case: opts.useCase || "agent-cell",
-    target: opts.target || "",
-    mode,
-    status,
-    verdict,
-    model,
-    attempts,
-    retries,
-    preempted,
-    usage,
-    summary,
-    timestamp: new Date().toISOString(),
+  /** @type {any[]} */
+  const steps = [
+    { step_id: 1, timestamp: now, source: "user", message: basePrompt },
+  ];
+  if (opts.enableSearch) {
+    steps.push({
+      step_id: 2,
+      timestamp: new Date().toISOString(),
+      source: "agent",
+      message: `Searched DuckDuckGo for "${query}" (${searchResults.length} results).`,
+      tool_calls: [
+        {
+          tool_call_id: `ddg-${safeCell}-1`,
+          function_name: "duckduckgo_search",
+          arguments: { query },
+        },
+      ],
+      observation: {
+        results: [{ source_call_id: `ddg-${safeCell}-1`, content: JSON.stringify(searchResults) }],
+      },
+      extra: { observed_urls: observedUrls },
+    });
+  }
+  const finalTs = new Date().toISOString();
+  steps.push({
+    step_id: steps.length + 1,
+    timestamp: finalTs,
+    source: "agent",
+    message: summary,
+    extra: {
+      run_id: runId,
+      cell,
+      use_case: opts.useCase || "agent-cell",
+      target: opts.target || "",
+      mode,
+      status: "ok",
+      verdict,
+      score,
+      confidence,
+      attempts,
+      retries,
+      preempted,
+      output,
+      citations,
+      observed_urls: observedUrls,
+    },
+  });
+
+  const atif = {
+    schema_version: "ATIF-v1.8",
+    session_id: `cell-${runId}-${safeCell}`,
+    agent: {
+      name: "foundry-agent-cell",
+      version: "0.3.0",
+      model_name: model,
+    },
+    steps,
+    final_metrics: {
+      total_steps: steps.length,
+      total_prompt_tokens: Number(usage?.prompt_tokens) || 0,
+      total_completion_tokens: Number(usage?.completion_tokens) || 0,
+      total_cost_usd: 0,
+      extra: {
+        run_id: runId,
+        cell,
+        mode,
+        status: "ok",
+        verdict,
+        score,
+        confidence,
+        search_enabled: Boolean(opts.enableSearch),
+      },
+    },
   };
 
   const cellsDir = path.join(opts.outDir, runId, "cells");
   fs.mkdirSync(cellsDir, { recursive: true });
-  const receiptPath = path.join(cellsDir, `cell-${sanitizeCellId(cell)}.json`);
-  const body = `${JSON.stringify(receipt, null, 2)}\n`;
+  const receiptPath = path.join(cellsDir, `cell-${safeCell}.atif.json`);
+  const body = `${JSON.stringify(atif, null, 2)}\n`;
   fs.writeFileSync(receiptPath, body);
 
   if (opts.oidcArtifact?.baseUrl && opts.oidcArtifact.key) {
@@ -183,7 +390,7 @@ export async function runAgentCell(opts) {
       });
     }
   }
-  return { receipt, receiptPath };
+  return { atif, receipt: { status: "ok", verdict, score, confidence, attempts, retries, preempted, mode, summary }, receiptPath };
 }
 
 /** @param {NodeJS.ProcessEnv} [env] */
@@ -191,7 +398,6 @@ export async function runCli(env = process.env) {
   const transport = String(env.INPUT_ARTIFACT_TRANSPORT ?? "").toLowerCase();
   const artifactBaseUrl = env.INPUT_ARTIFACT_URL || env.FOUNDRY_ARTIFACT_URL || "";
   const isOidcArtifact = (transport === "oidc-http" || transport === "oidc-pages") && Boolean(artifactBaseUrl);
-
   const apiKey = env.INPUT_OPENAI_API_KEY || env.INPUT_GATEWAY_TOKEN || env.OPENAI_API_KEY || "";
   const baseUrl =
     env.INPUT_OPENAI_BASE_URL ||
@@ -209,6 +415,9 @@ export async function runCli(env = process.env) {
     priorityClass: env.INPUT_PRIORITY_CLASS || "actions-medium",
     clientName: env.INPUT_CLIENT_NAME || "",
     requireLive: String(env.INPUT_REQUIRE_LIVE ?? "false").toLowerCase() === "true",
+    enableSearch: String(env.INPUT_ENABLE_SEARCH ?? "false").toLowerCase() === "true",
+    searchQuery: env.INPUT_SEARCH_QUERY || "",
+    ddgMcpUrl: env.INPUT_DDG_MCP_URL || env.DUCKDUCKGO_MCP_URL || "",
     gatewayUrl: baseUrl,
     gatewayToken: apiKey,
     gatewayOidcAudience: env.INPUT_GATEWAY_OIDC_AUDIENCE || "",
@@ -245,6 +454,7 @@ export async function runCli(env = process.env) {
     const out = [
       `status=${receipt.status}`,
       `verdict=${receipt.verdict}`,
+      `score=${receipt.score}`,
       `receipt_path=${receiptPath}`,
       `attempts=${receipt.attempts}`,
       `retries=${receipt.retries}`,

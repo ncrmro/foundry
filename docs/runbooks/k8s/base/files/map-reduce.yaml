@@ -41,6 +41,11 @@ on:
         required: false
         type: boolean
         default: false
+      enable_search:
+        description: "Enable DuckDuckGo grounded search recorded in each cell's ATIF-v1.8 trajectory"
+        required: false
+        type: boolean
+        default: false
       gateway_url:
         description: "AI Gateway base URL (defaults to vars.AI_GATEWAY_URL or runner env)"
         required: false
@@ -155,12 +160,13 @@ jobs:
           priority_class: ${{ inputs.priority_class || 'actions-medium' }}
           client_name: ${{ inputs.client_name || '' }}
           require_live: ${{ inputs.require_live == true && 'true' || 'false' }}
+          enable_search: ${{ inputs.enable_search == true && 'true' || 'false' }}
           gateway_url: ${{ inputs.gateway_url || vars.AI_GATEWAY_URL || '' }}
           artifact_transport: ${{ needs.plan.outputs.transport }}
           artifact_url: ${{ inputs.artifact_url || vars.FOUNDRY_ARTIFACT_URL || '' }}
           run_id: ${{ needs.plan.outputs.run_id }}
-          s3_key: ${{ needs.plan.outputs.s3_prefix }}/cells/cell-${{ matrix.cell }}.json
-          s3_allowed_prefix: ${{ needs.plan.outputs.s3_prefix }}/cells/cell-${{ matrix.cell }}.json
+          s3_key: ${{ needs.plan.outputs.s3_prefix }}/cells/cell-${{ matrix.cell }}.atif.json
+          s3_allowed_prefix: ${{ needs.plan.outputs.s3_prefix }}/cells/cell-${{ matrix.cell }}.atif.json
 
   reduce:
     needs: [plan, map]

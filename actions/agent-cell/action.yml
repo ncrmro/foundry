@@ -33,6 +33,18 @@ inputs:
     description: "Fail closed when no AI Gateway URL is configured instead of running offline dry-run"
     required: false
     default: "false"
+  enable_search:
+    description: "Enable grounded DuckDuckGo search (MCP or HTML) recorded as ATIF-v1.8 tool_calls + observation"
+    required: false
+    default: "false"
+  search_query:
+    description: "Optional explicit search query override"
+    required: false
+    default: ""
+  ddg_mcp_url:
+    description: "Optional DuckDuckGo MCP JSON-RPC endpoint URL"
+    required: false
+    default: ""
   openai_base_url:
     description: "OpenAI-compatible base URL (defaults to OPENAI_BASE_URL, AI_GATEWAY_URL, or https://api.openai.com/v1 when OPENAI_API_KEY is set)"
     required: false
@@ -152,6 +164,9 @@ runs:
         INPUT_PRIORITY_CLASS: ${{ inputs.priority_class }}
         INPUT_CLIENT_NAME: ${{ inputs.client_name }}
         INPUT_REQUIRE_LIVE: ${{ inputs.require_live }}
+        INPUT_ENABLE_SEARCH: ${{ inputs.enable_search }}
+        INPUT_SEARCH_QUERY: ${{ inputs.search_query }}
+        INPUT_DDG_MCP_URL: ${{ inputs.ddg_mcp_url }}
         INPUT_OPENAI_BASE_URL: ${{ inputs.openai_base_url }}
         INPUT_OPENAI_API_KEY: ${{ inputs.openai_api_key }}
         INPUT_GATEWAY_URL: ${{ inputs.gateway_url }}

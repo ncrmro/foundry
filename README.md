@@ -57,6 +57,24 @@ docker compose -f compose/compose.yaml down      # stop; keep all data
 docker compose -f compose/compose.yaml down -v   # reset; permanently delete all stack data
 ```
 
+## What You Can Run Today (Outcome-First Workflows)
+
+Most teams don't start by asking for a "multi-stage map-reduce DAG." They want repeatable, auditable answers to three concrete problems—using standard `OPENAI_API_KEY` (or zero-secret Forgejo OIDC on self-hosted gateways) and saving every run as plain `ATIF-v1.8` JSON:
+
+### 1. Weekly Grounded Research Digest (DuckDuckGo Search → Repo Update)
+Point a JSON manifest at the topics or wiki pages you care about. Every week, Foundry fans out one isolated [`agent-cell`](actions/agent-cell/action.yml) per topic, runs grounded DuckDuckGo search (recorded directly in `ATIF-v1.8` `tool_calls` + `observation` steps), verifies every cited URL came from an observed search result, and updates your digest file automatically.
+- **Zero-boilerplate caller:** [`map-reduce.yaml`](.forgejo/workflows/map-reduce.yaml) with `enable_search: true`
+- **Reference spec:** [`USC-0003`](docs/usecases/USC-0003-research-dag-map-reduce.md) · [`examples/usecases/deep-research/`](examples/usecases/deep-research/)
+
+### 2. Parallel Persona Review Panel (Calibrated Statistical Scoring)
+Before shipping a PR, landing page, or research paper, fan out 3–5 independent reviewer personas (skeptical buyer, principal engineer, design critic) in parallel. Each cell emits an `ATIF-v1.8` trajectory with a structured score (`0.0–1.0`) and confidence; [`map-reduce/reduce`](actions/map-reduce/reduce/action.yml) computes the weighted mean and inter-judge spread to return `APPROVE`, `NEEDS_REVIEW` (high disagreement), or `REJECT`.
+- **Example payloads & live walkthrough:** [`examples/usecases/persona-panel-review/`](examples/usecases/persona-panel-review/) · [`examples/leader-walkthrough/`](examples/leader-walkthrough/) · [`USC-0017`](docs/usecases/USC-0017-composable-dag-matrix-reduce.md)
+
+### 3. Model & Skill Shootout (A/B Ablations in Git)
+Run the exact same task with vs. without a skill—or compare a fast local model against a hosted frontier baseline—on the same reusable workflow. Because every cell emits uncompressed `ATIF-v1.8` straight to S3/RustFS, DuckDB's [`ablation_lift()`](docs/runbooks/duckdb/evals/20_evals.sql) macro queries the runs directly into [`examples/eval-report/index.html`](examples/eval-report/index.html).
+- **Quickstart with `OPENAI_API_KEY`:** set `OPENAI_API_KEY` (and optionally `OPENAI_BASE_URL` for local vLLM/Ollama; omit `OPENAI_API_KEY` on Forgejo 17+ to use transparent per-attempt OIDC JWT refresh).
+- **Reference spec:** [`USC-0015`](docs/usecases/USC-0015-automated-skill-ablation-evals.md)
+
 ## Creating an Issue: UI vs. Prompt (Without vs. With the Foundry Skill)
 
 Every piece of work enters Foundry as a structured Forgejo issue—whether a human fills out the web UI or an agent files it from a prompt.
@@ -138,31 +156,48 @@ These visuals are planned for `docs/assets/readme/` (and the Foundry lab page) s
 - **PR evidence still (cropped Forgejo PR UI):** Bot author, audit summary, canonical RustFS screenshot/trace links, independent approval, and human merge control. *Caption: "The agent proposes. A second account reviews. You decide."*
 - **Chat-to-issue side-by-side still:** Left: tagging `@foundry-bot` in Slack or Chatto and receiving an issue link. Right: the Forgejo issue carrying the full run and PR link. *Caption: "Ask in chat. Keep the answer in the issue."*
 
-## Use Cases
+## Use Cases (Architecture & Governance Reference)
+
+<details open>
+<summary><strong>Workflows, Research Panels & Evals</strong></summary>
 
 - [Verified Core Use Cases](docs/usecases/USC-0001-core-use-cases.md)
-- [ChatOps Pattern: `/slash` Commands & `@mentions`](docs/usecases/USC-0002-chatops-slash-mentions.md)
 - [Research DAG Map-Reduce as a "Free Eval"](docs/usecases/USC-0003-research-dag-map-reduce.md)
-- [Presence-Aware Dual-Node Topology & Multi-Harness Routing](docs/usecases/USC-0004-presence-aware-dual-node-routing.md)
-- [Standardized Foundry Measurement Benchmarks](docs/usecases/USC-0005-measurement-benchmarks.md)
-- [Daily Database → Parquet Sync on RustFS](docs/usecases/USC-0006-daily-duckdb-parquet-sync.md)
-- [Downstream OS & Services Integration Contract](docs/usecases/USC-0007-downstream-os-services-contract.md)
-- [Constrained Hill Climbing & Automated RSI Guardrails](docs/usecases/USC-0008-constrained-hill-climbing-rsi.md)
-- [OCI Container Registry, Buildx Caching & Nix Binary Cache on RustFS](docs/usecases/USC-0009-oci-registry-buildx-nix-cache.md)
-- [Code Reaper — Scheduled & Manual Dead-Code Hygiene](docs/usecases/USC-0010-code-reaper.md)
-- [Retag-Only Container Image BOM, Provenance & Attestation](docs/usecases/USC-0011-retag-image-bom-attestation.md)
-- [Issue-Anchored Monotonic Artifact IDs](docs/usecases/USC-0012-monotonic-artifact-prefixes.md)
-- [Data-Lake ETL Repository on Forgejo & RustFS](docs/usecases/USC-0013-datalake-etl-repository.md)
-- [ChatOps Slack & Chatto Bots Hooked to `agents.yml`](docs/usecases/USC-0014-chatops-slack-chatto-bots.md)
-- [Automated Skill Ablation & New-Model Regression Evals](docs/usecases/USC-0015-automated-skill-ablation-evals.md)
-- [Generic K3s Push-to-Cluster Deployment via Forgejo OIDC](docs/usecases/USC-0016-k3s-oidc-push-deploy.md)
 - [Composable Workflow Primitives: Persona Panel Map-Reduce & Freshness Hooks](docs/usecases/USC-0017-composable-dag-matrix-reduce.md)
-- [Cross-Repo Forgejo Release Asset Pins](docs/usecases/USC-0018-product-asset-pointer-release-pin.md)
-- [Assignment-Driven Agent Work Intake & Optional Lights-Out Auto-Merge](docs/usecases/USC-0019-assignment-driven-agent-intake.md)
+- [Automated Skill Ablation & New-Model Regression Evals](docs/usecases/USC-0015-automated-skill-ablation-evals.md)
+- [Standardized Foundry Measurement Benchmarks](docs/usecases/USC-0005-measurement-benchmarks.md)
+- [Constrained Hill Climbing & Automated RSI Guardrails](docs/usecases/USC-0008-constrained-hill-climbing-rsi.md)
 - [Monotonic Eval Issue Templates & Tool-Surface Matrix (`MCP` × `tea` × `fj`)](docs/usecases/USC-0020-monotonic-eval-issue-tool-matrix.md)
-- [Presence-Aware Kueue Preemption & Fast Chatto Triage](docs/usecases/USC-0021-presence-aware-kueue-chatto-triage.md)
+- [Code Reaper — Scheduled & Manual Dead-Code Hygiene](docs/usecases/USC-0010-code-reaper.md)
+
+</details>
+
+<details>
+<summary><strong>ChatOps, Intake & Release Governance</strong></summary>
+
+- [ChatOps Pattern: `/slash` Commands & `@mentions`](docs/usecases/USC-0002-chatops-slash-mentions.md)
+- [ChatOps Slack & Chatto Bots Hooked to `agents.yml`](docs/usecases/USC-0014-chatops-slack-chatto-bots.md)
+- [Assignment-Driven Agent Work Intake & Optional Lights-Out Auto-Merge](docs/usecases/USC-0019-assignment-driven-agent-intake.md)
+- [Cross-Repo Forgejo Release Asset Pins](docs/usecases/USC-0018-product-asset-pointer-release-pin.md)
+- [Retag-Only Container Image BOM, Provenance & Attestation](docs/usecases/USC-0011-retag-image-bom-attestation.md)
 - [Schema-First Repo Artifacts & UI-Ready Contracts (`USC-0022`)](docs/usecases/USC-0022-schema-first-repo-contracts.md)
+
+</details>
+
+<details>
+<summary><strong>Storage, Lineage, OIDC & Cluster Infrastructure</strong></summary>
+
+- [Issue-Anchored Monotonic Artifact IDs](docs/usecases/USC-0012-monotonic-artifact-prefixes.md)
 - [Lineage Propagator, Scoped RustFS Indexing & Studio Planning (`USC-0023`)](docs/usecases/USC-0023-lineage-propagator-and-scoped-storage.md)
+- [Daily Database → Parquet Sync on RustFS](docs/usecases/USC-0006-daily-duckdb-parquet-sync.md)
+- [Data-Lake ETL Repository on Forgejo & RustFS](docs/usecases/USC-0013-datalake-etl-repository.md)
+- [OCI Container Registry, Buildx Caching & Nix Binary Cache on RustFS](docs/usecases/USC-0009-oci-registry-buildx-nix-cache.md)
+- [Generic K3s Push-to-Cluster Deployment via Forgejo OIDC](docs/usecases/USC-0016-k3s-oidc-push-deploy.md)
+- [Presence-Aware Dual-Node Topology & Multi-Harness Routing](docs/usecases/USC-0004-presence-aware-dual-node-routing.md)
+- [Presence-Aware Kueue Preemption & Fast Chatto Triage](docs/usecases/USC-0021-presence-aware-kueue-chatto-triage.md)
+- [Downstream OS & Services Integration Contract](docs/usecases/USC-0007-downstream-os-services-contract.md)
+
+</details>
 
 ## Documentation
 

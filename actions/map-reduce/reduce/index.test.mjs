@@ -4,23 +4,89 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { runAgentCell } from "../../agent-cell/index.mjs";
-import { reduceMapReduce, validateCellReceipt } from "./index.mjs";
+import { aggregateJudgeScores, reduceMapReduce, validateCellAtif } from "./index.mjs";
 
-test("validateCellReceipt rejects mismatched run_id, cell, schema, or status", () => {
-  const valid = {
-    schema_version: "foundry-cell-receipt-v1",
-    run_id: "r1",
-    cell: "a",
-    status: "ok",
-    verdict: "APPROVE",
+/** @param {{ runId: string, cell: string, verdict: string, score?: number, searchEnabled?: boolean, observedUrls?: string[], citations?: string[] }} opts */
+function makeCellAtif(opts) {
+  return {
+    schema_version: "ATIF-v1.8",
+    session_id: `cell-${opts.runId}-${opts.cell}`,
+    agent: { name: "foundry-agent-cell", version: "0.3.0", model_name: "model-a" },
+    steps: [
+      { step_id: 1, timestamp: "2026-12-24T00:00:00Z", source: "user", message: "eval" },
+      {
+        step_id: 2,
+        timestamp: "2026-12-24T00:00:01Z",
+        source: "agent",
+        message: "done",
+        extra: {
+          run_id: opts.runId,
+          cell: opts.cell,
+          mode: "live-gateway",
+          status: "ok",
+          verdict: opts.verdict,
+          score: opts.score ?? 0.85,
+          confidence: 0.9,
+          observed_urls: opts.observedUrls ?? [],
+          citations: opts.citations ?? [],
+        },
+      },
+    ],
+    final_metrics: {
+      total_steps: 2,
+      total_prompt_tokens: 10,
+      total_completion_tokens: 5,
+      total_cost_usd: 0,
+      extra: { search_enabled: Boolean(opts.searchEnabled) },
+    },
   };
-  assert.equal(validateCellReceipt(valid, "r1", "a").verdict, "APPROVE");
-  assert.throws(() => validateCellReceipt({ ...valid, run_id: "other" }, "r1", "a"), /run_id mismatch/);
-  assert.throws(() => validateCellReceipt({ ...valid, cell: "b" }, "r1", "a"), /identity mismatch/);
-  assert.throws(() => validateCellReceipt({ ...valid, schema_version: "bad" }, "r1", "a"), /schema_version/);
+}
+
+test("validateCellAtif enforces ATIF-v1.8 schema, run_id, and cell identity", () => {
+  const valid = makeCellAtif({ runId: "r1", cell: "a", verdict: "APPROVE", score: 0.9 });
+  assert.equal(validateCellAtif(valid, "r1", "a").score, 0.9);
+  assert.throws(() => validateCellAtif({ ...valid, schema_version: "bad" }, "r1", "a"), /ATIF-v1\.8/);
+  assert.throws(() => validateCellAtif(makeCellAtif({ runId: "other", cell: "a", verdict: "APPROVE" }), "r1", "a"), /run_id mismatch/);
+  assert.throws(() => validateCellAtif(makeCellAtif({ runId: "r1", cell: "b", verdict: "APPROVE" }), "r1", "a"), /identity mismatch/);
 });
 
-test("reduceMapReduce collects local receipts, emits ATIF-v1.8, and fails closed on upload error", async () => {
+test("aggregateJudgeScores averages scores, flags high disagreement as NEEDS_REVIEW, and catches ungrounded URLs", () => {
+  const highAgreement = [
+    validateCellAtif(makeCellAtif({ runId: "r1", cell: "a", verdict: "APPROVE", score: 0.85 }), "r1", "a"),
+    validateCellAtif(makeCellAtif({ runId: "r1", cell: "b", verdict: "APPROVE", score: 0.78 }), "r1", "b"),
+    validateCellAtif(makeCellAtif({ runId: "r1", cell: "c", verdict: "REJECT", score: 0.65 }), "r1", "c"),
+  ];
+  const agg = aggregateJudgeScores(highAgreement);
+  assert.equal(agg.verdict, "APPROVE");
+  assert.equal(agg.spread, 0.2);
+
+  const highDisagreement = [
+    validateCellAtif(makeCellAtif({ runId: "r1", cell: "a", verdict: "APPROVE", score: 0.95 }), "r1", "a"),
+    validateCellAtif(makeCellAtif({ runId: "r1", cell: "b", verdict: "REJECT", score: 0.2 }), "r1", "b"),
+  ];
+  assert.equal(aggregateJudgeScores(highDisagreement).verdict, "NEEDS_REVIEW");
+
+  const ungrounded = [
+    validateCellAtif(
+      makeCellAtif({
+        runId: "r1",
+        cell: "a",
+        verdict: "APPROVE",
+        score: 0.9,
+        searchEnabled: true,
+        observedUrls: ["https://verified.example.com"],
+        citations: ["https://hallucinated.example.com"],
+      }),
+      "r1",
+      "a",
+    ),
+  ];
+  const res = aggregateJudgeScores(ungrounded);
+  assert.equal(res.verdict, "NEEDS_REVIEW");
+  assert.equal(res.ungrounded_citations, 1);
+});
+
+test("reduceMapReduce collects child ATIF-v1.8 trajectories and fails closed on upload error", async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "foundry-reduce-"));
   try {
     await runAgentCell({ cell: "alpha", useCase: "review", runId: "r42", outDir: tmpDir });
@@ -39,7 +105,6 @@ test("reduceMapReduce collects local receipts, emits ATIF-v1.8, and fails closed
     assert.equal(res.atif.steps.length, 4);
     assert.equal(fs.existsSync(res.conclusionPath), true);
 
-    // Missing receipt fails closed
     await assert.rejects(
       () =>
         reduceMapReduce({
@@ -49,10 +114,9 @@ test("reduceMapReduce collects local receipts, emits ATIF-v1.8, and fails closed
           transport: "shared-disk",
           outDir: tmpDir,
         }),
-      /Missing local cell receipt/,
+      /Missing local cell ATIF trajectory/,
     );
 
-    // Failed S3 PUT on conclusion.json fails closed
     await assert.rejects(
       () =>
         reduceMapReduce({
@@ -71,19 +135,7 @@ test("reduceMapReduce collects local receipts, emits ATIF-v1.8, and fails closed
           },
           fetchImpl: async (_url, init) => {
             if (init?.method === "GET") {
-              return new Response(
-                JSON.stringify({
-                  schema_version: "foundry-cell-receipt-v1",
-                  run_id: "r42",
-                  cell: "alpha",
-                  mode: "live-gateway",
-                  status: "ok",
-                  verdict: "APPROVE",
-                  model: "model-a",
-                  summary: "ok",
-                }),
-                { status: 200 },
-              );
+              return new Response(JSON.stringify(makeCellAtif({ runId: "r42", cell: "alpha", verdict: "APPROVE", score: 0.9 })), { status: 200 });
             }
             return new Response("InternalError", { status: 500 });
           },

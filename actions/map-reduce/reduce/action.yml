@@ -24,6 +24,14 @@ inputs:
     description: "Fail closed if any cell receipt is offline DRY_RUN"
     required: false
     default: "false"
+  approve_threshold:
+    description: "Minimum weighted mean score (0..1) for APPROVE (default 0.70)"
+    required: false
+    default: "0.70"
+  max_spread:
+    description: "Maximum score spread (max - min) before flagging NEEDS_REVIEW (default 0.35)"
+    required: false
+    default: "0.35"
   artifact_url:
     description: "OIDC artifact gateway base URL"
     required: false
@@ -84,6 +92,8 @@ runs:
         INPUT_RUN_ID: ${{ inputs.run_id }}
         INPUT_TRANSPORT: ${{ inputs.transport }}
         INPUT_REQUIRE_LIVE: ${{ inputs.require_live }}
+        INPUT_APPROVE_THRESHOLD: ${{ inputs.approve_threshold }}
+        INPUT_MAX_SPREAD: ${{ inputs.max_spread }}
         INPUT_ARTIFACT_URL: ${{ inputs.artifact_url }}
         INPUT_ARTIFACT_OIDC_AUDIENCE: ${{ inputs.artifact_oidc_audience }}
         INPUT_OUT_DIR: ${{ inputs.out_dir }}
