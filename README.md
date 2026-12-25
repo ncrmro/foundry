@@ -169,6 +169,7 @@ These visuals are planned for `docs/assets/readme/` (and the Foundry lab page) s
 - [Constrained Hill Climbing & Automated RSI Guardrails](docs/usecases/USC-0008-constrained-hill-climbing-rsi.md)
 - [Monotonic Eval Issue Templates & Tool-Surface Matrix (`MCP` × `tea` × `fj`)](docs/usecases/USC-0020-monotonic-eval-issue-tool-matrix.md)
 - [Need-to-Know (N2K) Adversarial Review & Blind Hardware Subtask DAG (`USC-0025`)](docs/usecases/USC-0025-need-to-know-adversarial-review-dag.md)
+- [Markdown-to-Manifest Parallel Persona Panel (`USC-0026`)](docs/usecases/USC-0026-persona-panel-markdown-fanout.md)
 - [Code Reaper — Scheduled & Manual Dead-Code Hygiene](docs/usecases/USC-0010-code-reaper.md)
 
 </details>

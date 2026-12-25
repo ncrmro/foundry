@@ -200,8 +200,8 @@ jobs:
           payload_dir: ${{ needs.prepare.outputs.payload_dir }}
           stage2_out_dir: ${{ needs.prepare.outputs.stage2_out_dir }}
           expected_manifest_sha256: ${{ needs.prepare.outputs.manifest_sha256 }}
-          openai_base_url: ${{ needs.prepare.outputs.egress_allowed == 'true' && (inputs.delegated_gateway_url || vars.DELEGATED_AI_GATEWAY_URL || vars.AI_GATEWAY_URL || '') || (inputs.local_gateway_url || vars.LOCAL_AI_GATEWAY_URL || vars.AI_GATEWAY_URL || '') }}
-          openai_api_key: ${{ needs.prepare.outputs.egress_allowed == 'true' && secrets.DELEGATED_OPENAI_API_KEY || secrets.LOCAL_OPENAI_API_KEY }}
+          openai_base_url: ${{ needs.prepare.outputs.egress_allowed == 'true' && (inputs.delegated_gateway_url || vars.DELEGATED_AI_GATEWAY_URL || '') || (needs.prepare.outputs.egress_allowed != 'true' && (inputs.local_gateway_url || vars.LOCAL_AI_GATEWAY_URL || vars.AI_GATEWAY_URL || '') || '') }}
+          openai_api_key: ${{ needs.prepare.outputs.egress_allowed == 'true' && secrets.DELEGATED_OPENAI_API_KEY || (needs.prepare.outputs.egress_allowed != 'true' && secrets.LOCAL_OPENAI_API_KEY || '') }}
           client_name: ${{ inputs.client_name || '' }}
           priority_class: ${{ inputs.priority_class || 'actions-medium' }}
 
@@ -218,8 +218,8 @@ jobs:
           payload_dir: ${{ needs.prepare.outputs.payload_dir }}
           stage2_out_dir: ${{ needs.prepare.outputs.stage2_out_dir }}
           expected_manifest_sha256: ${{ needs.prepare.outputs.manifest_sha256 }}
-          openai_base_url: ${{ needs.prepare.outputs.egress_allowed == 'true' && (inputs.delegated_gateway_url || vars.DELEGATED_AI_GATEWAY_URL || vars.AI_GATEWAY_URL || '') || (inputs.local_gateway_url || vars.LOCAL_AI_GATEWAY_URL || vars.AI_GATEWAY_URL || '') }}
-          openai_api_key: ${{ needs.prepare.outputs.egress_allowed == 'true' && secrets.DELEGATED_OPENAI_API_KEY || secrets.LOCAL_OPENAI_API_KEY }}
+          openai_base_url: ${{ needs.prepare.outputs.egress_allowed == 'true' && (inputs.delegated_gateway_url || vars.DELEGATED_AI_GATEWAY_URL || '') || (needs.prepare.outputs.egress_allowed != 'true' && (inputs.local_gateway_url || vars.LOCAL_AI_GATEWAY_URL || vars.AI_GATEWAY_URL || '') || '') }}
+          openai_api_key: ${{ needs.prepare.outputs.egress_allowed == 'true' && secrets.DELEGATED_OPENAI_API_KEY || (needs.prepare.outputs.egress_allowed != 'true' && secrets.LOCAL_OPENAI_API_KEY || '') }}
           client_name: ${{ inputs.client_name || '' }}
           priority_class: ${{ inputs.priority_class || 'actions-medium' }}
 

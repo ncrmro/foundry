@@ -15,7 +15,7 @@ on:
 jobs:
   subtask_a_blind_enclosure:
     name: "Subtask A: Blind 3D-Printed Enclosure (Tier 2 De-ID)"
-    uses: ncrmro/foundry/.forgejo/workflows/adversarial-review.yaml@main
+    uses: example-org/foundry/.forgejo/workflows/adversarial-review.yaml@main
     with:
       request_file: examples/usecases/n2k-air-quality-enclosure/adversarial-review-n2k.json
       run_id: ${{ inputs.run_id }}-enclosure
@@ -26,7 +26,7 @@ jobs:
 
   subtask_b_cots_fan:
     name: "Subtask B: COTS Noctua NF-A4x20 5V PWM Library Intake (Tier 1 Narrowed)"
-    uses: ncrmro/foundry/.forgejo/workflows/adversarial-review.yaml@main
+    uses: example-org/foundry/.forgejo/workflows/adversarial-review.yaml@main
     with:
       request_file: examples/usecases/n2k-air-quality-enclosure/adversarial-review-cots-fan.json
       run_id: ${{ inputs.run_id }}-cots-fan
@@ -48,7 +48,7 @@ jobs:
             --cots-part examples/usecases/n2k-air-quality-enclosure/n2k-bundles/cots-noctua-fan/noctua-nf-a4x20-5v-pwm.part.json \
             --report-out .foundry-out/usc0025-fit-report.json
       - name: Run final local-only adversarial adjudication over assembled product
-        uses: https://github.com/ncrmro/foundry/actions/adversarial-review@main
+        uses: https://github.com/example-org/foundry/actions/adversarial-review@main
         with:
           stage: all
           request_file: examples/usecases/n2k-air-quality-enclosure/adversarial-review-local.json

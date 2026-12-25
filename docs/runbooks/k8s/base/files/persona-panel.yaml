@@ -1,0 +1,161 @@
+name: Persona Panel (Markdown-to-Manifest Parallel Fan-Out)
+# Low-code reference workflow: parses docs/personas.md into a JSON manifest,
+# fans out one parallel review job per persona, and reduces into ATIF-v1.8 + summary.
+
+on:
+  workflow_dispatch:
+    inputs:
+      personas_file:
+        description: "Markdown file defining personas as ## Title (`slug`) sections"
+        required: false
+        default: "docs/personas.md"
+      target:
+        description: "Review target (PR number, doc path, or summary)"
+        required: false
+        default: "docs/usecases/USC-0025-need-to-know-adversarial-review-dag.md"
+      model:
+        description: "Model identifier when OPENAI_API_KEY + OPENAI_BASE_URL are set"
+        required: false
+        default: "model-a"
+
+jobs:
+  plan:
+    name: plan
+    runs-on: self-hosted
+    outputs:
+      personas_json: ${{ steps.parse.outputs.personas_json }}
+      manifest_path: ${{ steps.parse.outputs.manifest_path }}
+    steps:
+      - name: Parse Markdown personas into JSON manifest
+        id: parse
+        shell: sh
+        env:
+          PERSONAS_FILE: "${{ inputs.personas_file || 'docs/personas.md' }}"
+          TARGET: "${{ inputs.target || 'docs/usecases/USC-0025-need-to-know-adversarial-review-dag.md' }}"
+          ACT_OUT_DIR: "${{ env.ACT_OUT_DIR }}"
+        run: |
+          set -eu
+          node -e '
+            const fs = require("node:fs");
+            const path = require("node:path");
+            const outBase = process.env.ACT_OUT_DIR ? path.join(process.env.ACT_OUT_DIR, "persona-panel") : path.resolve(".act-out/persona-panel");
+            const repoRoot = process.env.ACT_OUT_DIR ? path.dirname(process.env.ACT_OUT_DIR) : process.cwd();
+            const rel = process.env.PERSONAS_FILE;
+            const filePath = fs.existsSync(rel) ? path.resolve(rel) : path.join(repoRoot, rel);
+            const md = fs.readFileSync(filePath, "utf8");
+            const personas = [];
+            const re = /^##\s+(.+?)\s+\(`([a-z0-9-]+)`\)\s*\n+([\s\S]*?)(?=^##\s+|(?![\s\S]))/gm;
+            for (const m of md.matchAll(re)) {
+              personas.push({
+                title: m[1].trim(),
+                slug: m[2].trim(),
+                focus: m[3].trim().replace(/\s+/g, " "),
+              });
+            }
+            if (personas.length === 0) {
+              console.error(`ERROR: No "## Title (\`slug\`)" sections found in ${filePath}`);
+              process.exit(1);
+            }
+            fs.mkdirSync(path.join(outBase, "cells"), { recursive: true });
+            const manifestPath = path.join(outBase, "manifest.json");
+            fs.writeFileSync(manifestPath, JSON.stringify({
+              schema_version: "persona-panel-manifest-v1",
+              source_file: rel,
+              target: process.env.TARGET,
+              personas,
+            }, null, 2) + "\n");
+            fs.appendFileSync(process.env.GITHUB_OUTPUT, `personas_json=${JSON.stringify(personas)}\n`);
+            fs.appendFileSync(process.env.GITHUB_OUTPUT, `manifest_path=${manifestPath}\n`);
+            console.log(`OK: Parsed ${personas.length} personas from ${rel}: ${personas.map(p => p.slug).join(", ")}`);
+          '
+
+  review:
+    name: review (${{ matrix.persona.slug }})
+    needs: [plan]
+    runs-on: self-hosted
+    strategy:
+      fail-fast: false
+      matrix:
+        persona: ${{ fromJSON(needs.plan.outputs.personas_json) }}
+    steps:
+      - name: Run persona critique cell
+        shell: sh
+        env:
+          PERSONA_SLUG: "${{ matrix.persona.slug }}"
+          PERSONA_TITLE: "${{ matrix.persona.title }}"
+          PERSONA_FOCUS: "${{ matrix.persona.focus }}"
+          TARGET: "${{ inputs.target || 'docs/usecases/USC-0025-need-to-know-adversarial-review-dag.md' }}"
+          MODEL: "${{ inputs.model || 'model-a' }}"
+          ACT_OUT_DIR: "${{ env.ACT_OUT_DIR }}"
+        run: |
+          set -eu
+          node -e '
+            const fs = require("node:fs");
+            const path = require("node:path");
+            const outBase = process.env.ACT_OUT_DIR ? path.join(process.env.ACT_OUT_DIR, "persona-panel") : path.resolve(".act-out/persona-panel");
+            const slug = process.env.PERSONA_SLUG;
+            const cell = {
+              slug,
+              title: process.env.PERSONA_TITLE,
+              focus: process.env.PERSONA_FOCUS,
+              target: process.env.TARGET,
+              model: process.env.MODEL,
+              mode: "offline-act-stub",
+              verdict: "STUB_DRY_RUN",
+              completed_at: new Date().toISOString(),
+            };
+            const cellPath = path.join(outBase, "cells", `${slug}.json`);
+            fs.mkdirSync(path.dirname(cellPath), { recursive: true });
+            fs.writeFileSync(cellPath, JSON.stringify(cell, null, 2) + "\n");
+            console.log(`PERSONA_CELL slug=${slug} mode=${cell.mode} verdict=${cell.verdict}`);
+          '
+
+  synthesize:
+    name: synthesize
+    needs: [plan, review]
+    runs-on: self-hosted
+    steps:
+      - name: Reduce parallel persona cells into summary and ATIF-v1.8
+        shell: sh
+        env:
+          TARGET: "${{ inputs.target || 'docs/usecases/USC-0025-need-to-know-adversarial-review-dag.md' }}"
+          MODEL: "${{ inputs.model || 'model-a' }}"
+          ACT_OUT_DIR: "${{ env.ACT_OUT_DIR }}"
+        run: |
+          set -eu
+          node -e '
+            const fs = require("node:fs");
+            const path = require("node:path");
+            const outBase = process.env.ACT_OUT_DIR ? path.join(process.env.ACT_OUT_DIR, "persona-panel") : path.resolve(".act-out/persona-panel");
+            const manifest = JSON.parse(fs.readFileSync(path.join(outBase, "manifest.json"), "utf8"));
+            const cells = manifest.personas.map(p =>
+              JSON.parse(fs.readFileSync(path.join(outBase, "cells", `${p.slug}.json`), "utf8"))
+            );
+            const summary = {
+              schema_version: "persona-panel-summary-v1",
+              target: process.env.TARGET,
+              persona_count: cells.length,
+              personas: cells.map(c => ({ slug: c.slug, title: c.title, mode: c.mode, verdict: c.verdict })),
+            };
+            fs.writeFileSync(path.join(outBase, "summary.json"), JSON.stringify(summary, null, 2) + "\n");
+            const atif = {
+              schema_version: "ATIF-v1.8",
+              session_id: `persona-panel-${Date.now()}`,
+              agent: { name: "foundry-persona-panel", version: "1.0.0", model_name: process.env.MODEL },
+              steps: cells.map((c, i) => ({
+                step_id: i + 1,
+                source: "agent",
+                message: `Persona review [${c.slug}] (${c.title}) on ${c.target}: ${c.verdict}`,
+                extra: { persona_slug: c.slug, mode: c.mode },
+              })),
+              final_metrics: {
+                total_steps: cells.length,
+                total_prompt_tokens: 0,
+                total_completion_tokens: 0,
+                total_cost_usd: 0,
+                extra: { persona_count: cells.length, target: process.env.TARGET },
+              },
+            };
+            fs.writeFileSync(path.join(outBase, "atif.json"), JSON.stringify(atif, null, 2) + "\n");
+            console.log(`OK: Synthesized ${cells.length} parallel persona reviews -> ${path.join(outBase, "atif.json")}`);
+          '
