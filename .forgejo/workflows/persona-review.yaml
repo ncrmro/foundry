@@ -1,0 +1,57 @@
+name: Persona Review (Docs & PR Check)
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'README.md'
+      - 'docs/**'
+  workflow_dispatch:
+    inputs:
+      entity_ref:
+        description: Canonical entity reference (e.g. PR-42, DOC-1, EV-0040)
+        required: false
+        type: string
+        default: DOC-1
+      artifact_path:
+        description: Target doc path(s) or changed-docs
+        required: false
+        type: string
+        default: changed-docs
+      mode:
+        description: Persona review mode
+        required: false
+        type: choice
+        default: critique
+        options:
+          - critique
+          - adversarial
+      visibility:
+        description: Disclosure visibility (public skips internal endpoints and redacts private hosts)
+        required: false
+        type: choice
+        default: public
+        options:
+          - public
+          - internal
+      dry_run:
+        description: Run offline deterministic fixture check without calling AI Gateway
+        required: false
+        type: boolean
+        default: true
+
+concurrency:
+  group: persona-review-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  persona-review:
+    if: ${{ github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && vars.FOUNDRY_PERSONA_REVIEW_ENABLED == 'true') }}
+    uses: https://git.ncrmro.com/ks/foundry-actions/.forgejo/workflows/persona-review.yml@c7d0c46de352c663fdf726bcecef8d975769cb1c
+    with:
+      entity_ref: ${{ inputs.entity_ref || (github.event.pull_request.number && format('PR-{0}', github.event.pull_request.number) || 'DOC-1') }}
+      artifact_path: ${{ inputs.artifact_path || 'changed-docs' }}
+      mode: ${{ inputs.mode || 'critique' }}
+      visibility: ${{ inputs.visibility || 'public' }}
+      runner: ${{ vars.CI_RUNNER }}
+      dry_run: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run || (github.event_name != 'workflow_dispatch' && vars.FOUNDRY_PERSONA_REVIEW_LIVE != 'true') }}

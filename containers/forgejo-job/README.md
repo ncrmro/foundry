@@ -19,7 +19,7 @@ mkdir -m 700 -p "$CODEX_HOME"
 
 ## Publishing
 
-Pushing changes under `containers/forgejo-job/` to `main`, running the weekly Sunday 03:00 UTC schedule, or triggering `workflow_dispatch` on [`.forgejo/workflows/cron-update-images.yml`](../../.forgejo/workflows/cron-update-images.yml) builds with `DOCKER_BUILDKIT=0`, verifies offline as UID 1000, and publishes `git.ncrmro.com/ncrmro/containers/forgejo-job:<sha>` and `:main` using Forgejo's ephemeral `GITHUB_TOKEN`.
+Pushing changes under `containers/forgejo-job/` to `main`, running the weekly Sunday 03:00 UTC schedule, or triggering `workflow_dispatch` on [`.forgejo/workflows/cron-update-images.yml`](../../.forgejo/workflows/cron-update-images.yml) builds with `DOCKER_BUILDKIT=0`, verifies offline as UID 1000, and publishes `git.ncrmro.com/ncrmro/containers/forgejo-job:<sha>`, `:main`, and `:alpha` using Forgejo's ephemeral `GITHUB_TOKEN`.
 
 For local operator builds with Podman:
 

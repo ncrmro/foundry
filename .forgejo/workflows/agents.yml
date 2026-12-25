@@ -15,7 +15,7 @@ concurrency:
 jobs:
   automerge:
     if: ${{ vars.FOUNDRY_AUTOMERGE_ENABLED == 'true' && github.event.review.state == 'approved' && vars.SOFTWARE_FACTORY_ENABLED == 'true' && vars.OPENBAO_ADDR != '' }}
-    runs-on: ${{ vars.AGENT_RUNNER || 'ubuntu-slim' }}
+    runs-on: ${{ vars.AGENT_RUNNER || vars.CI_RUNNER }}
     enable-openid-connect: true
     timeout-minutes: 10
     env:

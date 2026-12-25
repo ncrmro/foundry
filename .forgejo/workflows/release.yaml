@@ -16,7 +16,7 @@ concurrency:
 jobs:
   release:
     if: ${{ vars.FOUNDRY_RELEASE_ENABLED == 'true' && github.ref == 'refs/heads/main' && vars.OPENBAO_ADDR != '' }}
-    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-slim' }}
+    runs-on: ${{ vars.CI_RUNNER }}
     enable-openid-connect: true
     timeout-minutes: 15
     env:
@@ -25,6 +25,7 @@ jobs:
       TARGET_REPO: ${{ github.repository }}
       REPO_OWNER: ${{ github.repository_owner }}
       RELEASE_HUMANS: ${{ vars.RELEASE_HUMANS || '' }}
+      FOUNDRY_OCI_IMAGE: ${{ vars.FOUNDRY_OCI_IMAGE || '' }}
     steps:
       - uses: https://data.forgejo.org/actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -151,6 +152,35 @@ jobs:
                 -H "Authorization: token ${RELEASE_TOKEN}" \
                 -H "Content-Type: application/json" \
                 "${API}/releases" -d "$payload" >/dev/null
+            fi
+
+            # Promote OCI SemVer + latest channels from a single resolved immutable digest when configured.
+            if [ -n "${FOUNDRY_OCI_IMAGE}" ]; then
+              if [[ ! "${FOUNDRY_OCI_IMAGE}" =~ ^(git\.ncrmro\.com|ghcr\.io)/[a-z0-9._/-]+$ ]]; then
+                echo "ERROR: FOUNDRY_OCI_IMAGE must start with git.ncrmro.com/ or ghcr.io/ and contain no tag/digest, got '${FOUNDRY_OCI_IMAGE}'." >&2
+                exit 1
+              fi
+              if ! command -v crane >/dev/null 2>&1; then
+                echo "ERROR: FOUNDRY_OCI_IMAGE is configured but crane is not installed on the runner." >&2
+                exit 1
+              fi
+              reg_host="${FOUNDRY_OCI_IMAGE%%/*}"
+              printf '%s' "${RELEASE_TOKEN}" | crane auth login "$reg_host" -u "${GITHUB_ACTOR}" --password-stdin
+              short_sha="${GITHUB_SHA:0:12}"
+              oci_digest=""
+              for candidate_tag in "sha-${short_sha}" "${GITHUB_SHA}" "main"; do
+                if digest_out="$(crane digest "${FOUNDRY_OCI_IMAGE}:${candidate_tag}" 2>/dev/null)" && [[ "$digest_out" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+                  oci_digest="$digest_out"
+                  echo "Resolved ${FOUNDRY_OCI_IMAGE}:${candidate_tag} -> ${oci_digest}"
+                  break
+                fi
+              done
+              if [ -z "$oci_digest" ]; then
+                echo "ERROR: Failed to resolve immutable OCI digest for ${FOUNDRY_OCI_IMAGE} (tried sha-${short_sha}, ${GITHUB_SHA}, main)." >&2
+                exit 1
+              fi
+              crane tag "${FOUNDRY_OCI_IMAGE}@${oci_digest}" "$VER"
+              crane tag "${FOUNDRY_OCI_IMAGE}@${oci_digest}" latest
             fi
             exit 0
           fi

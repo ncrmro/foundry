@@ -7,8 +7,8 @@ name: Mirror main and release tags to GitHub
 on:
   push:
     branches: [main]
-  release:
-    types: [published]
+    tags: ['v*']
+  workflow_dispatch:
 
 concurrency:
   group: mirror-github-${{ github.ref }}
@@ -16,13 +16,12 @@ concurrency:
 
 jobs:
   mirror:
-    if: ${{ vars.FOUNDRY_MIRROR_ENABLED == 'true' && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'release' && startsWith(github.ref, 'refs/tags/v'))) && vars.OPENBAO_ADDR != '' }}
-    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-slim' }}
+    if: ${{ vars.FOUNDRY_MIRROR_ENABLED == 'true' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) && vars.OPENBAO_ADDR != '' }}
+    runs-on: ${{ vars.CI_RUNNER }}
     enable-openid-connect: true
     timeout-minutes: 5
     env:
       OPENBAO_ADDR: ${{ vars.OPENBAO_ADDR }}
-      RELEASE_TAG: ${{ github.event.release.tag_name }}
       RELEASE_HUMANS: ${{ vars.RELEASE_HUMANS }}
       TARGET_REPO: ${{ vars.MIRROR_TARGET_REPO || github.repository }}
     steps:
@@ -35,19 +34,44 @@ jobs:
         run: |
           set -euo pipefail
           if [[ "$GITHUB_REF" == refs/tags/* ]]; then
-            [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ && "$GITHUB_REF" == "refs/tags/$RELEASE_TAG" ]] || exit 1
+            export RELEASE_TAG="${GITHUB_REF#refs/tags/}"
+            [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ && "$GITHUB_REF" == "refs/tags/$RELEASE_TAG" ]] || {
+              echo "ERROR: Tag '${RELEASE_TAG}' is not a valid SemVer vX.Y.Z or prerelease vX.Y.Z-<pre> tag." >&2
+              exit 1
+            }
             export TAG_SHA="$(git rev-parse "${GITHUB_REF}^{commit}")"
+            export IS_PRERELEASE="false"
+            if [[ "$RELEASE_TAG" == *-* ]]; then
+              export IS_PRERELEASE="true"
+              if git show-ref --verify --quiet refs/remotes/origin/main; then
+                git merge-base --is-ancestor "$TAG_SHA" refs/remotes/origin/main || {
+                  echo "ERROR: Prerelease tag ${RELEASE_TAG} (${TAG_SHA}) is not an ancestor of origin/main." >&2
+                  exit 1
+                }
+              fi
+            fi
             node <<'NODE'
           const api = process.env.GITHUB_SERVER_URL + "/api/v1/repos/" + process.env.GITHUB_REPOSITORY;
           const humans = (process.env.RELEASE_HUMANS || "").split(",").map(s => s.trim()).filter(Boolean);
+          const isPrerelease = process.env.IS_PRERELEASE === "true";
           async function verify() {
             const res = await fetch(api + "/pulls?state=closed&sort=recentupdate&limit=50", { signal: AbortSignal.timeout(20000) });
             if (!res.ok) throw new Error("Cannot verify source PR");
             const match = (await res.json()).find(p => p.merged && p.merge_commit_sha === process.env.TAG_SHA);
-            if (!match || match.head?.repo?.full_name !== process.env.GITHUB_REPOSITORY ||
-                match.head?.ref !== "release/next" || match.base?.ref !== "main" ||
-                match.title !== "chore(main): release " + process.env.RELEASE_TAG ||
-                !humans.includes(match.merged_by?.login)) throw new Error("Unverified release");
+            const verifiedReleasePr = Boolean(
+              match &&
+              match.head?.repo?.full_name === process.env.GITHUB_REPOSITORY &&
+              match.head?.ref === "release/next" &&
+              match.base?.ref === "main" &&
+              match.title === "chore(main): release " + process.env.RELEASE_TAG &&
+              humans.includes(match.merged_by?.login)
+            );
+            if (verifiedReleasePr) return;
+            if (isPrerelease && humans.includes(process.env.GITHUB_ACTOR || "")) {
+              console.log(`Verified human prerelease tag ${process.env.RELEASE_TAG} pushed by ${process.env.GITHUB_ACTOR}.`);
+              return;
+            }
+            throw new Error(`Unverified release tag ${process.env.RELEASE_TAG}`);
           }
           verify().catch(err => { console.error(err.message); process.exit(1); });
           NODE
@@ -116,7 +140,7 @@ jobs:
           git -c "http.https://github.com/.extraheader=${auth_header}" \
             push --atomic "https://github.com/${TARGET_REPO}.git" "${GITHUB_REF}:${GITHUB_REF}"
 
-          # On v* tag mirror, publish the GitHub Release so `.github/workflows/release-images-bom.yml` runs.
+          # On v* tag mirror, publish the corresponding GitHub Release (marking SemVer prereleases accordingly).
           if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
             TAG="${GITHUB_REF#refs/tags/}"
             GH_TOKEN="$gh_token" TARGET_REPO="$TARGET_REPO" TAG="$TAG" node <<'NODE'
@@ -143,6 +167,7 @@ jobs:
                 body: JSON.stringify({
                   tag_name: process.env.TAG,
                   name: `Foundry ${process.env.TAG}`,
+                  prerelease: process.env.TAG.includes("-"),
                   generate_release_notes: true,
                 }),
                 signal: AbortSignal.timeout(20_000),

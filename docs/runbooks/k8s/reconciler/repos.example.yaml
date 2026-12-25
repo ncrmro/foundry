@@ -56,6 +56,11 @@ defaults:
   prune_disallowed_workflows: false
   reconcile_workflow_files: false
   fail_on_drift_warnings: false
+  # Optional 40-hex SHA pinning for reusable workflows (`jobs.<id>.uses`) and composite actions (`steps[].uses`).
+  # trusted_workflow_hosts: ["git.example.com"]
+  # pinned_workflows:
+  #   <owner>/<actions-repo>/.forgejo/workflows/mirror-github.yaml: "0123456789abcdef0123456789abcdef01234567"
+  #   <owner>/<actions-repo>/cloudflare-oidc-deploy: "89abcdef0123456789abcdef0123456789abcdef"
   workflow_concurrency:
     validate:
       group: "validate-${{ forgejo.event.pull_request.number || forgejo.ref }}"

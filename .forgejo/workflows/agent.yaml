@@ -99,7 +99,7 @@ on:
 
 jobs:
   agent:
-    runs-on: ${{ inputs.runner || vars.CI_RUNNER || vars.AGENT_RUNNER || 'self-hosted' }}
+    runs-on: ${{ inputs.runner || vars.CI_RUNNER || vars.AGENT_RUNNER }}
     enable-openid-connect: true
     outputs:
       verdict: ${{ steps.cell.outputs.verdict }}
