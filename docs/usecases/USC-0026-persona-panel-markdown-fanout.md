@@ -2,11 +2,11 @@
 
 ## Trigger & Flow
 
-1. A repository defines its target reviewer personas in plain Markdown (`docs/personas.md`) using `## <Title> (\`<slug>\`)` headings and a short criteria paragraph per persona.
-2. `workflow_dispatch` triggers [`persona-panel.yaml`](../runbooks/k8s/base/files/persona-panel.yaml) (locally via `pnpm act:persona-panel`).
-3. **`plan` job:** A low-code inline Node step parses `docs/personas.md` directly into a JSON manifest (`manifest.json`) and exports `personas_json` as a job output.
-4. **`review` matrix job (`fail-fast: false`):** Uses `strategy.matrix.persona: ${{ fromJSON(needs.plan.outputs.personas_json) }}` to fan out one parallel job per persona.
-5. **`synthesize` job:** Reduces all parallel persona cell outputs into `summary.json` and an `ATIF-v1.8` trajectory (`atif.json`).
+1. A repository defines its reviewer personas in plain Markdown (`docs/personas.md`) using `## <Title> (\`<slug>\`)` headings (unique lowercase slugs) and a short criteria paragraph per persona.
+2. `workflow_dispatch` triggers [`persona-panel.yaml`](../runbooks/k8s/base/files/persona-panel.yaml) (locally via `pnpm act:persona-panel`, writing outputs to `.act-out/persona-panel/`).
+3. **`plan` job:** A low-code inline Node step parses `docs/personas.md` and `inputs.harnesses` (`http`, `pi`, `claude`, `codex`, `agy`; default `http`, fixture `pi,claude`) into `manifest.json`, rejecting empty or duplicate slugs, and exports `personas_json` and `harnesses_json`.
+4. **`review` matrix job (`fail-fast: false`):** Uses `strategy.matrix` over `persona × harness` and delegates each parallel cell to [`actions/agent-cell`](../../actions/agent-cell/action.yml) (running live against the AI Gateway when configured, or validating CLI harness commands in offline `DRY_RUN` mode under `nektos/act`).
+5. **`synthesize` job:** Reduces all parallel `agent-cell` `ATIF-v1.8` receipts into `summary.json` and `atif.json` (recording both `persona_count` and `cell_count`).
 
 ## Storage & Security Boundaries
 

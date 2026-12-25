@@ -1,6 +1,10 @@
 # Foundry Personas
 
-Canonical user and reviewer personas for `foundry` — parsed directly into a parallel review manifest by [`persona-panel.yaml`](runbooks/k8s/base/files/persona-panel.yaml).
+Canonical reviewer personas for `foundry`.
+
+- **Format contract:** Each persona is a `## <Title> (\`<slug>\`)` section followed by one criteria paragraph (lowercase hyphenated slug, unique).
+- **Run locally:** `pnpm act:persona-panel` (outputs to `.act-out/persona-panel/`; see [`USC-0026`](usecases/USC-0026-persona-panel-markdown-fanout.md)).
+- **Relationship to `USC-0017`:** This file drives the Markdown-to-manifest `persona-panel.yaml` workflow (`USC-0026`), whereas `examples/usecases/persona-panel-review/` uses static JSON wave files (`USC-0017`).
 
 ## Self-Hosted Platform Engineer (`houston-oss-hacker`)
 

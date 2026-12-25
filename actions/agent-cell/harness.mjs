@@ -5,7 +5,6 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 
 export const HARNESSES = /** @type {const} */ (["http", "pi", "claude", "codex", "agy"]);
-export const CLI_HARNESSES = /** @type {const} */ (["pi", "claude", "codex", "agy"]);
 export const DEFAULT_HARNESS = "http";
 
 const CLAUDE_BUILTINS = /** @type {Record<string, string>} */ ({
@@ -158,13 +157,11 @@ export function buildHarnessCommand(options) {
   };
 
   if (harness === "pi") {
-    const args = ["--offline", "--approve", "--print", "--mode", "json"];
-    if (options.sessionFile) args.push("--session", options.sessionFile);
-    args.push("--no-extensions");
+    const args = ["--offline", "--approve", "--print", "--mode", "json", "--no-extensions"];
     if (tools === "none") args.push("--no-mcp", "--no-builtin-tools");
     else if (Array.isArray(tools)) args.push("--extension", "builtin:mcp", "--tools", tools.join(","));
     else args.push("--extension", "builtin:mcp");
-    args.push("--provider", options.provider || "ai-gateway", "--model", model);
+    args.push("--provider", "ai-gateway", "--model", model);
     if (thinking) args.push("--thinking", thinking);
     args.push(prompt);
     /** @type {Record<string, string>} */
@@ -175,9 +172,6 @@ export function buildHarnessCommand(options) {
   }
 
   if (harness === "claude") {
-    if (options.api && options.api !== "anthropic-messages") {
-      throw new Error(`Harness claude requires an anthropic-messages model, got ${model} (${options.api})`);
-    }
     const args = [
       "-p",
       "--model",
@@ -206,16 +200,12 @@ export function buildHarnessCommand(options) {
       ANTHROPIC_CUSTOM_HEADERS: claudeCustomHeaders(headers),
       CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
     };
-    if (options.claudeConfigDir) env.CLAUDE_CONFIG_DIR = options.claudeConfigDir;
     return { command: "claude", args, stdin: prompt, env, readOnly };
   }
 
   if (harness === "codex") {
     if (tools === "none") {
       throw new Error("Harness codex cannot enforce tools=none; use pi or claude");
-    }
-    if (options.api && options.api !== "openai-responses") {
-      throw new Error(`Harness codex requires an openai-responses model, got ${model} (${options.api})`);
     }
     const lastMessageFile = options.lastMessageFile || path.join(os.tmpdir(), `foundry-codex-${Date.now()}.txt`);
     const provider = "model_providers.ai-gateway";

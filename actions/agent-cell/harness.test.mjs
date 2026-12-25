@@ -47,7 +47,6 @@ test("buildHarnessCommand keeps tokens out of argv and enforces api/tools invari
   assert.ok(!agySpec.args.join(" ").includes(secretToken));
 
   assert.throws(() => buildHarnessCommand({ harness: "codex", prompt: "p", model: "m", gatewayUrl, token: secretToken, tools: "none" }), /cannot enforce tools=none/);
-  assert.throws(() => buildHarnessCommand({ harness: "claude", prompt: "p", model: "m", gatewayUrl, token: secretToken, api: "openai-responses" }), /anthropic-messages/);
 });
 
 test("buildStrippedEnv removes forge and cross-boundary credentials", () => {

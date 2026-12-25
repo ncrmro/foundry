@@ -48,7 +48,16 @@ const ALLOWED_N2K_KEYS = new Set([
   "allowed_delegated_models",
   "purpose_model_allowlists",
 ]);
-const ALLOWED_MODELS_KEYS = new Set(["proposer", "critic", "judge", "model_tier", "semantic_guard"]);
+const ALLOWED_MODELS_KEYS = new Set([
+  "proposer",
+  "critic",
+  "judge",
+  "proposer_harness",
+  "critic_harness",
+  "judge_harness",
+  "model_tier",
+  "semantic_guard",
+]);
 const ALLOWED_MODEL_TIERS = new Set(["local-small", "local-medium", "local-large", "hosted-frontier"]);
 const ALLOWED_VERIFICATION_KEYS = new Set(["require_live", "min_score", "fail_closed_on_leak", "deterministic_verifier"]);
 const ALLOWED_N2K_TIERS = new Set(["tier1-narrowed", "tier2-deidentified"]);
@@ -164,6 +173,15 @@ export function validateAdversarialReviewRequest(doc) {
     for (const role of ["proposer", "critic", "judge"]) {
       if (typeof doc.models[role] !== "string" || !doc.models[role].trim() || doc.models[role].length > 120) {
         errors.push(`models.${role} must be a non-empty string (<=120 chars).`);
+      }
+    }
+    for (const hk of ["proposer_harness", "critic_harness", "judge_harness"]) {
+      if (doc.models[hk] !== undefined) {
+        try {
+          normalizeHarness(doc.models[hk]);
+        } catch (err) {
+          errors.push(`models.${hk}: ${err instanceof Error ? err.message : String(err)}`);
+        }
       }
     }
     if (doc.models.model_tier !== undefined && !ALLOWED_MODEL_TIERS.has(doc.models.model_tier)) {
