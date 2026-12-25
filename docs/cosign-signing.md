@@ -101,9 +101,11 @@ signing credentials and is never trusted to sign releases.
 
 ## 4. Downstream Flux `OCIRepository` Verification
 
-Consuming clusters verify OCI artifacts offline against the pinned ECDSA P-256
-public key stored in `Secret/flux-system:keystone-oci-cosign-pub` (key
-`cosign.pub`), enforced by Kubernetes CEL `ValidatingAdmissionPolicy`:
+Consuming clusters verify OCI manifest artifacts offline against the pinned
+ECDSA P-256 public key(s) stored in `Secret/flux-system:keystone-oci-cosign-pub`
+(one `.pub` entry per Transit key version, e.g. `v1.pub`, `v2.pub` — Flux
+`source-controller` parses one PEM block per `*.pub` Secret entry). Kubernetes
+CEL `ValidatingAdmissionPolicy` enforces that every `OCIRepository` specifies:
 
 ```yaml
 spec:
@@ -113,15 +115,18 @@ spec:
       name: keystone-oci-cosign-pub
 ```
 
-How `Secret/flux-system:keystone-oci-cosign-pub` is provisioned depends on the
-cluster profile:
+Because public keys are not secrets, committing `Secret/flux-system:keystone-oci-cosign-pub`
+directly next to `OCIRepository` manifests (and baking it offline into
+single-node NAS appliances) eliminates OpenBao/ESO bootstrap ordering cycles
+and makes trust-root rotations PR-reviewable. Operators who want automated
+multi-version rotation can optionally sync `v<N>.pub` keys via External Secrets
+Operator `dataFrom.extract`.
 
-- **Operator Fleets (OpenBao-hosted):** Automated via External Secrets Operator
-  (ESO), syncing `cosign.pub` from OpenBao KV v2 at `platform/flux-oci-cosign`
-  into `Secret/flux-system:keystone-oci-cosign-pub`.
-- **Single-Node NAS Appliances:** Baked offline into the cluster image/seed
-  (zero OpenBao, zero private Foundry access, and zero Rekor/GitHub trust
-  required at runtime).
+> **Key isolation:** `foundry-oci-signer` is reserved exclusively for Flux
+> manifest publishers (`ks/services`, `ncrmro/data-lake`). Future container
+> image signing (e.g. `containers/forgejo-job` once Kyverno / Policy Controller
+> verifies image signatures in-cluster) MUST use a separate Transit key
+> (`foundry-container-signer`) and a `workflow_ref`-pinned OIDC role.
 
 ## 5. Key Export & Rotation
 
@@ -129,16 +134,16 @@ Export the current public key from OpenBao Transit using a short-lived human
 admin token:
 
 ```bash
-VAULT_ADDR="https://openbao.<domain>" \
-VAULT_TOKEN="<short-lived-admin-token>" \
-cosign public-key --key hashivault://foundry-oci-signer > /tmp/cosign.pub
+BAO_ADDR="https://openbao.<domain>" \
+bao read -format=json transit/keys/foundry-oci-signer | jq -r '.data.keys["1"].public_key'
 ```
 
 To rotate without breaking in-flight reconciliations:
 
 1. Run `bao write -f transit/keys/foundry-oci-signer/rotate`.
-2. Publish a dual-key `cosign.pub` (previous + new public key) to OpenBao
-   `platform/flux-oci-cosign` (propagated by ESO to Operator Fleets) and into
-   the next NAS appliance release.
-3. Once all active releases are signed with the new key version, prune the old
-   public key.
+2. Add the new public key as `v2.pub` alongside `v1.pub` in
+   `Secret/flux-system:keystone-oci-cosign-pub` (never concatenate two PEM
+   blocks into one key — Sigstore's `UnmarshalPEMToPublicKey` ignores blocks
+   after the first).
+3. Once all active OCI artifacts are signed with v2, remove `v1.pub` in a
+   follow-up PR.

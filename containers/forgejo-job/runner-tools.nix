@@ -1,11 +1,10 @@
-# Use ks-config's Keystone-followed Nixpkgs pin, not a separate tool-version list.
+# Pinned Nixpkgs toolset for containers/forgejo-job (single-input flake.lock).
 {
   lockFile ? ./flake.lock,
 }:
 let
   lock = builtins.fromJSON (builtins.readFile lockFile);
-  keystone = lock.nodes.${lock.nodes.${lock.root}.inputs.keystone};
-  source = builtins.fetchTree lock.nodes.${keystone.inputs.nixpkgs}.locked;
+  source = builtins.fetchTree lock.nodes.nixpkgs.locked;
   pkgs = import source.outPath {
     system = builtins.currentSystem;
     config.allowUnfreePredicate = pkg: (pkg.pname or "") == "antigravity-cli";
@@ -20,6 +19,7 @@ pkgs.buildEnv {
     yamlfmt
     forgejo-runner
     shellcheck
+    git-cliff
     antigravity-cli
   ];
 }
