@@ -252,7 +252,7 @@ function runMirror(bom, opts) {
       if (opts.dryRun) {
         console.log(`[dry-run] cosign ${cosignArgs.join(' ')} <<< '${pred}'`);
       } else if (!cosignKey) {
-        console.log(`[images-bom:attest] STUB: set COSIGN_KEY (e.g. hashivault://foundry-ci-signer) to sign ${img.ghcr_pinned_ref} privately from Forgejo Actions.`);
+        console.log(`[images-bom:attest] STUB: set COSIGN_KEY (e.g. hashivault://foundry-container-signer) to sign ${img.ghcr_pinned_ref} privately from Forgejo Actions.`);
       } else {
         execFileSync('cosign', cosignArgs, { input: pred, stdio: ['pipe', 'inherit', 'inherit'] });
       }

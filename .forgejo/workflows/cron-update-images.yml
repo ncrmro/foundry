@@ -16,8 +16,8 @@ concurrency:
 
 jobs:
   build-forgejo-job:
-    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
-    enable-openid-connect: true
+    # Requires a Docker daemon; do not allow vars.CI_RUNNER=ubuntu-slim to override.
+    runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - uses: https://data.forgejo.org/actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -46,45 +46,7 @@ jobs:
           IMAGE: git.ncrmro.com/ncrmro/containers/forgejo-job:${{ github.sha }}
         run: |
           set -euo pipefail
-          docker run --rm -i --network=none "$IMAGE" sh -eu <<'EOF'
-          test "$(id -u)" = 1000
-          test "$(id -g)" = 1000
-          yq --version
-          kubectl version --client
-          helm version --short
-          yamlfmt --version
-          forgejo-runner --version
-          shellcheck --version
-          python3 --version
-          node --version
-          test "$(pnpm --version)" = 12.28.0
-          test "$(pi --version)" = 1.7.0
-          test "$(claude --version)" = "2.1.353 (Claude Code)"
-          test "$(codex --version)" = "codex-cli 0.179.0"
-          test "$(agy --version)" = 1.5.3
-          pi --offline --no-extensions -e /opt/pi-atif/src/index.ts --help | grep -q -- '--atif-out'
-          pi-atif --help > /dev/null
-          nix --version
-          docker --version
-          docker compose version
-          docker buildx version
-          nix store info --store local
-          nix-store --gc
-          test -L /opt/runner-tools
-          test -x /opt/runner-tools/bin/yq
-          probe="$(nix build --no-link --print-out-paths --expr '
-            derivation {
-              name = "runner-store-probe";
-              system = "x86_64-linux";
-              builder = "/bin/sh";
-              args = [ "-c" "echo ok > \"$out\"" ];
-            }
-          ')"
-          test "$(cat "$probe")" = ok
-          nix-store --gc
-          test ! -e "$probe"
-          yq --version > /dev/null
-          EOF
+          docker run --rm -i --network=none "$IMAGE" sh -eu < containers/forgejo-job/verify.sh
 
       - name: Push image to Forgejo registry
         id: push
@@ -102,31 +64,17 @@ jobs:
           echo "Published: $digest"
           printf 'digest=%s\n' "$digest" >> "$GITHUB_OUTPUT"
 
-      - name: Sign published forgejo-job digest with OpenBao Transit KMS
-        if: ${{ vars.OPENBAO_ADDR != '' }}
-        env:
-          OPENBAO_ADDR: ${{ vars.OPENBAO_ADDR }}
-          DIGEST: ${{ steps.push.outputs.digest }}
-        run: |
-          set -euo pipefail
-          test -n "$DIGEST"
-          oidc_url="$(node -e 'const u = new URL(process.env.ACTIONS_ID_TOKEN_REQUEST_URL); u.searchParams.set("audience", "openbao-foundry-oci-sign"); process.stdout.write(u.toString());')"
-          oidc_json="$(curl --fail --silent --show-error --max-time 20 \
-            --header "Authorization: bearer ${ACTIONS_ID_TOKEN_REQUEST_TOKEN}" \
-            "$oidc_url")"
-          oidc_jwt="$(printf '%s' "$oidc_json" | node -e 'const d = JSON.parse(require("fs").readFileSync(0,"utf8")); if (!d.value) process.exit(1); process.stdout.write(d.value);')"
-
-          login_json="$(curl --fail --silent --show-error --max-time 20 \
-            --request POST \
-            --header "Content-Type: application/json" \
-            --data "$(node -e 'process.stdout.write(JSON.stringify({role:"foundry-oci-sign",jwt:process.argv[1]}))' "$oidc_jwt")" \
-            "${OPENBAO_ADDR%/}/v1/auth/jwt-forgejo/login")"
-          bao_token="$(printf '%s' "$login_json" | node -e 'const d = JSON.parse(require("fs").readFileSync(0,"utf8")); if (!d.auth?.client_token) process.exit(1); process.stdout.write(d.auth.client_token);')"
-          echo "::add-mask::${bao_token}"
-
-          export VAULT_ADDR="${OPENBAO_ADDR%/}"
-          export VAULT_TOKEN="${bao_token}"
-          cosign sign --yes --tlog-upload=false --key hashivault://foundry-oci-signer "$DIGEST"
+      # Future container image signing stub (enable once Kyverno / Policy Controller
+      # verifies container signatures in-cluster). Must use a DEDICATED Transit key
+      # (`hashivault://foundry-container-signer`) and a `workflow_ref`-pinned OIDC role
+      # (`aud=openbao-foundry-container-sign`, allowing `push`, `workflow_dispatch`,
+      # and `schedule`), never the Flux manifest trust root `foundry-oci-signer`.
+      #
+      # - name: Sign published forgejo-job digest with OpenBao Transit KMS
+      #   if: ${{ vars.OPENBAO_ADDR != '' }}
+      #   run: |
+      #     cosign sign --yes --tlog-upload=false \
+      #       --key hashivault://foundry-container-signer "${{ steps.push.outputs.digest }}"
 
   check-vendor-digests:
     if: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
