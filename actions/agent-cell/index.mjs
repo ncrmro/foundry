@@ -8,76 +8,51 @@ import { fetchWithRetry, mintForgejoOidcToken, presignS3Url, putOidcArtifact, pu
 export const sanitizeCellId = (raw) => String(raw).replace(/[^a-zA-Z0-9._-]+/g, "_").replace(/^_+|_+$/g, "") || "cell";
 
 /**
- * Grounded web search via DuckDuckGo MCP endpoint (JSON-RPC tools/call) or DuckDuckGo HTML fallback.
- * Returns normalized `{ title, url, snippet }[]` so every citation can be verified against ATIF observations.
+ * Grounded web search via a configured DuckDuckGo / search MCP JSON-RPC endpoint (`ddg_mcp_url`).
+ * Never scrapes anti-bot HTML pages directly; returns normalized `{ title, url, snippet }[]`.
  * @param {{ query: string, maxResults?: number, mcpUrl?: string, fetchImpl?: typeof fetch }} opts
  * @returns {Promise<Array<{ title: string, url: string, snippet: string }>>}
  */
 export async function searchDuckDuckGo(opts) {
   const query = String(opts.query ?? "").trim();
-  if (!query) return [];
+  if (!query || !opts.mcpUrl) return [];
   const maxResults = Math.max(1, Math.min(10, Number(opts.maxResults) || 5));
   const fetchImpl = opts.fetchImpl ?? fetch;
 
-  if (opts.mcpUrl) {
-    const res = await fetchWithRetry(
-      opts.mcpUrl,
-      {
-        method: "POST",
-        headers: { "content-type": "application/json", accept: "application/json" },
-        body: JSON.stringify({
-          jsonrpc: "2.0",
-          id: 1,
-          method: "tools/call",
-          params: { name: "search", arguments: { query, max_results: maxResults } },
-        }),
-      },
-      { fetchImpl, maxRetries: 2, baseDelayMs: 300 },
-    );
-    if (!res.ok) throw new Error(`DuckDuckGo MCP search failed (HTTP ${res.status}).`);
-    /** @type {any} */
-    const data = await res.json();
-    const text = String(data?.result?.content?.[0]?.text ?? "[]");
-    try {
-      const arr = JSON.parse(text);
-      if (Array.isArray(arr)) {
-        return arr.slice(0, maxResults).map((r) => ({
+  const res = await fetchWithRetry(
+    opts.mcpUrl,
+    {
+      method: "POST",
+      headers: { "content-type": "application/json", accept: "application/json" },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: { name: "search", arguments: { query, max_results: maxResults } },
+      }),
+    },
+    { fetchImpl, maxRetries: 2, baseDelayMs: 300 },
+  );
+  if (!res.ok) throw new Error(`Search MCP request failed (HTTP ${res.status}).`);
+  /** @type {any} */
+  const data = await res.json();
+  const text = String(data?.result?.content?.[0]?.text ?? "[]");
+  try {
+    const arr = JSON.parse(text);
+    if (Array.isArray(arr)) {
+      return arr
+        .slice(0, maxResults)
+        .map((r) => ({
           title: String(r?.title ?? ""),
           url: String(r?.url ?? r?.href ?? ""),
           snippet: String(r?.snippet ?? r?.body ?? ""),
-        })).filter((r) => /^https?:\/\//.test(r.url));
-      }
-    } catch {
-      // Fall through if MCP returned plain text
+        }))
+        .filter((r) => /^https?:\/\//.test(r.url));
     }
+  } catch {
     return [];
   }
-
-  const url = `https://html.duckduckgo.com/html/?q=${encodeURIComponent(query)}`;
-  const res = await fetchWithRetry(
-    url,
-    {
-      method: "GET",
-      headers: { "user-agent": "FoundryAgentCell/0.3 (+https://github.com/ncrmro/foundry)" },
-    },
-    { fetchImpl, maxRetries: 2, baseDelayMs: 400 },
-  );
-  if (!res.ok) throw new Error(`DuckDuckGo search failed (HTTP ${res.status}).`);
-  const html = await res.text();
-  /** @type {Array<{ title: string, url: string, snippet: string }>} */
-  const results = [];
-  const linkRe = /<a[^>]+class="result__a"[^>]+href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/gi;
-  let match;
-  while ((match = linkRe.exec(html)) && results.length < maxResults) {
-    let href = match[1].replace(/&amp;/g, "&");
-    const uddg = /[?&]uddg=([^&]+)/.exec(href);
-    if (uddg) href = decodeURIComponent(uddg[1]);
-    const title = match[2].replace(/<[^>]+>/g, "").replace(/\s+/g, " ").trim();
-    if (/^https?:\/\//.test(href) && title) {
-      results.push({ title, url: href, snippet: "" });
-    }
-  }
-  return results;
+  return [];
 }
 
 /**
@@ -356,7 +331,7 @@ export async function runAgentCell(opts) {
         verdict,
         score,
         confidence,
-        search_enabled: Boolean(opts.enableSearch),
+        search_enabled: Boolean(opts.enableSearch && opts.ddgMcpUrl),
       },
     },
   };

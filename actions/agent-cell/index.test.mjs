@@ -160,9 +160,16 @@ test("parseCellJudgment extracts structured score and runAgentCell records DuckD
       outDir: tmpDir,
       enableSearch: true,
       searchQuery: "local vllm release",
+      ddgMcpUrl: "https://ddg-mcp.example.com/mcp",
       fetchImpl: async () =>
         new Response(
-          '<a class="result__a" href="https://duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.com%2Fvllm">vLLM Release</a>',
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: 1,
+            result: {
+              content: [{ type: "text", text: JSON.stringify([{ title: "vLLM Release", url: "https://example.com/vllm", snippet: "new" }]) }],
+            },
+          }),
           { status: 200 },
         ),
     });
