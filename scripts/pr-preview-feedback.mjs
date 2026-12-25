@@ -63,7 +63,7 @@ export async function postCommitStatus({
   return forgejoRequest(apiBase, token, "POST", `/repos/${repoSlug}/statuses/${commitSha}`, {
     state: "success",
     context: "foundry/pages",
-    description: `Published ${kind} preview (raw/ZFS-first)`,
+    description: "Preview ready",
     target_url: previewUrl,
   });
 }
