@@ -1,0 +1,32 @@
+# Purpose: Starter template for scheduled jobs (`cron-<name>.yaml`).
+# Foundry manages: `cron-*` is allowed by default in repos.yaml and serialized (cancel-in-progress: false).
+# Safe knobs: look for `# TUNE:` comments below (cron schedule, runner, script/query).
+# Local debug: trigger manually with `workflow_dispatch` or `act workflow_dispatch -W .forgejo/workflows/cron-<name>.yaml`.
+# Not dogma: any `.forgejo/workflows/cron-*.yaml` file is automatically permitted; see docs/workflows.md.
+
+name: Cron Example
+
+# MANAGED by foundry-reconciler (repos.yaml -> workflow_concurrency["cron-*"])
+# Prevent overlapping scheduled runs without cancelling an active run.
+concurrency:
+  group: cron-${{ forgejo.workflow }}-${{ forgejo.ref }}
+  cancel-in-progress: false
+
+on:
+  schedule:
+    # TUNE: UTC cron schedule (e.g. "0 13 * * *" = 07:00 CST / 08:00 CDT daily).
+    - cron: "0 13 * * *"
+  workflow_dispatch:
+
+jobs:
+  # --- Repo customizations ---
+  run:
+    name: run
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-slim' }} # TUNE: Keep scheduled scouts on `ubuntu-slim`.
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run scheduled task
+        # TUNE: Output a dated markdown brief or open an issue/PR only when actionable items are found.
+        run: |
+          echo "Replace with your scheduled scout/audit command"
