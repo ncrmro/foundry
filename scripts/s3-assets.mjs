@@ -266,14 +266,39 @@ export async function uploadDir({
   };
 }
 
+function unescapeXml(value) {
+  return String(value ?? "")
+    .replace(/&amp;/g, "&")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'");
+}
+
+function assertSafeSegments(value, label) {
+  const segs = String(value ?? "").split("/").filter(Boolean);
+  for (const s of segs) {
+    if (s === "." || s === "..") {
+      throw new Error(`Invalid ${label} "${value}": path traversal segments are forbidden.`);
+    }
+  }
+}
+
 /**
- * Delete all objects under a prefix (e.g. PR preview cleanup on `pull_request: [closed]`).
- * Refuses empty prefixes so a caller cannot accidentally wipe the entire bucket.
+ * Delete all objects under an ephemeral preview prefix (e.g. PR close cleanup).
+ * Refuses empty/broad prefixes and permanent `site` prefixes.
  */
 export async function deletePrefix({ endpoint, accessKey, secretKey, bucket, prefix }) {
   const cleanPrefix = String(prefix ?? "").replace(/^\/+|\/+$/g, "");
-  if (!cleanPrefix || !cleanPrefix.includes("/")) {
-    throw new Error(`Refusing to delete broad or empty prefix "${cleanPrefix}"`);
+  assertSafeSegments(cleanPrefix, "delete prefix");
+  const segs = cleanPrefix.split("/").filter(Boolean);
+  const isTmp = segs.length >= 3 && segs[1] === "tmp";
+  const isEphemeralRepoPrefix =
+    segs.length >= 5 && (segs[3] === "pr" || segs[3] === "branch" || segs[3] === "runs");
+  if (!isTmp && !isEphemeralRepoPrefix) {
+    throw new Error(
+      `Refusing to delete broad or protected prefix "${cleanPrefix}" (allowed: pages/tmp/<slug> or pages/<owner>/<repo>/{pr,branch,runs}/<ref>)`
+    );
   }
   const listPrefix = `${cleanPrefix}/`;
   let deleted = 0;
@@ -297,31 +322,26 @@ export async function deletePrefix({ endpoint, accessKey, secretKey, bucket, pre
       throw new Error(`RustFS list ${listPrefix} failed (${listRes.status}): ${await listRes.text()}`);
     }
     const xml = await listRes.text();
-    const keys = [...xml.matchAll(/<Key>([^<]+)<\/Key>/g)].map((m) =>
-      m[1]
-        .replace(/&amp;/g, "&")
-        .replace(/&lt;/g, "<")
-        .replace(/&gt;/g, ">")
-        .replace(/&quot;/g, '"')
-        .replace(/&apos;/g, "'")
-    );
+    const keys = [...xml.matchAll(/<Key>([^<]+)<\/Key>/g)].map((m) => unescapeXml(m[1]));
     for (const key of keys) {
       if (!key.startsWith(listPrefix)) continue;
+      const encodedKey = key.split("/").map(encodeURIComponent).join("/");
       const delRes = await s3Request({
         endpoint,
         accessKey,
         secretKey,
         method: "DELETE",
-        pathname: `/${bucket}/${key}`,
+        pathname: `/${bucket}/${encodedKey}`,
       });
-      if (!delRes.ok && delRes.status !== 404) {
+      if (delRes.status === 404) continue;
+      if (!delRes.ok) {
         throw new Error(`RustFS delete ${key} failed (${delRes.status}): ${await delRes.text()}`);
       }
       deleted += 1;
     }
     const nextMatch = xml.match(/<NextContinuationToken>([^<]+)<\/NextContinuationToken>/);
     if (!nextMatch) break;
-    continuationToken = nextMatch[1];
+    continuationToken = unescapeXml(nextMatch[1]);
   }
 
   return { deleted, prefix: cleanPrefix };
@@ -344,9 +364,13 @@ export function resolvePagesPrefix({
     if (!base) return r;
     return r === base || r.startsWith(`${base}/`) ? r : `${base}/${r}`;
   };
-  if (prefix) return withBase(prefix);
+  if (prefix) {
+    assertSafeSegments(prefix, "prefix");
+    return withBase(prefix);
+  }
   if (kind === "tmp") {
     const slug = clean(ref) || `scratch-${Date.now()}`;
+    assertSafeSegments(slug, "tmp slug");
     return withBase(`tmp/${slug}`);
   }
   const o = clean(owner);
@@ -354,12 +378,20 @@ export function resolvePagesPrefix({
   if (!o || !r) {
     throw new Error("Either <prefix>, --kind tmp --ref <slug>, or --owner <owner> --repo <repo> is required.");
   }
+  assertSafeSegments(o, "owner");
+  assertSafeSegments(r, "repo");
   const k = clean(kind) || "site";
   if (k === "site") return withBase(`${o}/${r}/site`);
   const id = clean(ref);
   if (!id) throw new Error(`--ref is required for --kind ${k} (e.g. branch name, PR number, run ID, or artifact ID).`);
+  assertSafeSegments(id, "ref");
   if (k === "branch") return withBase(`${o}/${r}/branch/${id}`);
-  if (k === "pr") return withBase(`${o}/${r}/pr/${id}`);
+  if (k === "pr") {
+    if (!/^[a-zA-Z0-9._-]+$/.test(id)) {
+      throw new Error(`Invalid --ref "${id}" for --kind pr (expected single safe PR identifier).`);
+    }
+    return withBase(`${o}/${r}/pr/${id}`);
+  }
   if (k === "runs") return withBase(`${o}/${r}/runs/${id}`);
   if (k === "artifact") {
     if (!ARTIFACT_ID_RE.test(id)) {
@@ -463,14 +495,17 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     process.exit(0);
   }
 
-  const localDir = flags.dir ?? (flags.kind || flags.owner ? positionals[0] : positionals[1]);
+  const localDir = flags.dir ?? (flags.prefix || flags.kind || flags.owner ? positionals[0] : positionals[1]);
   const rawPrefix = flags.prefix ?? (flags.kind || flags.owner ? undefined : positionals[0]);
   if (!localDir || (!rawPrefix && !flags.kind && !flags.owner)) {
     console.error(
       "Usage:\n" +
         "  node scripts/s3-assets.mjs <prefix> <local-dir>\n" +
+        "  node scripts/s3-assets.mjs --prefix <prefix> <local-dir>\n" +
         "  node scripts/s3-assets.mjs --owner <owner> --repo <repo> --kind site|branch|pr|runs|artifact [--ref <id>] <local-dir>\n" +
         "  node scripts/s3-assets.mjs --kind tmp --ref <slug> <local-dir>\n" +
+        "  node scripts/s3-assets.mjs delete --owner <owner> --repo <repo> --kind pr|branch|runs --ref <id>\n" +
+        "  node scripts/s3-assets.mjs delete --kind tmp --ref <slug>\n" +
         "  node scripts/s3-assets.mjs presign --key <object-key> [--method GET|PUT] [--expires 900]"
     );
     process.exit(1);

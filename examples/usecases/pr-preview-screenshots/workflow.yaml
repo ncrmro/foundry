@@ -4,11 +4,18 @@ on:
   pull_request:
     types: [opened, synchronize, reopened, closed]
 
+concurrency:
+  group: pr-preview-${{ github.repository }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
 jobs:
-  preview-and-screenshots:
+  preview:
     if: github.event.action != 'closed'
-    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-slim' }}
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
     steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
       - name: Build static site for PR subpath
         shell: bash
         env:
@@ -16,55 +23,74 @@ jobs:
           REPO_SLUG: ${{ github.repository }}
         run: |
           set -euo pipefail
-          export BASE_URL="/${REPO_SLUG}/pr/${PR_NUM}/"
-          # Replace with your repo's static build command (e.g. pnpm build)
+          export BASE_PATH="/${REPO_SLUG}/pr/${PR_NUM}/"
+          # Replace with your framework build (see README.md for Astro/Vite/wiki recipes):
           mkdir -p dist
           printf '<!doctype html><html><body><h1>PR #%s Preview</h1></body></html>\n' "$PR_NUM" > dist/index.html
 
-      - name: Publish PR preview to RustFS
-        id: publish
+      - name: Publish PR preview, capture screenshot, and post sticky PR comment
         shell: bash
         env:
           PR_NUM: ${{ github.event.pull_request.number }}
+          COMMIT_SHA: ${{ github.event.pull_request.head.sha }}
           REPO_SLUG: ${{ github.repository }}
+          FORGEJO_API_URL: ${{ vars.FORGEJO_API_URL || 'http://forgejo:3000/api/v1' }}
+          FOUNDRY_BOT_TOKEN: ${{ secrets.FOUNDRY_BOT_TOKEN }}
           RUSTFS_ENDPOINT: ${{ secrets.RUSTFS_ENDPOINT }}
           RUSTFS_ACCESS_KEY: ${{ secrets.RUSTFS_ACCESS_KEY }}
           RUSTFS_SECRET_KEY: ${{ secrets.RUSTFS_SECRET_KEY }}
-          PAGES_BASE_URL: ${{ vars.PAGES_BASE_URL || 'http://127.0.0.1:9000/foundry/pages' }}
+          PAGES_BASE_URL: ${{ vars.PAGES_BASE_URL || 'https://pages.example.com' }}
         run: |
           set -euo pipefail
           OWNER="${REPO_SLUG%%/*}"
           REPO="${REPO_SLUG#*/}"
-          node scripts/s3-assets.mjs --owner "$OWNER" --repo "$REPO" --kind pr --ref "$PR_NUM" dist
-          echo "preview_url=${PAGES_BASE_URL%/}/${OWNER}/${REPO}/pr/${PR_NUM}/index.html" >> "$GITHUB_OUTPUT"
 
-      - name: Capture Playwright screenshot from live preview
-        id: capture
-        shell: bash
-        env:
-          PREVIEW_URL: ${{ steps.publish.outputs.preview_url }}
-          PR_NUM: ${{ github.event.pull_request.number }}
-          REPO_SLUG: ${{ github.repository }}
-          RUSTFS_ENDPOINT: ${{ secrets.RUSTFS_ENDPOINT }}
-          RUSTFS_ACCESS_KEY: ${{ secrets.RUSTFS_ACCESS_KEY }}
-          RUSTFS_SECRET_KEY: ${{ secrets.RUSTFS_SECRET_KEY }}
-          PAGES_BASE_URL: ${{ vars.PAGES_BASE_URL || 'http://127.0.0.1:9000/foundry/pages' }}
-        run: |
-          set -euo pipefail
-          OWNER="${REPO_SLUG%%/*}"
-          REPO="${REPO_SLUG#*/}"
-          mkdir -p dist-screenshots
-          # In your repo, run Playwright against "$PREVIEW_URL" to capture key routes:
-          #   pnpm exec playwright screenshot "$PREVIEW_URL" dist-screenshots/home.png --full-page
+          # 1. Publish static build to foundry/pages/<owner>/<repo>/pr/<num>/
+          node scripts/s3-assets.mjs --owner "$OWNER" --repo "$REPO" --kind pr --ref "$PR_NUM" dist
+          PREVIEW_URL="${PAGES_BASE_URL%/}/${OWNER}/${REPO}/pr/${PR_NUM}/index.html"
+
+          # 2. Capture screenshot from live preview and upload under .../screenshots/
+          PREVIEW_URL="$PREVIEW_URL" OUT_DIR="dist-screenshots" node examples/usecases/pr-preview-screenshots/capture.mjs
           node scripts/s3-assets.mjs --prefix "${OWNER}/${REPO}/pr/${PR_NUM}/screenshots" dist-screenshots
-          echo "screenshot_url=${PAGES_BASE_URL%/}/${OWNER}/${REPO}/pr/${PR_NUM}/screenshots/home.png" >> "$GITHUB_OUTPUT"
+          SCREENSHOT_URL="${PAGES_BASE_URL%/}/${OWNER}/${REPO}/pr/${PR_NUM}/screenshots/home.png"
+
+          # 3. Post Commit Status + upsert sticky PR comment
+          PREVIEW_MODE="live" \
+          ACTION_MODE="publish" \
+          KIND="pr" \
+          REF_ID="$PR_NUM" \
+          PR_NUMBER="$PR_NUM" \
+          TARGET_URL="$PREVIEW_URL" \
+          SCREENSHOT_URLS="$SCREENSHOT_URL" \
+          node scripts/pr-preview-feedback.mjs
 
   cleanup:
     if: github.event.action == 'closed'
-    uses: ncrmro/foundry/.forgejo/workflows/pages-publish.yaml@main
-    with:
-      action: delete
-      kind: pr
-      ref: ${{ github.event.pull_request.number }}
-      pr_number: ${{ github.event.pull_request.number }}
-      runner: ${{ vars.CI_RUNNER || 'ubuntu-slim' }}
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-slim' }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Delete PR preview prefix and update sticky comment
+        shell: bash
+        env:
+          PR_NUM: ${{ github.event.pull_request.number }}
+          REPO_SLUG: ${{ github.repository }}
+          FORGEJO_API_URL: ${{ vars.FORGEJO_API_URL || 'http://forgejo:3000/api/v1' }}
+          FOUNDRY_BOT_TOKEN: ${{ secrets.FOUNDRY_BOT_TOKEN }}
+          RUSTFS_ENDPOINT: ${{ secrets.RUSTFS_ENDPOINT }}
+          RUSTFS_ACCESS_KEY: ${{ secrets.RUSTFS_ACCESS_KEY }}
+          RUSTFS_SECRET_KEY: ${{ secrets.RUSTFS_SECRET_KEY }}
+          PAGES_BASE_URL: ${{ vars.PAGES_BASE_URL || 'https://pages.example.com' }}
+        run: |
+          set -euo pipefail
+          OWNER="${REPO_SLUG%%/*}"
+          REPO="${REPO_SLUG#*/}"
+          node scripts/s3-assets.mjs delete --owner "$OWNER" --repo "$REPO" --kind pr --ref "$PR_NUM"
+          PREVIEW_MODE="live" \
+          ACTION_MODE="delete" \
+          KIND="pr" \
+          REF_ID="$PR_NUM" \
+          PR_NUMBER="$PR_NUM" \
+          TARGET_URL="${PAGES_BASE_URL%/}/${OWNER}/${REPO}/pr/${PR_NUM}/index.html" \
+          node scripts/pr-preview-feedback.mjs

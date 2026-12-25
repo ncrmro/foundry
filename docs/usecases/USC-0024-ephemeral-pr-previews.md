@@ -1,45 +1,46 @@
 # USC-0024: Ephemeral PR Previews & Automated Visual Evidence
 
-Deploy an ephemeral preview environment during a pull request's **validate stage**, automatically capture visual evidence (such as Playwright screenshots) against the live preview URL, post a single sticky PR comment (`<!-- foundry-preview -->`) with the preview link and embedded screenshots, and clean up the preview automatically when the PR closes.
+Deploy an ephemeral static preview environment during a pull request's **validate stage**, capture automated visual evidence (Playwright screenshots) against the live preview URL, upsert a single bot-authored sticky PR comment (`<!-- foundry-preview -->`) with the preview link and embedded screenshots, and clean up the preview automatically when the PR closes.
 
 ## Trigger & Flow
 
 1. **PR Opened / Updated (`pull_request: [opened, synchronize, reopened]`):**
-   * The repository's validate stage builds its static bundle (e.g., `dist/`, `docs/`, or Astro/Vite output with `BASE_URL=/<owner>/<repo>/pr/<num>/`).
-   * The workflow invokes Foundry's reusable [`pages-publish.yaml`](../runbooks/k8s/base/files/pages-publish.yaml) (`kind: pr`, `ref: <pr_number>`) to upload uncompressed files to `foundry/pages/<owner>/<repo>/pr/<num>/` in RustFS.
-   * **Visual Evidence Capture (Optional):** A Playwright step loads the live preview URL, asserts zero console/page errors, captures screenshots of key routes/states, and uploads them to `foundry/pages/<owner>/<repo>/pr/<num>/screenshots/`.
-   * **PR Feedback:** Foundry sets the `foundry/pages` Commit Status and upserts a single sticky PR comment (`<!-- foundry-preview -->`) containing the preview URL, commit SHA, retention policy, and embedded screenshot Markdown links. Subsequent pushes update the same comment in place.
+   * The repository's validate stage builds its static bundle (e.g., `dist/` configured for subpath `/<owner>/<repo>/pr/<num>/`) under a per-PR `concurrency` group so older pushes cannot overwrite newer ones.
+   * The workflow uploads raw, uncompressed files to `foundry/pages/<owner>/<repo>/pr/<num>/` in RustFS via [`scripts/s3-assets.mjs`](../../scripts/s3-assets.mjs).
+   * **Visual Evidence Capture (Repo-Local):** A Playwright script loads the live preview URL, asserts zero console/page errors, captures screenshots of key routes, and uploads them to `foundry/pages/<owner>/<repo>/pr/<num>/screenshots/`.
+   * **PR Feedback:** [`scripts/pr-preview-feedback.mjs`](../../scripts/pr-preview-feedback.mjs) posts the `foundry/pages` Commit Status on `pull_request.head.sha` and upserts a single sticky PR comment (`<!-- foundry-preview -->`) authored by the bot account. Subsequent pushes update the same comment in place.
 2. **PR Closed (`pull_request: [closed]`):**
-   * The workflow invokes `pages-publish.yaml` with `action: delete`, calling `node scripts/s3-assets.mjs delete --owner <o> --repo <r> --kind pr --ref <num>` to remove preview objects immediately and update the sticky comment to *"Preview Environment Cleaned Up"*.
-   * Even if a close event is missed, RustFS's 14-day ILM lifecycle rule on `pages/*/*/pr/*` prevents storage drift.
+   * The cleanup job runs `node scripts/s3-assets.mjs delete --owner <o> --repo <r> --kind pr --ref <num>` to remove preview objects immediately and updates the sticky comment to *"Preview Environment Cleaned Up"*.
+   * Downstream RustFS deployments should also configure an ILM expiry rule (e.g., 14 days on `pr/` or tagged preview objects) as a safety net for missed close events.
 
 ```text
-PR opened / synchronized
+PR opened / synchronized (serialized per PR via concurrency)
   -> Validate stage builds static site (dist/)
-  -> pages-publish.yaml uploads raw files -> foundry/pages/<owner>/<repo>/pr/<num>/
+  -> Upload raw files -> foundry/pages/<owner>/<repo>/pr/<num>/
   -> Playwright visits live preview URL -> captures screenshots -> uploads to .../screenshots/
-  -> Commit Status (foundry/pages) + sticky PR comment (<!-- foundry-preview -->)
+  -> pr-preview-feedback.mjs -> Commit Status (foundry/pages) + sticky PR comment (<!-- foundry-preview -->)
 
 PR closed
-  -> pages-publish.yaml (action=delete) -> deletes prefix & updates sticky comment
+  -> s3-assets.mjs delete (ephemeral prefixes only) + pr-preview-feedback.mjs (action=delete)
 ```
 
 ## Storage & Security Boundaries
 
 * **Single-Bucket Isolation:** Preview files live strictly under `foundry/pages/<owner>/<repo>/pr/<num>/`. The bucket policy denies anonymous `s3:ListBucket` and keeps `forgejo/`, `studio/`, `cache/`, and `lake/` private (`HTTP 403`), verified in [`e2e/tests/pages.spec.ts`](../../e2e/tests/pages.spec.ts) and [`e2e/tests/pr-preview.spec.ts`](../../e2e/tests/pr-preview.spec.ts).
-* **Public vs. Private Visibility:** RustFS `pages/*` is anonymous-readable internally; downstream Envoy Gateway `SecurityPolicy` (OIDC/SSO) or Tailscale/Headscale listeners control whether previews are private/tailnet-only or public.
-* **No Secrets in Previews:** Never write `.env` files, tokens, or private configuration into `pages/*`.
-* **Runner Isolation:** Untrusted/forked PR builds run on `ubuntu-latest` (`forgejo-kata` microVM) without static root S3 keys; prefer Forgejo Actions OIDC (`oidc-pages`) scoped to `pages/<owner>/<repo>/pr/<num>/*`.
-* **Dynamic / SSR Apps:** For workloads that require a running server rather than static files, pair this flow with a dedicated `previews` Kubernetes namespace enforcing `pod-security.kubernetes.io/enforce: restricted`, `ResourceQuota`, `LimitRange`, `NetworkPolicy`, and a TTL reaper `CronJob` (extending [`USC-0016`](USC-0016-k3s-oidc-push-deploy.md)).
+* **Delete Guardrails:** `deletePrefix()` rejects `.` / `..` path traversal, requires a positive numeric PR number for `kind=pr`, and refuses deleting permanent `site` or broad owner/repo prefixes.
+* **Directory-Index URLs:** Direct RustFS `GetObject` URLs require an explicit file path (e.g., `.../pr/<num>/index.html`). Downstream Envoy Gateway overlays can rewrite trailing-slash directory URLs (`.../pr/<num>/`) to `index.html` and enforce OIDC/SSO or Tailscale-only visibility.
+* **No Secrets & Fork PR Safety:** Never write `.env` files or secrets into `pages/*`. Do not expose write S3 credentials to untrusted fork PR builds; run untrusted PR code in isolated runners (`forgejo-kata`) and gate preview publishing on trusted branches or maintainer approval.
+* **Dynamic / SSR Apps:** Workloads requiring a running server rather than static files are out of scope for `foundry/pages/*`; deploy them downstream using a dedicated `previews` Kubernetes namespace with PSA `restricted`, `ResourceQuota`, `LimitRange`, `NetworkPolicy`, and a TTL reaper `CronJob` (extending [`USC-0016`](USC-0016-k3s-oidc-push-deploy.md)).
 
 ## Reference Artifacts & Action Template Guidance
 
-* **Canonical reusable workflow:** [`docs/runbooks/k8s/base/files/pages-publish.yaml`](../runbooks/k8s/base/files/pages-publish.yaml) (symlinked at [`actions/workflows/pages-publish.yaml`](../../actions/workflows/pages-publish.yaml), offline smoke via `pnpm act:pages-publish`).
+* **Canonical workflow:** [`docs/runbooks/k8s/base/files/pages-publish.yaml`](../runbooks/k8s/base/files/pages-publish.yaml) (symlinked at [`actions/workflows/pages-publish.yaml`](../../actions/workflows/pages-publish.yaml), offline smoke via `pnpm act:pages-publish`).
+* **Shared feedback helper:** [`scripts/pr-preview-feedback.mjs`](../../scripts/pr-preview-feedback.mjs).
 * **Self-contained PR preview + screenshot example:** [`examples/usecases/pr-preview-screenshots/`](../../examples/usecases/pr-preview-screenshots/README.md).
 * **Live Docker Compose + Playwright E2E test:** [`e2e/tests/pr-preview.spec.ts`](../../e2e/tests/pr-preview.spec.ts).
-* **Why screenshots stay a documented example instead of a monolithic action:** Publishing and cleaning up `foundry/pages/*` + upserting the sticky PR comment is universal across every repo, so it belongs in `pages-publish.yaml`. By contrast, *what* to screenshot (routes, viewports, auth/seed state, animations) is highly repo-specific—keeping capture as a small repo-local Playwright step that passes `screenshot_urls` into `pages-publish.yaml` avoids overfitting a brittle screenshot wrapper.
+* **Why screenshot capture stays repo-local:** Publishing/deleting `foundry/pages/*`, posting Commit Status, and reconciling the sticky PR comment are universal across repos and belong in Foundry's helpers. *What* to screenshot (routes, viewports, auth/seed state, visual assertions) is repo-specific—keeping capture as a small repo-local Playwright script (`capture.mjs`) avoids overfitting a brittle screenshot wrapper or maintaining extra browser images.
 
 ## Operational Value
 
-* **Zero-pod, instant static previews:** Docs, wikis, design systems, and static web apps get free PR preview URLs in under a second with zero Kubernetes pod overhead.
-* **Self-documenting PRs:** Reviewers inspect both the live preview and automated before/after screenshots directly inside the Forgejo PR thread, backed by durable, uncompressed RustFS evidence.
+* **Zero-pod static previews:** Docs, wikis, design systems, and static web apps get ephemeral PR preview URLs with zero Kubernetes pod overhead.
+* **Self-documenting PRs:** Reviewers inspect both the live preview and automated Playwright screenshots directly inside the Forgejo PR thread, backed by uncompressed RustFS evidence.
