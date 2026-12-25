@@ -202,6 +202,9 @@ function applyLayer(base, layer) {
   if (base.actions_variables || layer.actions_variables) {
     merged.actions_variables = { ...(base.actions_variables ?? {}), ...(layer.actions_variables ?? {}) };
   }
+  if (base.pinned_workflows || layer.pinned_workflows) {
+    merged.pinned_workflows = { ...(base.pinned_workflows ?? {}), ...(layer.pinned_workflows ?? {}) };
+  }
   if (base.labels || layer.labels) {
     merged.labels = mergeByKey(base.labels, layer.labels, (l) => l.name);
   }
@@ -460,6 +463,106 @@ async function reconcileRepo(baseUrl, token, spec, currentUser, mode, specDir) {
       if (mode === "reconcile") {
         await api(baseUrl, token, "PUT", vp, { name: varName, value: wantVal });
         result.actions.push(`updated_actions_var:${varName}`);
+      }
+    }
+  }
+
+  // 6. Pinned workflow SHAs (audit & open/update a single PR advancing stale or @main refs)
+  const pinnedWorkflows = spec.pinned_workflows ?? {};
+  const pinnedEntries = Object.entries(pinnedWorkflows).filter(([, sha]) => typeof sha === "string" && sha.trim());
+  if (pinnedEntries.length > 0) {
+    const wfEntries = await api(
+      baseUrl,
+      token,
+      "GET",
+      `${rp}/contents/.forgejo/workflows?ref=${encodeURIComponent(defaultBranch)}`,
+      null,
+      true
+    );
+    const wfFiles = Array.isArray(wfEntries)
+      ? wfEntries.filter((e) => e.type === "file" && /\.ya?ml$/i.test(e.name))
+      : [];
+    const pinBranch = "chore/foundry-reconcile-workflow-pins";
+    const updates = [];
+
+    for (const wf of wfFiles) {
+      const fileObj = await api(
+        baseUrl,
+        token,
+        "GET",
+        `${rp}/contents/.forgejo/workflows/${encodeURIComponent(wf.name)}?ref=${encodeURIComponent(defaultBranch)}`,
+        null,
+        true
+      );
+      if (!fileObj?.content) continue;
+      const original = Buffer.from(fileObj.content.replace(/\s+/g, ""), "base64").toString("utf8");
+      let updated = original;
+      for (const [wfRef, rawSha] of pinnedEntries) {
+        const wantSha = rawSha.trim();
+        const escapedRef = wfRef.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+        const re = new RegExp(`(uses:\\s*(?:https?:\\/\\/[^\\s/]+\\/)?${escapedRef}@)([^\\s#]+)`, "g");
+        let driftedThisRef = false;
+        updated = updated.replace(re, (match, prefix, curRef) => {
+          if (curRef === wantSha) return match;
+          driftedThisRef = true;
+          return `${prefix}${wantSha}`;
+        });
+        if (driftedThisRef) {
+          result.drift.push(`workflow_pin_drifted:${wf.name}:${wfRef}`);
+        }
+      }
+      if (updated !== original) {
+        updates.push({ name: wf.name, path: `.forgejo/workflows/${wf.name}`, content: updated });
+      }
+    }
+
+    if (mode === "reconcile" && updates.length > 0) {
+      const existingBranch = await api(
+        baseUrl,
+        token,
+        "GET",
+        `${rp}/branches/${encodeURIComponent(pinBranch)}`,
+        null,
+        true
+      );
+      if (!existingBranch) {
+        await api(baseUrl, token, "POST", `${rp}/branches`, {
+          new_branch_name: pinBranch,
+          old_branch_name: defaultBranch,
+        });
+      }
+      for (const u of updates) {
+        const branchFile = await api(
+          baseUrl,
+          token,
+          "GET",
+          `${rp}/contents/${u.path.split("/").map(encodeURIComponent).join("/")}?ref=${encodeURIComponent(pinBranch)}`,
+          null,
+          true
+        );
+        const curBranchText = branchFile?.content
+          ? Buffer.from(branchFile.content.replace(/\s+/g, ""), "base64").toString("utf8")
+          : "";
+        if (curBranchText !== u.content) {
+          await api(baseUrl, token, "PUT", `${rp}/contents/${u.path.split("/").map(encodeURIComponent).join("/")}`, {
+            branch: pinBranch,
+            content: Buffer.from(u.content, "utf8").toString("base64"),
+            sha: branchFile?.sha,
+            message: `chore(ci): update pinned workflow SHA in ${u.name}`,
+          });
+          result.actions.push(`updated_workflow_pin_branch:${u.name}`);
+        }
+      }
+      const openPrs = (await api(baseUrl, token, "GET", `${rp}/pulls?state=open&limit=50`)) ?? [];
+      const existingPr = openPrs.find((p) => p?.head?.ref === pinBranch) ?? null;
+      if (!existingPr) {
+        const pr = await api(baseUrl, token, "POST", `${rp}/pulls`, {
+          title: "chore(ci): update pinned workflow SHAs",
+          head: pinBranch,
+          base: defaultBranch,
+          body: "Automated workflow SHA pin update by Foundry `reconcile-repos.mjs`.",
+        });
+        result.actions.push(`opened_workflow_pin_pr:#${pr?.number ?? "?"}`);
       }
     }
   }
