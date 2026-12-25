@@ -13,6 +13,7 @@ const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..
  */
 const PAIRS = [
   [".forgejo/workflows/map-reduce.yaml", "docs/runbooks/k8s/base/files/map-reduce.yaml"],
+  [".forgejo/workflows/adversarial-review.yaml", "docs/runbooks/k8s/base/files/adversarial-review.yaml"],
 ];
 
 const REAL_ONLY = [".forgejo/workflows/agent.yaml", ".forgejo/workflows/pr-policy-gate.yaml"];

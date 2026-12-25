@@ -1,0 +1,148 @@
+name: Foundry Adversarial Review
+description: >-
+  Standardized, schema-validated 3-stage adversarial review DAG (prepare -> propose -> critique -> adjudicate)
+  running the exact same adversarial-review-v1 contract in either local-only or n2k-delegated mode with
+  run_id-namespaced trust-domain isolation (local-vault vs isolated stage2-payload + manifest SHA-256 verification).
+
+inputs:
+  stage:
+    description: "Stage to execute: prepare | propose | critique | adjudicate | all"
+    required: true
+  request_file:
+    description: "Path to adversarial-review-v1 JSON request file (required for prepare/all)"
+    required: false
+    default: ""
+  request_json:
+    description: "Inline JSON adversarial-review-v1 request payload (alternative to request_file)"
+    required: false
+    default: ""
+  workspace_root:
+    description: "Repository workspace root used ONLY during local Stage 1 prepare / Stage 3 adjudicate"
+    required: false
+    default: "."
+  vault_dir:
+    description: "Private local Stage 1/3 vault directory (strictly never passed to Stage 2)"
+    required: false
+    default: ""
+  payload_dir:
+    description: "Isolated Stage 2 input payload directory (contains ONLY allowlisted files + audited bundle/env)"
+    required: false
+    default: ""
+  stage2_out_dir:
+    description: "Isolated Stage 2 output directory for stage2-proposal.json and stage2-critique.json"
+    required: false
+    default: ""
+  out_dir:
+    description: "Optional Stage 3 output directory for result.json, summary.md, atif.json, and dag.json"
+    required: false
+    default: ""
+  expected_manifest_sha256:
+    description: "Expected Stage 1 manifest_sha256 verified fail-closed by Stage 2 before loading files or calling LLMs"
+    required: false
+    default: ""
+  run_id:
+    description: "Correlation run ID (used to namespace working directories and prevent parallel run collisions)"
+    required: false
+    default: ""
+  data_boundary:
+    description: "Optional monotonic data_boundary override (can only tighten sanitized-external-ok -> local-only, never weaken)"
+    required: false
+    default: ""
+  execution_mode:
+    description: "Optional execution_mode override (local-only | n2k-delegated)"
+    required: false
+    default: ""
+  purpose:
+    description: "Optional policy purpose override (usage | eval)"
+    required: false
+    default: ""
+  openai_base_url:
+    description: "OpenAI-compatible base URL for the active stage"
+    required: false
+    default: ""
+  openai_api_key:
+    description: "Explicit API key for the active stage (never reads ambient secrets in n2k-delegated Stage 2)"
+    required: false
+    default: ""
+  client_name:
+    description: "Optional Client-Name header (auto-defaults to 'evals' when purpose=eval)"
+    required: false
+    default: ""
+  priority_class:
+    description: "Optional queue priority header (interactive-high | actions-medium | batch-deferrable | evals-low)"
+    required: false
+    default: "actions-medium"
+  verifier_result_file:
+    description: "Optional Stage 3 deterministic verifier JSON report (fails closed if specified and missing)"
+    required: false
+    default: ""
+
+outputs:
+  run_id:
+    description: "Sanitized correlation run ID"
+    value: ${{ steps.run.outputs.run_id }}
+  execution_mode:
+    description: "Resolved execution mode (local-only | n2k-delegated)"
+    value: ${{ steps.run.outputs.execution_mode }}
+  data_boundary:
+    description: "Resolved Stage 2 data boundary"
+    value: ${{ steps.run.outputs.data_boundary }}
+  egress_allowed:
+    description: "Whether Stage 2 external delegation was authorized"
+    value: ${{ steps.run.outputs.egress_allowed }}
+  payload_dir:
+    description: "Path to the isolated Stage 2 payload directory"
+    value: ${{ steps.run.outputs.payload_dir }}
+  stage2_out_dir:
+    description: "Path to the isolated Stage 2 output directory"
+    value: ${{ steps.run.outputs.stage2_out_dir }}
+  manifest_sha256:
+    description: "SHA-256 digest of the audited Stage 2 payload manifest"
+    value: ${{ steps.run.outputs.manifest_sha256 }}
+  verdict:
+    description: "Stage 3 adjudicated verdict (APPROVE | REVISE_APPLIED | REJECT | INCOMPLETE)"
+    value: ${{ steps.run.outputs.verdict }}
+  score:
+    description: "Stage 3 adjudicated score [0..1]"
+    value: ${{ steps.run.outputs.score }}
+  result_path:
+    description: "Path to adversarial-review-result-v1 JSON"
+    value: ${{ steps.run.outputs.result_path }}
+  atif_path:
+    description: "Path to emitted ATIF-v1.8 JSON"
+    value: ${{ steps.run.outputs.atif_path }}
+  dag_path:
+    description: "Path to emitted eval-dag-v1 JSON"
+    value: ${{ steps.run.outputs.dag_path }}
+
+runs:
+  using: composite
+  steps:
+    - id: run
+      shell: sh
+      env:
+        INPUT_STAGE: ${{ inputs.stage }}
+        INPUT_REQUEST_FILE: ${{ inputs.request_file }}
+        INPUT_REQUEST_JSON: ${{ inputs.request_json }}
+        INPUT_WORKSPACE_ROOT: ${{ inputs.workspace_root }}
+        INPUT_VAULT_DIR: ${{ inputs.vault_dir }}
+        INPUT_PAYLOAD_DIR: ${{ inputs.payload_dir }}
+        INPUT_STAGE2_OUT_DIR: ${{ inputs.stage2_out_dir }}
+        INPUT_OUT_DIR: ${{ inputs.out_dir }}
+        INPUT_EXPECTED_MANIFEST_SHA256: ${{ inputs.expected_manifest_sha256 }}
+        INPUT_RUN_ID: ${{ inputs.run_id }}
+        INPUT_DATA_BOUNDARY: ${{ inputs.data_boundary }}
+        INPUT_EXECUTION_MODE: ${{ inputs.execution_mode }}
+        INPUT_PURPOSE: ${{ inputs.purpose }}
+        INPUT_OPENAI_BASE_URL: ${{ inputs.openai_base_url }}
+        INPUT_OPENAI_API_KEY: ${{ inputs.openai_api_key }}
+        INPUT_CLIENT_NAME: ${{ inputs.client_name }}
+        INPUT_PRIORITY_CLASS: ${{ inputs.priority_class }}
+        INPUT_VERIFIER_RESULT_FILE: ${{ inputs.verifier_result_file }}
+      run: |
+        set -eu
+        if ! command -v node >/dev/null 2>&1; then
+          echo "ERROR: node (>=20) is required on PATH." >&2
+          exit 1
+        fi
+        node "${{ github.action_path }}/index.mjs"

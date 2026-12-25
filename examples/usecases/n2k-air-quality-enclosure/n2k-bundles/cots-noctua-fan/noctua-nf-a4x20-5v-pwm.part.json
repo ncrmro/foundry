@@ -1,0 +1,47 @@
+{
+  "schema_version": 1,
+  "id": "library/catalog/noctua-nf-a4x20-5v-pwm",
+  "name": "Noctua NF-A4x20 5V PWM 40x20mm Axial Fan",
+  "kind": "cots",
+  "status": "provisional",
+  "manufacturer": "Noctua",
+  "mpn": "NF-A4x20 5V PWM",
+  "model_origin": "Lower-back-left corner of the fan frame (including anti-vibration pad stack along airflow axis) at [0, 0, 0].",
+  "nominal": {
+    "frame_without_pads_mm": [20.0, 40.0, 40.0],
+    "frame_with_pads_mm": [22.0, 40.0, 40.0],
+    "mounting_hole_spacing_mm": [32.0, 32.0],
+    "rated_voltage_v": 5,
+    "connector": "4-pin PWM",
+    "speed_rpm": [0, 5000],
+    "airflow_m3_h": 9.4,
+    "static_pressure_mm_h2o": 2.26,
+    "noise_dba": 14.9
+  },
+  "reference_images_required": [
+    {
+      "view": "front-intake",
+      "source_domain": "noctua.at",
+      "status": "intake-task-b1",
+      "purpose": "Verify frame corner geometry, intake bevel, and anti-vibration pad footprint."
+    },
+    {
+      "view": "rear-exhaust",
+      "source_domain": "noctua.at",
+      "status": "intake-task-b1",
+      "purpose": "Verify stator strut alignment and wire exit channel quadrant."
+    },
+    {
+      "view": "side-profile",
+      "source_domain": "noctua.at",
+      "status": "intake-task-b1",
+      "purpose": "Verify 20.0 mm bare vs 22.0 mm anti-vibration pad stack thickness."
+    }
+  ],
+  "unknowns": [
+    "Physical caliper measurement of mounting bore diameter (nominal M3/M4 clearance vs self-tapping fan screw).",
+    "Exact corner outer fillet radius and anti-vibration pad compressed thickness under fastener torque.",
+    "Exact PWM cable exit boss offset and strain-relief bend radius.",
+    "Impeller hub diameter and blade tip clearance (not needed for outer keepout envelope, required for fine cosmetic CAD)."
+  ]
+}

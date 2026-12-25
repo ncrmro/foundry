@@ -7,6 +7,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { validateAdversarialReviewRequest } from "./validate-adversarial-review.mjs";
 import { validateEvalRequest } from "./validate-eval-request.mjs";
 import { validateMapReducePayload } from "./validate-map-reduce.mjs";
 import { validatePersonaPanelPayload } from "./validate-persona-panel.mjs";
@@ -151,6 +152,14 @@ for (const slug of folders) {
     errors.push(`${slug}/faq.md: missing "### Q:" entries`);
   }
 
+  for (const entry of fs.readdirSync(dir)) {
+    if (/^adversarial-review.*\.json$/.test(entry)) {
+      const advReq = JSON.parse(fs.readFileSync(path.join(dir, entry), "utf-8"));
+      const errs = validateAdversarialReviewRequest(advReq);
+      for (const e of errs) errors.push(`${slug}/${entry}: ${e}`);
+    }
+  }
+
   // Validate USC-0022 prd-requirements.json & pull-request.json fixtures against canonical schemas
   const prdReqPath = path.join(dir, "prd-requirements.json");
   if (fs.existsSync(prdReqPath)) {
@@ -198,6 +207,8 @@ for (const relSchema of [
   "schemas/forgejo/pull-request.schema.json",
   "schemas/product/prd-requirements.schema.json",
   "schemas/workshop/project.schema.json",
+  "schemas/workflows/adversarial-review.schema.json",
+  "schemas/workflows/adversarial-review-result.schema.json",
 ]) {
   const full = path.join(REPO_ROOT, relSchema);
   if (!fs.existsSync(full)) {

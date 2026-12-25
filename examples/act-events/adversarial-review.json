@@ -1,0 +1,6 @@
+{
+  "inputs": {
+    "request_file": "examples/usecases/n2k-air-quality-enclosure/adversarial-review-n2k.json",
+    "run_id": "act-n2k-enclosure-01"
+  }
+}

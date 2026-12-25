@@ -1,0 +1,56 @@
+name: N2K Hardware DAG — Blind Enclosure + COTS Fan + Local Re-hydration (USC-0025)
+
+on:
+  workflow_dispatch:
+    inputs:
+      execution_mode:
+        description: "Run subtasks in local-only or n2k-delegated mode via the exact same contract"
+        required: false
+        default: "n2k-delegated"
+      run_id:
+        description: "Correlation run ID"
+        required: false
+        default: "usc0025-demo"
+
+jobs:
+  subtask_a_blind_enclosure:
+    name: "Subtask A: Blind 3D-Printed Enclosure (Tier 2 De-ID)"
+    uses: ncrmro/foundry/.forgejo/workflows/adversarial-review.yaml@main
+    with:
+      request_file: examples/usecases/n2k-air-quality-enclosure/adversarial-review-n2k.json
+      run_id: ${{ inputs.run_id }}-enclosure
+      execution_mode: ${{ inputs.execution_mode }}
+      # Monotonic override: only tightens to local-only when requested; never weakens a local-only request.
+      data_boundary: ${{ inputs.execution_mode == 'local-only' && 'local-only' || '' }}
+      purpose: usage
+
+  subtask_b_cots_fan:
+    name: "Subtask B: COTS Noctua NF-A4x20 5V PWM Library Intake (Tier 1 Narrowed)"
+    uses: ncrmro/foundry/.forgejo/workflows/adversarial-review.yaml@main
+    with:
+      request_file: examples/usecases/n2k-air-quality-enclosure/adversarial-review-cots-fan.json
+      run_id: ${{ inputs.run_id }}-cots-fan
+      execution_mode: ${{ inputs.execution_mode }}
+      data_boundary: ${{ inputs.execution_mode == 'local-only' && 'local-only' || '' }}
+      purpose: usage
+
+  stage3_local_rehydrate_and_verify:
+    name: "Stage 3: Local Re-hydration, Fit Verification & Final Local Review"
+    needs: [subtask_a_blind_enclosure, subtask_b_cots_fan]
+    runs-on: self-hosted
+    steps:
+      - name: Run deterministic Stage 3 re-hydration & clearance verification
+        run: |
+          set -eu
+          node examples/usecases/n2k-air-quality-enclosure/verify-assembly.mjs \
+            --private-spec examples/usecases/n2k-air-quality-enclosure/private/product-spec.json \
+            --enclosure examples/usecases/n2k-air-quality-enclosure/n2k-bundles/blind-enclosure/mechanical-interface.json \
+            --cots-part examples/usecases/n2k-air-quality-enclosure/n2k-bundles/cots-noctua-fan/noctua-nf-a4x20-5v-pwm.part.json \
+            --report-out .foundry-out/usc0025-fit-report.json
+      - name: Run final local-only adversarial adjudication over assembled product
+        uses: https://github.com/ncrmro/foundry/actions/adversarial-review@main
+        with:
+          stage: all
+          request_file: examples/usecases/n2k-air-quality-enclosure/adversarial-review-local.json
+          run_id: ${{ inputs.run_id }}-assembly-final
+          verifier_result_file: .foundry-out/usc0025-fit-report.json

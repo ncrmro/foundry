@@ -1,0 +1,141 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://foundry.example.com/schemas/workflows/adversarial-review-result.schema.json",
+  "title": "Foundry Adversarial Review Result (v1)",
+  "description": "Structured Stage 3 adjudicated output emitted alongside ATIF-v1.8 and eval-dag-v1 by Foundry's standardized adversarial-review contract.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "run_id",
+    "use_case",
+    "data_boundary",
+    "stage2_data_boundary",
+    "execution_mode",
+    "purpose",
+    "verdict",
+    "score",
+    "models",
+    "n2k_audit",
+    "stages",
+    "started_at",
+    "completed_at"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "adversarial-review-result-v1",
+      "type": "string",
+      "title": "Result Schema Version",
+      "description": "Immutable output schema version."
+    },
+    "run_id": {
+      "type": "string",
+      "minLength": 1,
+      "title": "Run ID",
+      "description": "Sanitized correlation identifier."
+    },
+    "use_case": {
+      "type": "string",
+      "minLength": 1,
+      "title": "Use Case Slug",
+      "description": "Caller use-case slug."
+    },
+    "data_boundary": {
+      "type": "string",
+      "enum": ["local-only", "sanitized-external-ok"],
+      "title": "Stage 3 Artifact Data Boundary",
+      "description": "Effective disclosure classification of this Stage 3 re-hydrated result artifact (local-only whenever private context or Tier 2 tokens were re-hydrated)."
+    },
+    "stage2_data_boundary": {
+      "type": "string",
+      "enum": ["local-only", "sanitized-external-ok"],
+      "title": "Stage 2 Data Boundary",
+      "description": "Boundary enforced on the isolated Stage 2 payload."
+    },
+    "execution_mode": {
+      "type": "string",
+      "enum": ["local-only", "n2k-delegated"],
+      "title": "Execution Mode",
+      "description": "Actual execution mode used (local-only or n2k-delegated)."
+    },
+    "purpose": {
+      "type": "string",
+      "enum": ["usage", "eval"],
+      "title": "Purpose",
+      "description": "Policy purpose (usage or eval)."
+    },
+    "verdict": {
+      "type": "string",
+      "enum": ["APPROVE", "REVISE_APPLIED", "REJECT", "INCOMPLETE"],
+      "title": "Adjudicated Verdict",
+      "description": "Fail-closed Stage 3 verdict."
+    },
+    "score": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 1,
+      "title": "Adjudicated Score",
+      "description": "Normalized quality score in [0, 1]."
+    },
+    "models": {
+      "type": "object",
+      "title": "Executed Models",
+      "description": "Actual model identifiers recorded per stage.",
+      "additionalProperties": false,
+      "required": ["proposer", "critic", "judge"],
+      "properties": {
+        "proposer": { "type": "string", "minLength": 1, "title": "Proposer", "description": "Proposer model." },
+        "critic": { "type": "string", "minLength": 1, "title": "Critic", "description": "Critic model." },
+        "judge": { "type": "string", "minLength": 1, "title": "Judge", "description": "Judge model." }
+      }
+    },
+    "n2k_audit": {
+      "type": "object",
+      "title": "N2K Preflight & Re-hydration Audit",
+      "description": "Deterministic containment metrics across prompt, staged files, and env.",
+      "additionalProperties": false,
+      "required": [
+        "tier",
+        "egress_allowed",
+        "preflight_pass",
+        "leaked_identifiers_count",
+        "staged_file_count",
+        "staged_env_keys",
+        "tier0_est_tokens",
+        "stage2_est_tokens",
+        "token_reduction_pct",
+        "rehydration_fidelity",
+        "semantic_guard_status"
+      ],
+      "properties": {
+        "tier": { "type": "string", "enum": ["tier0-full-context", "tier1-narrowed", "tier2-deidentified"], "title": "N2K Tier", "description": "Applied N2K tier (tier0-full-context for local-only)." },
+        "egress_allowed": { "type": "boolean", "title": "Egress Allowed", "description": "Whether external Stage 2 egress was permitted." },
+        "preflight_pass": { "type": "boolean", "title": "Preflight Pass", "description": "Whether Stage 1 n2k-preflight passed." },
+        "leaked_identifiers_count": { "type": "integer", "minimum": 0, "title": "Leaked Identifiers", "description": "Count of secret, PII, internal, or forbidden-term leaks detected in Stage 2 inputs." },
+        "staged_file_count": { "type": "integer", "minimum": 0, "title": "Staged File Count", "description": "Number of allowlisted files copied into Stage 2 payload directory." },
+        "staged_env_keys": { "type": "array", "items": { "type": "string" }, "title": "Staged Env Keys", "description": "Allowlisted environment variable names exposed to Stage 2." },
+        "tier0_est_tokens": { "type": "integer", "minimum": 0, "title": "Tier 0 Est Tokens", "description": "Estimated full-context tokens before N2K narrowing." },
+        "stage2_est_tokens": { "type": "integer", "minimum": 0, "title": "Stage 2 Est Tokens", "description": "Estimated tokens exposed to Stage 2 after N2K narrowing." },
+        "token_reduction_pct": { "type": "number", "title": "Token Reduction %", "description": "Percentage token reduction from Tier 0 to Stage 2." },
+        "rehydration_fidelity": { "type": "number", "minimum": 0, "maximum": 1, "title": "Re-hydration Fidelity", "description": "Fraction of required Tier 2 opaque tokens preserved by Stage 2 and cleanly re-hydrated in Stage 3 (1.0 when N/A or exact)." },
+        "semantic_guard_status": { "type": "string", "enum": ["not_configured", "skipped_offline", "passed", "blocked"], "title": "Stage B Semantic Guard Status", "description": "Status of optional local Stage B semantic leak check." }
+      }
+    },
+    "stages": {
+      "type": "object",
+      "title": "Stage Outputs",
+      "description": "Captured outputs from propose, critique, and adjudicate.",
+      "additionalProperties": false,
+      "required": ["proposal", "critique", "adjudication"],
+      "properties": {
+        "proposal": { "type": "string", "minLength": 1, "title": "Proposal", "description": "Stage 2 proposer output (re-hydrated in Stage 3)." },
+        "critique": { "type": "string", "minLength": 1, "title": "Critique", "description": "Stage 2 adversarial critique output (re-hydrated in Stage 3)." },
+        "adjudication": { "type": "string", "minLength": 1, "title": "Adjudication", "description": "Stage 3 local judge synthesis." },
+        "risk_count": { "type": "integer", "minimum": 0, "title": "Risk Count", "description": "Number of concrete critique findings raised." },
+        "verifier_pass": { "type": "boolean", "title": "Verifier Pass", "description": "Result of optional deterministic Stage 3 verifier." }
+      }
+    },
+    "started_at": { "type": "string", "format": "date-time", "title": "Started At", "description": "UTC RFC3339 start timestamp." },
+    "completed_at": { "type": "string", "format": "date-time", "title": "Completed At", "description": "UTC RFC3339 completion timestamp." }
+  }
+}

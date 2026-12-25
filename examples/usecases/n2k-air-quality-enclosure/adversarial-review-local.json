@@ -1,0 +1,34 @@
+{
+  "$schema": "https://foundry.example.com/schemas/workflows/adversarial-review.schema.json",
+  "schema_version": "adversarial-review-v1",
+  "run_id": "usc0025-local-assembly",
+  "use_case": "local-assembly-review",
+  "data_boundary": "local-only",
+  "execution_mode": "local-only",
+  "purpose": "usage",
+  "subject": {
+    "prompt": "Perform final local-only Stage 3 adversarial verification of the re-hydrated ESP32 Air Quality Monitor assembly combining Seeed XIAO ESP32-S3, Sensirion SCD41 CO2 breakout, Noctua NF-A4x20 5V PWM fan, and the blind 3D-printed enclosure.",
+    "target_ref": "org/workshop#25",
+    "workspace_files": [
+      "examples/usecases/n2k-air-quality-enclosure/private/product-spec.json",
+      "examples/usecases/n2k-air-quality-enclosure/n2k-bundles/blind-enclosure/mechanical-interface.json",
+      "examples/usecases/n2k-air-quality-enclosure/n2k-bundles/cots-noctua-fan/noctua-nf-a4x20-5v-pwm.part.json"
+    ],
+    "rubric": [
+      { "id": "rehydration-fit", "label": "Zero solid clash (0.0 mm^3), full inner-cavity containment, and >=2 mounts per COTS part", "weight": 0.45 },
+      { "id": "thermal-airflow", "label": "Direct intake -> SCD41 -> Noctua NF-A4x20 exhaust airflow path without MCU heat soak", "weight": 0.3 },
+      { "id": "unknowns-tracking", "label": "All provisional board/fan caliper unknowns remain explicitly gated before final print release", "weight": 0.25 }
+    ]
+  },
+  "models": {
+    "proposer": "model-a",
+    "critic": "model-b",
+    "judge": "model-a"
+  },
+  "verification": {
+    "require_live": false,
+    "min_score": 0.75,
+    "fail_closed_on_leak": true,
+    "deterministic_verifier": "assembly-lint"
+  }
+}

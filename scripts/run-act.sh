@@ -78,6 +78,11 @@ case "$FLOW" in
     WORKFLOW_FILE="actions/workflows/pages-publish.yaml"
     VALIDATE_FILES=(".act-out/${FLOW}/atif.json")
     ;;
+  adversarial-review)
+    EVENT_NAME="workflow_dispatch"
+    WORKFLOW_FILE="actions/workflows/adversarial-review.yaml"
+    VALIDATE_FILES=(".act-out/${FLOW}/atif.json" ".act-out/${FLOW}/dag.json")
+    ;;
   *)
     echo "ERROR: Unknown flow '${FLOW}'." >&2
     exit 1

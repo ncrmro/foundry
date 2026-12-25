@@ -1,0 +1,32 @@
+{
+  "schema_version": "cots-intake-request-v1",
+  "library_target": "library/catalog/noctua-nf-a4x20-5v-pwm",
+  "manufacturer": "Noctua",
+  "mpn": "NF-A4x20 5V PWM",
+  "catalog_note": "Noctua's smallest fan series is 40 mm (NF-A4x10 at 40x40x10 mm and NF-A4x20 at 40x40x20 mm); NF-A4x20 5V PWM is selected for higher static pressure (2.26 mm H2O) at 5 V PWM.",
+  "subtasks": [
+    {
+      "id": "B1-fetch-reference-images",
+      "goal": "Fetch official manufacturer product reference images (front, rear, side-profile with anti-vibration pads, and mounting-hole face) plus official datasheet specifications; record URLs and SHA-256 checksums without inferring unmeasured dimensions."
+    },
+    {
+      "id": "B2-model-cots-part",
+      "goal": "Emit a reusable COTS library catalog entry (part metadata + dimensional envelope JSON) referencing verified datasheet geometry and listing any unmeasured caliper details explicitly in unknowns[]."
+    }
+  ],
+  "verified_datasheet_specs": {
+    "dimensions_without_pads_mm": [40.0, 40.0, 20.0],
+    "dimensions_with_pads_mm": [40.0, 40.0, 22.0],
+    "mounting_hole_spacing_mm": [32.0, 32.0],
+    "rated_voltage_v": 5,
+    "connector": "4-pin PWM",
+    "max_rpm": 5000,
+    "airflow_m3_h": 9.4,
+    "static_pressure_mm_h2o": 2.26,
+    "acoustical_noise_dba": 14.9
+  },
+  "stop_rule_constraints": [
+    "Do not invent corner fillet radius, hub diameter, blade pitch, or physical screw-bore diameter unless directly measured from a calibrated photo or manufacturer CAD drawing.",
+    "Record every unmeasured sub-dimension in unknowns[] and keep status='provisional' until caliper verification."
+  ]
+}

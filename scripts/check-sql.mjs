@@ -159,6 +159,7 @@ const sql = `
 .read ${SQL_DIR}/00_init.sql
 .read ${SQL_DIR}/10_macros.sql
 .read ${SQL_DIR}/20_evals.sql
+.read ${SQL_DIR}/25_n2k_evals.sql
 .read ${SQL_DIR}/30_ops.sql
 .read ${SQL_DIR}/40_workflows.sql
 .read ${SQL_DIR}/45_atif_lineage.sql
@@ -232,6 +233,9 @@ FROM atif_lineage_graph('${lineageGlob}', 'sess-wsa-0043');
 
 SELECT 'atif_compare_by_issue' AS check_name, COUNT(*) AS rows
 FROM atif_compare_by_issue('${lineageGlob}', '%');
+
+SELECT 'n2k_ablation_summary' AS check_name, COUNT(*) AS rows
+FROM n2k_ablation_summary('examples/atif/*.atif.json');
 `;
 
 try {

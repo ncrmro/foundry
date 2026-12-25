@@ -1,0 +1,249 @@
+name: Foundry Adversarial Review (Dual-Mode Local & N2K)
+
+# Standardized, schema-validated 3-stage adversarial review DAG (USC-0025).
+# The exact same adversarial-review-v1 interface contract runs in two modes:
+#   1. local-only    -> prepare, propose, critique, and adjudicate stay on self-hosted runners (zero external egress)
+#   2. n2k-delegated -> Stage 1 (local) narrows prompt + rubric + allowlisted files + scrubbed env and enforces
+#                       four-surface fail-closed n2k-preflight; Stage 2 (propose -> critique) is tokenless and
+#                       receives ONLY the verified, isolated stage2-payload (verified by manifest_sha256, zero
+#                       parent repo checkout, zero access to local-vault); Stage 3 (local) re-hydrates Tier 2
+#                       tokens, enforces deterministic verifiers, and emits ATIF-v1.8 + eval-dag-v1.
+#
+# Security notes:
+#   - Gateway URLs come strictly from repo/org vars (LOCAL_AI_GATEWAY_URL / DELEGATED_AI_GATEWAY_URL) or trusted
+#     workflow_call inputs — NEVER from untrusted workflow_dispatch inputs (prevents SSRF & OIDC JWT exfiltration).
+#   - Forgejo 17 does not mint OIDC tokens inside multi-job workflow_call workflows (see docs/action-platforms.md);
+#     optional workflow_call secrets (LOCAL_OPENAI_API_KEY, DELEGATED_OPENAI_API_KEY) remain strictly separated
+#     between Stage 1/3 (local) and Stage 2 (delegated).
+
+on:
+  workflow_call:
+    inputs:
+      request_file:
+        description: "Repo-relative path to an adversarial-review-v1 JSON request file"
+        required: false
+        type: string
+        default: ""
+      request_json:
+        description: "Inline JSON string conforming to adversarial-review-v1 (alternative to request_file)"
+        required: false
+        type: string
+        default: ""
+      run_id:
+        description: "Correlation run ID (namespaces local-vault and stage2-payload to prevent parallel collisions)"
+        required: false
+        type: string
+        default: ""
+      data_boundary:
+        description: "Optional monotonic data_boundary override (can only tighten sanitized-external-ok -> local-only)"
+        required: false
+        type: string
+        default: ""
+      execution_mode:
+        description: "Optional execution_mode override (local-only | n2k-delegated)"
+        required: false
+        type: string
+        default: ""
+      purpose:
+        description: "Policy purpose (usage | eval; eval auto-sets Client-Name: evals)"
+        required: false
+        type: string
+        default: ""
+      local_gateway_url:
+        description: "Self-hosted OpenAI-compatible AI Gateway URL (Stage 1/3, and Stage 2 in local-only mode)"
+        required: false
+        type: string
+        default: ""
+      delegated_gateway_url:
+        description: "Optional sanitized-external-ok AI Gateway URL used ONLY by Stage 2 when egress_allowed=true"
+        required: false
+        type: string
+        default: ""
+      client_name:
+        description: "Optional Client-Name header (auto-defaults to evals when purpose=eval)"
+        required: false
+        type: string
+        default: ""
+      priority_class:
+        description: "Queue priority header (interactive-high | actions-medium | batch-deferrable | evals-low)"
+        required: false
+        type: string
+        default: "actions-medium"
+      verifier_result_file:
+        description: "Optional Stage 3 deterministic verifier report JSON (fails closed if set and missing)"
+        required: false
+        type: string
+        default: ""
+      local_runner:
+        description: "Self-hosted runner label for Stage 1 prepare and Stage 3 adjudicate"
+        required: false
+        type: string
+        default: ""
+      delegated_runner:
+        description: "Optional isolated runner label for Stage 2 when egress_allowed=true"
+        required: false
+        type: string
+        default: ""
+    secrets:
+      LOCAL_OPENAI_API_KEY:
+        description: "Optional self-hosted AI Gateway API key (strictly scoped to local Stage 1/3 and local-only Stage 2)"
+        required: false
+      DELEGATED_OPENAI_API_KEY:
+        description: "Optional isolated delegated gateway API key (used ONLY by Stage 2 when egress_allowed=true)"
+        required: false
+    outputs:
+      run_id:
+        description: "Sanitized correlation run ID"
+        value: ${{ jobs.prepare.outputs.run_id }}
+      execution_mode:
+        description: "Effective execution mode (local-only | n2k-delegated)"
+        value: ${{ jobs.prepare.outputs.execution_mode }}
+      data_boundary:
+        description: "Effective Stage 2 data boundary (local-only | sanitized-external-ok)"
+        value: ${{ jobs.prepare.outputs.data_boundary }}
+      egress_allowed:
+        description: "Whether external Stage 2 egress was authorized by n2k-preflight"
+        value: ${{ jobs.prepare.outputs.egress_allowed }}
+      manifest_sha256:
+        description: "Audited Stage 2 payload manifest SHA-256"
+        value: ${{ jobs.prepare.outputs.manifest_sha256 }}
+      verdict:
+        description: "Adjudicated Stage 3 verdict (APPROVE | REVISE_APPLIED | REJECT | INCOMPLETE)"
+        value: ${{ jobs.adjudicate.outputs.verdict }}
+      score:
+        description: "Adjudicated Stage 3 score [0..1]"
+        value: ${{ jobs.adjudicate.outputs.score }}
+
+  workflow_dispatch:
+    inputs:
+      request_file:
+        description: "Repo-relative path to an adversarial-review-v1 JSON request file"
+        required: false
+        default: "examples/usecases/n2k-air-quality-enclosure/adversarial-review-n2k.json"
+      request_json:
+        description: "Inline JSON adversarial-review-v1 payload (overrides request_file when non-empty)"
+        required: false
+        default: ""
+      run_id:
+        description: "Correlation run ID"
+        required: false
+        default: ""
+      data_boundary:
+        description: "Optional monotonic data_boundary override (can only tighten -> local-only)"
+        required: false
+        default: ""
+      execution_mode:
+        description: "Optional execution_mode override (local-only | n2k-delegated)"
+        required: false
+        default: ""
+      purpose:
+        description: "Optional purpose override (usage | eval)"
+        required: false
+        default: ""
+      client_name:
+        description: "Optional Client-Name header (auto-defaults to evals when purpose=eval)"
+        required: false
+        default: ""
+      priority_class:
+        description: "Queue priority header"
+        required: false
+        default: "actions-medium"
+      verifier_result_file:
+        description: "Optional Stage 3 deterministic verifier report JSON"
+        required: false
+        default: ""
+      local_runner:
+        description: "Self-hosted runner label override"
+        required: false
+        default: ""
+      delegated_runner:
+        description: "Isolated Stage 2 runner label override"
+        required: false
+        default: ""
+
+jobs:
+  prepare:
+    name: "Stage 1: Local Prepare & N2K Preflight"
+    runs-on: ${{ inputs.local_runner || vars.CI_RUNNER || 'self-hosted' }}
+    enable-openid-connect: true
+    outputs:
+      run_id: ${{ steps.prep.outputs.run_id }}
+      execution_mode: ${{ steps.prep.outputs.execution_mode }}
+      data_boundary: ${{ steps.prep.outputs.data_boundary }}
+      egress_allowed: ${{ steps.prep.outputs.egress_allowed }}
+      payload_dir: ${{ steps.prep.outputs.payload_dir }}
+      stage2_out_dir: ${{ steps.prep.outputs.stage2_out_dir }}
+      manifest_sha256: ${{ steps.prep.outputs.manifest_sha256 }}
+    steps:
+      - id: prep
+        uses: https://github.com/ncrmro/foundry/actions/adversarial-review@main
+        with:
+          stage: prepare
+          request_file: ${{ inputs.request_file || 'examples/usecases/n2k-air-quality-enclosure/adversarial-review-n2k.json' }}
+          request_json: ${{ inputs.request_json || '' }}
+          workspace_root: ${{ github.workspace || '.' }}
+          run_id: ${{ inputs.run_id || github.run_id || 'local-run' }}
+          data_boundary: ${{ inputs.data_boundary || '' }}
+          execution_mode: ${{ inputs.execution_mode || '' }}
+          purpose: ${{ inputs.purpose || '' }}
+
+  propose:
+    name: "Stage 2a: Isolated Tokenless Proposer"
+    needs: [prepare]
+    runs-on: ${{ needs.prepare.outputs.egress_allowed == 'true' && (inputs.delegated_runner || inputs.local_runner || vars.CI_RUNNER || 'self-hosted') || (inputs.local_runner || vars.CI_RUNNER || 'self-hosted') }}
+    steps:
+      - id: propose
+        uses: https://github.com/ncrmro/foundry/actions/adversarial-review@main
+        with:
+          stage: propose
+          run_id: ${{ needs.prepare.outputs.run_id }}
+          payload_dir: ${{ needs.prepare.outputs.payload_dir }}
+          stage2_out_dir: ${{ needs.prepare.outputs.stage2_out_dir }}
+          expected_manifest_sha256: ${{ needs.prepare.outputs.manifest_sha256 }}
+          openai_base_url: ${{ needs.prepare.outputs.egress_allowed == 'true' && (inputs.delegated_gateway_url || vars.DELEGATED_AI_GATEWAY_URL || vars.AI_GATEWAY_URL || '') || (inputs.local_gateway_url || vars.LOCAL_AI_GATEWAY_URL || vars.AI_GATEWAY_URL || '') }}
+          openai_api_key: ${{ needs.prepare.outputs.egress_allowed == 'true' && secrets.DELEGATED_OPENAI_API_KEY || secrets.LOCAL_OPENAI_API_KEY }}
+          client_name: ${{ inputs.client_name || '' }}
+          priority_class: ${{ inputs.priority_class || 'actions-medium' }}
+
+  critique:
+    name: "Stage 2b: Isolated Tokenless Adversarial Critic"
+    needs: [prepare, propose]
+    runs-on: ${{ needs.prepare.outputs.egress_allowed == 'true' && (inputs.delegated_runner || inputs.local_runner || vars.CI_RUNNER || 'self-hosted') || (inputs.local_runner || vars.CI_RUNNER || 'self-hosted') }}
+    steps:
+      - id: critique
+        uses: https://github.com/ncrmro/foundry/actions/adversarial-review@main
+        with:
+          stage: critique
+          run_id: ${{ needs.prepare.outputs.run_id }}
+          payload_dir: ${{ needs.prepare.outputs.payload_dir }}
+          stage2_out_dir: ${{ needs.prepare.outputs.stage2_out_dir }}
+          expected_manifest_sha256: ${{ needs.prepare.outputs.manifest_sha256 }}
+          openai_base_url: ${{ needs.prepare.outputs.egress_allowed == 'true' && (inputs.delegated_gateway_url || vars.DELEGATED_AI_GATEWAY_URL || vars.AI_GATEWAY_URL || '') || (inputs.local_gateway_url || vars.LOCAL_AI_GATEWAY_URL || vars.AI_GATEWAY_URL || '') }}
+          openai_api_key: ${{ needs.prepare.outputs.egress_allowed == 'true' && secrets.DELEGATED_OPENAI_API_KEY || secrets.LOCAL_OPENAI_API_KEY }}
+          client_name: ${{ inputs.client_name || '' }}
+          priority_class: ${{ inputs.priority_class || 'actions-medium' }}
+
+  adjudicate:
+    name: "Stage 3: Local Re-hydrate, Verify & Adjudicate"
+    needs: [prepare, propose, critique]
+    if: always() && needs.prepare.result == 'success'
+    runs-on: ${{ inputs.local_runner || vars.CI_RUNNER || 'self-hosted' }}
+    enable-openid-connect: true
+    outputs:
+      verdict: ${{ steps.adj.outputs.verdict }}
+      score: ${{ steps.adj.outputs.score }}
+      result_path: ${{ steps.adj.outputs.result_path }}
+      atif_path: ${{ steps.adj.outputs.atif_path }}
+      dag_path: ${{ steps.adj.outputs.dag_path }}
+    steps:
+      - id: adj
+        uses: https://github.com/ncrmro/foundry/actions/adversarial-review@main
+        with:
+          stage: adjudicate
+          run_id: ${{ needs.prepare.outputs.run_id }}
+          stage2_out_dir: ${{ needs.prepare.outputs.stage2_out_dir }}
+          openai_base_url: ${{ inputs.local_gateway_url || vars.LOCAL_AI_GATEWAY_URL || vars.AI_GATEWAY_URL || '' }}
+          openai_api_key: ${{ secrets.LOCAL_OPENAI_API_KEY }}
+          client_name: ${{ inputs.client_name || '' }}
+          priority_class: ${{ inputs.priority_class || 'actions-medium' }}
+          verifier_result_file: ${{ inputs.verifier_result_file || '' }}
