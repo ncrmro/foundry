@@ -19,7 +19,7 @@
     "validate:eval-request": "node scripts/validate-eval-request.mjs examples/usecases/eval-tool-surface-matrix/eval-request.json",
     "validate:usecases": "node scripts/validate-usecases.mjs",
     "workflows:check": "node scripts/check-workflows.mjs",
-    "test:actions": "node --test actions/s3-raw-artifact/index.test.mjs actions/agent-cell/index.test.mjs actions/map-reduce/plan/index.test.mjs actions/map-reduce/reduce/index.test.mjs",
+    "test:actions": "node --test actions/s3-raw-artifact/index.test.mjs actions/pages-publish/index.test.mjs actions/agent-cell/index.test.mjs actions/map-reduce/plan/index.test.mjs actions/map-reduce/reduce/index.test.mjs",
     "eval:recall": "node --test evals/recall/recall.test.mjs",
     "act:deep": "./scripts/run-act.sh deep-research",
     "act:contemporary": "./scripts/run-act.sh contemporary-research",
