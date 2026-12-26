@@ -52,7 +52,7 @@ repository is bound to a dedicated JWT role and audience:
 
 | OpenBao Role (`auth/jwt-forgejo/role/*`) | OIDC Audience (`aud`) | Bound Repository / Scope | Artifacts Signed |
 | --- | --- | --- | --- |
-| `foundry-oci-sign` | `openbao-foundry-oci-sign` | `ncrmro/foundry` | First-party runner/job containers (`containers/forgejo-job`, `containers/forgejo-runner-k8s-pilot`) |
+| `foundry-oci-sign` | `openbao-foundry-oci-sign` | `ncrmro/foundry` | First-party runner/job/MCP containers (`containers/forgejo-job`, `containers/forgejo-runner-k8s-pilot`, `containers/gitea-mcp`) |
 | `foundry-services-oci-sign` | `openbao-foundry-services-oci-sign` | `ks/services` | Signed Flux OCI service manifests (`flux/services`) |
 | `foundry-data-lake-oci-sign` | `openbao-foundry-data-lake-oci-sign` | Data lake pipelines | Signed data-lake OCI images and artifacts |
 

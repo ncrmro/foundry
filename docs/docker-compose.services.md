@@ -10,6 +10,7 @@
 | `forgejo` | `http://127.0.0.1:3000` (HTTP) · `127.0.0.1:2222` (SSH) | Git hosting, issues, pull requests, packages, and Actions; uses SQLite and stores assets in RustFS |
 | `forgejo-runner` | Internal (no exposed port) | Executes Forgejo Actions jobs; registered automatically by `./compose/bootstrap.mjs` |
 | `registry-mirror` | `127.0.0.1:5000` | Optional OCI pull-through cache backed by RustFS (`foundry-mirror` bucket); enabled with `--profile mirror` |
+| `gitea-mcp` | `http://127.0.0.1:8080/mcp` (`/healthz` probe) | Optional Forgejo MCP server (`ncrmro/gitea-mcp` fork with `--tools tool:method` allowlist and UTF-8 default text decode) targeting `http://forgejo:3000`; enabled with `--profile mcp` |
 
 All container image versions and multi-arch `@sha256:` digests are pinned in [`config/images.json`](../config/images.json). Seeded users and sample repositories are declared in [`config/identities.json`](../config/identities.json) and [`config/repos.json`](../config/repos.json).
 
@@ -29,6 +30,16 @@ The `registry-mirror` service is gated behind the `mirror` Compose profile. Crea
 docker compose -f compose/compose.yaml --profile mirror up -d
 ```
 
+## Optional Forgejo MCP Server
+
+The `gitea-mcp` service is gated behind the `mcp` Compose profile so default bootstrap stacks do not require pull credentials for the first-party `containers/gitea-mcp` image. Start it alongside Forgejo for local Rung 1 MCP dev/E2E runs with:
+
+```bash
+docker compose -f compose/compose.yaml --profile mcp up -d
+```
+
+It runs non-root (`65532:65532`) on a read-only root filesystem with a 32 MiB `/tmp` tmpfs, holds no static Forgejo token (forwarding each caller's `Authorization` bearer token to `http://forgejo:3000`), and exposes `/mcp` and `/healthz` on `127.0.0.1:8080`.
+
 ## Environment Overrides
 
 | Variable | Default | Purpose |
@@ -43,6 +54,8 @@ docker compose -f compose/compose.yaml --profile mirror up -d
 | `RUSTFS_BUCKET` | `foundry` | Primary bucket name |
 | `REGISTRY_MIRROR_PORT` | `5000` | Optional registry mirror port |
 | `REGISTRY_PROXY_REMOTEURL` | `https://registry-1.docker.io` | Upstream registry for pull-through mirror |
+| `GITEA_MCP_PORT` | `8080` | Optional Forgejo MCP HTTP port (`--profile mcp`) |
+| `GITEA_MCP_TOOLS` | Production read + lifecycle write allowlist | Comma-separated `--tools` / `tool:method` allowlist for `gitea-mcp` |
 
 ## Local-Development Security Defaults
 

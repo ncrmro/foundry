@@ -111,6 +111,39 @@ services:
     ports:
       - "${BIND_HOST:-127.0.0.1}:${REGISTRY_MIRROR_PORT:-5000}:5000"
 
+  # Optional Forgejo MCP server (ncrmro/gitea-mcp fork: --tools tool:method + UTF-8 default decode).
+  # Enable with: docker compose -f compose/compose.yaml --profile mcp up -d
+  gitea-mcp:
+    image: git.ncrmro.com/ncrmro/containers/gitea-mcp@sha256:4b599abc5c450a67f1cf18f031fcbaab1e843604fd9ccb13e7dfa9fa132eff60
+    profiles: ["mcp"]
+    restart: unless-stopped
+    user: "65532:65532"
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    tmpfs:
+      - /tmp:size=32m
+    depends_on:
+      forgejo:
+        condition: service_healthy
+    command:
+      - /app/gitea-mcp
+      - --transport=http
+      - --port=8080
+      - --host=http://forgejo:3000
+      - --tools=${GITEA_MCP_TOOLS:-get_file_contents,get_dir_contents,get_repository_tree,pull_request_read,issue_read,list_issues,commit_read,actions_run_read,repo_read,pull_request_review_write:create,issue_write:create,issue_write:update,issue_write:add_comment,issue_write:update_comment,pull_request_write:create,pull_request_write:update,pull_request_write:add_reviewers,pull_request_write:merge,commit_write:create_status}
+    ports:
+      - "${BIND_HOST:-127.0.0.1}:${GITEA_MCP_PORT:-8080}:8080"
+    healthcheck:
+      # Distroless nonroot image has no shell/curl; -healthcheck probes http://127.0.0.1:8080/healthz.
+      test: ["CMD", "/app/gitea-mcp", "-healthcheck"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 5s
+
 volumes:
   rustfs_data:
   forgejo_data:

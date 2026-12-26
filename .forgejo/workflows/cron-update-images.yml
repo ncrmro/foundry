@@ -1,4 +1,4 @@
-name: Cron Update Images (containers/forgejo-job & vendor digests)
+name: Cron Update Images (first-party containers & vendor digests)
 
 on:
   schedule:
@@ -7,6 +7,7 @@ on:
     branches: [main]
     paths:
       - containers/forgejo-job/**
+      - config/images.json
       - .forgejo/workflows/cron-update-images.yml
   workflow_dispatch:
 
@@ -74,6 +75,127 @@ jobs:
       # and `schedule`), never the Flux manifest trust root `foundry-oci-signer`.
       #
       # - name: Sign published forgejo-job digest with OpenBao Transit KMS
+      #   if: ${{ vars.OPENBAO_ADDR != '' }}
+      #   run: |
+      #     cosign sign --yes --tlog-upload=false \
+      #       --key hashivault://foundry-container-signer "${{ steps.push.outputs.digest }}"
+
+  build-gitea-mcp:
+    # Requires a Docker daemon; do not allow vars.CI_RUNNER=ubuntu-slim to override.
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: https://data.forgejo.org/actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+
+      - name: Resolve gitea-mcp metadata from config/images.json
+        id: meta
+        run: |
+          set -euo pipefail
+          node - <<'EOF' >> "$GITHUB_OUTPUT"
+          const fs = require('node:fs');
+          const manifest = JSON.parse(fs.readFileSync('config/images.json', 'utf8'));
+          const entry = (manifest.images || []).find((i) => i.name === 'gitea-mcp');
+          if (!entry) throw new Error('gitea-mcp entry missing from config/images.json');
+          if (!entry.source_repo || !entry.target_repo) throw new Error('gitea-mcp must declare source_repo and target_repo');
+          if (!/^[a-f0-9]{40}$/.test(entry.source_rev || '')) throw new Error(`gitea-mcp source_rev must be a 40-hex SHA (got '${entry.source_rev || ''}')`);
+          const url = new URL(entry.source_repo);
+          const checkoutRepo = url.pathname.replace(/^\/+|\/+$/g, '').replace(/\.git$/, '');
+          process.stdout.write(`source_repo=${entry.source_repo}\n`);
+          process.stdout.write(`source_rev=${entry.source_rev}\n`);
+          process.stdout.write(`target_repo=${entry.target_repo}\n`);
+          process.stdout.write(`checkout_repo=${checkoutRepo}\n`);
+          EOF
+
+      - name: Checkout gitea-mcp source at pinned commit
+        uses: https://data.forgejo.org/actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: ${{ steps.meta.outputs.checkout_repo }}
+          ref: ${{ steps.meta.outputs.source_rev }}
+          path: gitea-mcp-src
+          token: ${{ secrets.FOUNDRY_PR_TOKEN || github.token }}
+          persist-credentials: false
+
+      - name: Build containers/gitea-mcp image
+        env:
+          SOURCE_REPO: ${{ steps.meta.outputs.source_repo }}
+          SOURCE_REV: ${{ steps.meta.outputs.source_rev }}
+          IMAGE: ${{ steps.meta.outputs.target_repo }}:${{ steps.meta.outputs.source_rev }}
+          DOCKER_BUILDKIT: '1'
+        run: |
+          set -euo pipefail
+          actual_rev="$(git -C gitea-mcp-src rev-parse HEAD)"
+          if [ "$actual_rev" != "$SOURCE_REV" ]; then
+            echo "ERROR: checked out gitea-mcp commit $actual_rev does not match pinned $SOURCE_REV" >&2
+            exit 1
+          fi
+          if ! docker build \
+            --build-arg "VERSION=${SOURCE_REV}" \
+            --label "org.opencontainers.image.revision=${SOURCE_REV}" \
+            --label "org.opencontainers.image.source=${SOURCE_REPO}" \
+            -f gitea-mcp-src/Dockerfile \
+            -t "$IMAGE" \
+            gitea-mcp-src >build-gitea-mcp.log 2>&1; then
+            echo "=== ERRORS ==="
+            grep -iE "ERROR|failed|exit code|denied|no space|stale" build-gitea-mcp.log | tail -n 10 || true
+            echo "=== LAST 20 LINES ==="
+            tail -n 20 build-gitea-mcp.log
+            exit 1
+          fi
+          tail -n 15 build-gitea-mcp.log
+
+      - name: Verify gitea-mcp image offline as non-root (UID 65532)
+        env:
+          SOURCE_REV: ${{ steps.meta.outputs.source_rev }}
+          IMAGE: ${{ steps.meta.outputs.target_repo }}:${{ steps.meta.outputs.source_rev }}
+        run: |
+          set -euo pipefail
+          img_user="$(docker inspect --format '{{.Config.User}}' "$IMAGE")"
+          case "$img_user" in
+            nonroot:nonroot|65532:65532) ;;
+            *) echo "ERROR: expected non-root user, got '$img_user'" >&2; exit 1 ;;
+          esac
+          ver="$(docker run --rm --network=none "$IMAGE" -version)"
+          test "$ver" = "$SOURCE_REV"
+          cid="$(docker run -d --network=none --read-only --tmpfs /tmp:size=32m "$IMAGE" \
+            --transport=http --port=8080 --host=http://127.0.0.1:3000)"
+          trap 'docker rm -f "$cid" >/dev/null 2>&1 || true' EXIT
+          healthy=0
+          for _ in 1 2 3 4 5 6 7 8 9 10; do
+            if docker exec "$cid" /app/gitea-mcp -healthcheck >/dev/null 2>&1; then
+              healthy=1
+              break
+            fi
+            sleep 1
+          done
+          test "$healthy" = 1
+
+      - name: Push gitea-mcp image to Forgejo registry
+        id: push
+        env:
+          IMAGE: ${{ steps.meta.outputs.target_repo }}:${{ steps.meta.outputs.source_rev }}
+          MAIN_TAG: ${{ steps.meta.outputs.target_repo }}:main
+          ALPHA_TAG: ${{ steps.meta.outputs.target_repo }}:alpha
+          REGISTRY_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$REGISTRY_TOKEN" | docker login git.ncrmro.com -u "${{ github.actor }}" --password-stdin
+          docker tag "$IMAGE" "$MAIN_TAG"
+          docker tag "$IMAGE" "$ALPHA_TAG"
+          docker push "$IMAGE"
+          docker push "$MAIN_TAG"
+          docker push "$ALPHA_TAG"
+          digest="$(docker inspect --format '{{index .RepoDigests 0}}' "$IMAGE")"
+          echo "Published: $digest"
+          printf 'digest=%s\n' "$digest" >> "$GITHUB_OUTPUT"
+
+      # Future container image signing stub (enable once Kyverno / Policy Controller
+      # verifies container signatures in-cluster). Must use a DEDICATED Transit key
+      # (`hashivault://foundry-container-signer`) and a `workflow_ref`-pinned OIDC role
+      # (`aud=openbao-foundry-container-sign`), never `foundry-oci-signer`.
+      #
+      # - name: Sign published gitea-mcp digest with OpenBao Transit KMS
       #   if: ${{ vars.OPENBAO_ADDR != '' }}
       #   run: |
       #     cosign sign --yes --tlog-upload=false \

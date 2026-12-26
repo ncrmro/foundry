@@ -111,6 +111,26 @@
       "tags": [
         "main"
       ]
+    },
+    {
+      "name": "gitea-mcp",
+      "bucket": "containers",
+      "oci_path": "containers/gitea-mcp",
+      "policy": "first-party",
+      "role": "forgejo-mcp-server",
+      "source_repo": "https://git.ncrmro.com/ncrmro/gitea-mcp",
+      "source_rev": "752c6554b8ea03fd17505af908420bf7ad0eaac4",
+      "upstream_base_rev": "b6f39a6",
+      "patches": [
+        "ea94e79eb023c0f28679079679d572da65257b75: --tools tool:method allowlist selectors",
+        "752c6554b8ea03fd17505af908420bf7ad0eaac4: decode UTF-8 text file reads by default (with_lines opt-in; binary stays base64)"
+      ],
+      "target_repo": "git.ncrmro.com/ncrmro/containers/gitea-mcp",
+      "tags": [
+        "main"
+      ],
+      "digest": "sha256:4b599abc5c450a67f1cf18f031fcbaab1e843604fd9ccb13e7dfa9fa132eff60",
+      "pinned_ref": "git.ncrmro.com/ncrmro/containers/gitea-mcp@sha256:4b599abc5c450a67f1cf18f031fcbaab1e843604fd9ccb13e7dfa9fa132eff60"
     }
   ]
 }
