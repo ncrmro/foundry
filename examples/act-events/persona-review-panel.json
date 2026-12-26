@@ -1,0 +1,12 @@
+{
+  "inputs": {
+    "input_type": "image",
+    "target": "docs/assets/readme/forgejo-home.png",
+    "raw_text": "Evaluate visual clarity, hierarchy, and first-run onboarding cues.",
+    "items": "[\"skeptical-buyer\",\"design-critic\",\"principal-engineer\"]",
+    "model": "model-a",
+    "max_parallel": "2",
+    "data_boundary": "public",
+    "dry_run": true
+  }
+}

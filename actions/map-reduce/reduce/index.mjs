@@ -1,12 +1,22 @@
 // @ts-check
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { parseCellJudgment, runPiCell, sanitizeCellId } from "../../agent-cell/index.mjs";
+import {
+  normalizeDataBoundary,
+  normalizeFindings,
+  normalizeVerdict,
+  parseCellJudgment,
+  runPiCell,
+  sanitizeCellId,
+} from "../../agent-cell/index.mjs";
 import { getOidcArtifact, getRawArtifact, presignS3Url, putOidcArtifact, putRawArtifact } from "../../s3-raw-artifact/index.mjs";
 
 /**
  * Validate a child cell's ATIF-v1.8 trajectory and extract its structured interop state.
+ * Accepts canonical lowercase verdicts (`approve|reject|needs_review|error`) as well as legacy
+ * uppercase verdicts (`APPROVE|REJECT|NEEDS_REVIEW|ERROR|DRY_RUN`) for non-breaking ATIF interop.
  * @param {any} atif
  * @param {string} expectedRunId
  * @param {string} expectedCell
@@ -27,7 +37,7 @@ export function validateCellAtif(atif, expectedRunId, expectedCell) {
   const runId = meta.run_id ?? fmExtra.run_id;
   const cell = meta.cell ?? fmExtra.cell;
   const status = meta.status ?? fmExtra.status;
-  const verdict = meta.verdict ?? fmExtra.verdict;
+  const rawVerdict = String(meta.verdict ?? fmExtra.verdict ?? "");
   if (runId !== expectedRunId) {
     throw new Error(`Cell "${expectedCell}" ATIF run_id mismatch: got "${runId}", expected "${expectedRunId}".`);
   }
@@ -37,10 +47,31 @@ export function validateCellAtif(atif, expectedRunId, expectedCell) {
   if (status !== "ok") {
     throw new Error(`Cell "${expectedCell}" did not succeed (status="${status}").`);
   }
-  if (!["APPROVE", "REJECT", "NEEDS_REVIEW", "DRY_RUN"].includes(verdict)) {
-    throw new Error(`Cell "${expectedCell}" has invalid verdict "${verdict}".`);
+  const isLegacyDryRun = rawVerdict.toUpperCase() === "DRY_RUN";
+  const verdict = isLegacyDryRun ? "needs_review" : normalizeVerdict(rawVerdict);
+  if (!verdict) {
+    throw new Error(`Cell "${expectedCell}" has invalid verdict "${rawVerdict}".`);
   }
-  const score = Number.isFinite(Number(meta.score)) ? Number(meta.score) : verdict === "APPROVE" ? 0.85 : 0.25;
+  const mode = String(meta.mode ?? fmExtra.mode ?? "live-pi");
+  const live =
+    typeof meta.live === "boolean"
+      ? meta.live
+      : typeof fmExtra.live === "boolean"
+        ? fmExtra.live
+        : !isLegacyDryRun && mode !== "offline-dry-run";
+  const schemaValid =
+    typeof meta.schema_valid === "boolean"
+      ? meta.schema_valid
+      : typeof fmExtra.schema_valid === "boolean"
+        ? fmExtra.schema_valid
+        : true;
+  const score = Number.isFinite(Number(meta.score))
+    ? Number(meta.score)
+    : verdict === "approve"
+      ? 0.85
+      : verdict === "needs_review"
+        ? 0.5
+        : 0.25;
   const confidence = Number.isFinite(Number(meta.confidence)) ? Number(meta.confidence) : 0.8;
   /** @type {string[]} */
   const observedUrls = Array.isArray(meta.observed_urls) ? meta.observed_urls.map(String) : [];
@@ -49,14 +80,18 @@ export function validateCellAtif(atif, expectedRunId, expectedCell) {
   const ungrounded = fmExtra.search_enabled
     ? citations.filter((u) => !observedUrls.includes(u))
     : [];
+  const findings = normalizeFindings(meta.findings ?? meta.output?.findings);
 
   return {
     session_id: String(atif.session_id || ""),
     run_id: runId,
     cell,
-    mode: String(meta.mode ?? fmExtra.mode ?? "live-gateway"),
+    mode,
     status,
     verdict,
+    live,
+    schema_valid: schemaValid,
+    complete: schemaValid && verdict !== "error",
     score,
     confidence,
     model: String(atif.agent?.model_name ?? "model-a"),
@@ -67,6 +102,7 @@ export function validateCellAtif(atif, expectedRunId, expectedCell) {
       completion_tokens: Number(atif.final_metrics?.total_completion_tokens) || 0,
     },
     summary: String(finalStep.message ?? ""),
+    findings,
     output: meta.output ?? null,
     observed_urls: observedUrls,
     citations,
@@ -76,14 +112,17 @@ export function validateCellAtif(atif, expectedRunId, expectedCell) {
 }
 
 /**
- * Compute statistical judge consensus across cell ATIF states (mean, spread, quorum, 3-way verdict).
+ * Compute statistical judge consensus across cell ATIF states (mean, spread, quorum, fail-safe verdict).
  * @param {Array<ReturnType<typeof validateCellAtif>>} cells
  * @param {{ approveThreshold?: number, maxSpread?: number }} [opts]
  */
 export function aggregateJudgeScores(cells, opts = {}) {
   const approveThreshold = opts.approveThreshold ?? 0.7;
   const maxSpread = opts.maxSpread ?? 0.35;
-  const dryCount = cells.filter((c) => c.verdict === "DRY_RUN").length;
+  const dryCount = cells.filter((c) => !c.live).length;
+  const schemaInvalidCells = cells.filter((c) => !c.schema_valid).length;
+  const hasError = cells.some((c) => c.verdict === "error");
+  const hasNeedsReview = cells.some((c) => c.verdict === "needs_review");
   const totalWeight = cells.reduce((acc, c) => acc + Math.max(0.1, c.confidence), 0);
   const meanScore = Number(
     (cells.reduce((acc, c) => acc + c.score * Math.max(0.1, c.confidence), 0) / totalWeight).toFixed(4),
@@ -94,13 +133,16 @@ export function aggregateJudgeScores(cells, opts = {}) {
   const spread = Number((maxScore - minScore).toFixed(4));
   const ungroundedCount = cells.reduce((acc, c) => acc + c.ungrounded_citations.length, 0);
 
-  let verdict = "REJECT";
+  /** @type {"approve" | "reject" | "needs_review" | "error"} */
+  let verdict = "reject";
   if (dryCount === cells.length) {
-    verdict = "DRY_RUN";
-  } else if (spread > maxSpread || ungroundedCount > 0) {
-    verdict = "NEEDS_REVIEW";
+    verdict = "needs_review";
+  } else if (hasError) {
+    verdict = "error";
+  } else if (schemaInvalidCells > 0 || hasNeedsReview || spread > maxSpread || ungroundedCount > 0) {
+    verdict = "needs_review";
   } else if (meanScore >= approveThreshold) {
-    verdict = "APPROVE";
+    verdict = "approve";
   }
 
   return {
@@ -112,19 +154,22 @@ export function aggregateJudgeScores(cells, opts = {}) {
     approve_threshold: approveThreshold,
     max_spread: maxSpread,
     ungrounded_citations: ungroundedCount,
+    schema_invalid_cells: schemaInvalidCells,
   };
 }
 
 /**
  * Collect child ATIF-v1.8 trajectories, compute statistical consensus, optionally run an
- * agentic synthesis pass over the cell findings, and emit conclusion.json + aggregate ATIF-v1.8.
- * @param {{ items: string[], useCase: string, target?: string, runId: string, transport: string, requireLive?: boolean, approveThreshold?: number, maxSpread?: number, reducePrompt?: string, model?: string, piThinking?: string, piBin?: string, priorityClass?: string, clientName?: string, gatewayUrl?: string, gatewayToken?: string, gatewayOidcAudience?: string, timeoutMs?: number, outDir: string, actOutFile?: string, oidcArtifact?: { mode: "oidc-http" | "oidc-pages", baseUrl: string, prefix: string, audience?: string, jwt?: string }, s3?: { endpoint: string, bucket: string, region: string, accessKey: string, secretKey: string, prefix: string }, fetchImpl?: typeof fetch, sleep?: (ms: number) => Promise<void> }} opts
+ * agentic synthesis pass over the cell findings, and emit schema-validated conclusion.json
+ * + aggregate ATIF-v1.8.
+ * @param {{ items: string[], useCase: string, target?: string, runId: string, transport: string, dataBoundary?: string, requireLive?: boolean, approveThreshold?: number, maxSpread?: number, reducePrompt?: string, model?: string, piThinking?: string, piBin?: string, clientName?: string, gatewayUrl?: string, gatewayToken?: string, gatewayOidcAudience?: string, timeoutMs?: number, outDir: string, actOutFile?: string, actConclusionFile?: string, oidcArtifact?: { mode: "oidc-http" | "oidc-pages", baseUrl: string, prefix: string, audience?: string, jwt?: string }, s3?: { endpoint: string, bucket: string, region: string, accessKey: string, secretKey: string, prefix: string }, fetchImpl?: typeof fetch, sleep?: (ms: number) => Promise<void> }} opts
  */
 export async function reduceMapReduce(opts) {
   if (!Array.isArray(opts.items) || opts.items.length === 0) {
     throw new Error("items must be a non-empty array.");
   }
   const runId = sanitizeCellId(opts.runId);
+  const dataBoundary = normalizeDataBoundary(opts.dataBoundary);
   const runDir = path.join(opts.outDir, runId);
   const cellsDir = path.join(runDir, "cells");
   fs.mkdirSync(cellsDir, { recursive: true });
@@ -178,22 +223,23 @@ export async function reduceMapReduce(opts) {
     cells.push(validateCellAtif(parsed, runId, cell));
   }
 
-  const dryCount = cells.filter((c) => c.verdict === "DRY_RUN").length;
+  const dryCount = cells.filter((c) => !c.live).length;
   if (opts.requireLive && dryCount > 0) {
-    throw new Error(`require_live=true rejected ${dryCount} offline DRY_RUN cell trajectory(ies).`);
+    throw new Error(`require_live=true rejected ${dryCount} offline dry-run cell trajectory(ies).`);
   }
   if (dryCount > 0 && dryCount < cells.length) {
-    throw new Error(`Mixed offline DRY_RUN (${dryCount}) and live trajectories are not allowed.`);
+    throw new Error(`Mixed offline dry-run (${dryCount}) and live trajectories are not allowed.`);
   }
 
+  const live = dryCount === 0;
   const stats = aggregateJudgeScores(cells, {
     approveThreshold: opts.approveThreshold,
     maxSpread: opts.maxSpread,
   });
-  const verdict = stats.verdict;
+  let verdict = stats.verdict;
   const now = new Date().toISOString();
 
-  /** @type {{ mode: string, summary: string, verdict: string, output: any, citations: string[] } | null} */
+  /** @type {{ mode: "live-pi" | "offline-dry-run", summary: string, verdict: "approve" | "reject" | "needs_review" | "error", findings: Array<{ severity: "info" | "warning" | "error", message: string, file?: string, line?: number, source_url?: string }>, output: any, citations: string[], schema_valid: boolean } | null} */
   let synthesis = null;
   const reducePrompt = String(opts.reducePrompt ?? "").trim();
   if (reducePrompt) {
@@ -203,10 +249,17 @@ export async function reduceMapReduce(opts) {
     if (!opts.gatewayUrl) {
       synthesis = {
         mode: "offline-dry-run",
-        verdict: "DRY_RUN",
+        verdict: "needs_review",
         summary: `Offline dry-run synthesis across ${cells.length} cell(s) for use_case=${opts.useCase}.`,
-        output: { verdict: "DRY_RUN", cell_count: cells.length },
+        findings: [
+          {
+            severity: "info",
+            message: `Deterministic offline dry-run synthesis across ${cells.length} cell(s); live synthesis skipped.`,
+          },
+        ],
+        output: { verdict: "needs_review", live: false, cell_count: cells.length },
         citations: [],
+        schema_valid: true,
       };
     } else {
       const model = opts.model || cells[0]?.model || "model-a";
@@ -217,6 +270,7 @@ export async function reduceMapReduce(opts) {
         `Synthesize findings across ${cells.length} map cells for use_case="${opts.useCase}"${opts.target ? ` (target: ${opts.target})` : ""}.`,
         `Instructions: ${reducePrompt}`,
         `Cell findings:\n${digest}`,
+        'Respond with a single JSON object: {"verdict":"approve|reject|needs_review|error","summary":"...","findings":[{"severity":"info|warning|error","message":"..."}],"score":0.0,"confidence":0.0}.',
       ].join("\n\n");
       const res = await runPiCell({
         gatewayUrl: opts.gatewayUrl,
@@ -224,7 +278,6 @@ export async function reduceMapReduce(opts) {
         oidcAudience: opts.gatewayOidcAudience,
         model,
         prompt: fullPrompt,
-        priorityClass: opts.priorityClass,
         clientName: opts.clientName,
         piTools: "none",
         piThinking: opts.piThinking || "low",
@@ -237,11 +290,30 @@ export async function reduceMapReduce(opts) {
         mode: "live-pi",
         verdict: judged.verdict,
         summary: judged.summary,
+        findings: judged.findings,
         output: judged.output,
         citations: judged.citations,
+        schema_valid: judged.schemaValid,
       };
+      if (!judged.schemaValid && verdict === "approve") {
+        verdict = "needs_review";
+      }
     }
   }
+
+  const complete =
+    cells.length === opts.items.length &&
+    cells.every((c) => c.status === "ok" && c.verdict !== "error" && c.schema_valid) &&
+    (!synthesis || synthesis.schema_valid);
+
+  const findings = [
+    ...cells.flatMap((c) => c.findings.map((f) => ({ cell: c.cell, ...f }))),
+    ...(synthesis ? synthesis.findings.map((f) => ({ cell: "synthesis", ...f })) : []),
+  ];
+
+  const summary =
+    synthesis?.summary ||
+    `Reduced ${cells.length}/${opts.items.length} cells for use_case=${opts.useCase}: verdict=${verdict}, mean_score=${stats.mean_score}, spread=${stats.spread}, live=${live}.`;
 
   const conclusion = {
     schema_version: "foundry-map-reduce-conclusion-v1",
@@ -250,8 +322,13 @@ export async function reduceMapReduce(opts) {
     target: opts.target || "",
     transport: opts.transport,
     verdict,
-    stats,
+    summary,
+    findings,
+    complete,
+    live,
+    data_boundary: dataBoundary,
     cell_count: cells.length,
+    stats,
     cells,
     ...(synthesis ? { synthesis } : {}),
     timestamp: now,
@@ -277,6 +354,8 @@ export async function reduceMapReduce(opts) {
         cell: c.cell,
         child_session_id: c.session_id,
         verdict: c.verdict,
+        live: c.live,
+        schema_valid: c.schema_valid,
         score: c.score,
         retries: c.retries,
         preempted: c.preempted,
@@ -286,8 +365,8 @@ export async function reduceMapReduce(opts) {
       step_id: cells.length + 2,
       timestamp: now,
       source: "agent",
-      message: `Reduce aggregated ${cells.length}/${opts.items.length} ATIF trajectories: mean_score=${stats.mean_score}, spread=${stats.spread}, verdict=${verdict}.`,
-      extra: { stage: "reduce", verdict, stats, transport: opts.transport },
+      message: `Reduce aggregated ${cells.length}/${opts.items.length} ATIF trajectories: mean_score=${stats.mean_score}, spread=${stats.spread}, verdict=${verdict}, live=${live}.`,
+      extra: { stage: "reduce", verdict, complete, live, data_boundary: dataBoundary, stats, transport: opts.transport },
     },
   ];
   if (synthesis) {
@@ -296,7 +375,13 @@ export async function reduceMapReduce(opts) {
       timestamp: new Date().toISOString(),
       source: "agent",
       message: synthesis.summary,
-      extra: { stage: "synthesize", mode: synthesis.mode, verdict: synthesis.verdict, output: synthesis.output },
+      extra: {
+        stage: "synthesize",
+        mode: synthesis.mode,
+        verdict: synthesis.verdict,
+        schema_valid: synthesis.schema_valid,
+        output: synthesis.output,
+      },
     });
   }
   const atif = {
@@ -304,7 +389,7 @@ export async function reduceMapReduce(opts) {
     session_id: `map-reduce-${runId}`,
     agent: {
       name: "foundry-map-reduce",
-      version: "0.3.0",
+      version: "0.4.0",
       model_name: cells[0]?.model || "model-a",
     },
     steps: atifSteps,
@@ -313,7 +398,7 @@ export async function reduceMapReduce(opts) {
       total_prompt_tokens: totalPromptTokens,
       total_completion_tokens: totalCompletionTokens,
       total_cost_usd: 0,
-      extra: stats,
+      extra: { ...stats, complete, live, data_boundary: dataBoundary },
     },
   };
 
@@ -321,12 +406,19 @@ export async function reduceMapReduce(opts) {
   const atifPath = path.join(runDir, "atif.json");
   const conclusionBody = `${JSON.stringify(conclusion, null, 2)}\n`;
   const atifBody = `${JSON.stringify(atif, null, 2)}\n`;
+  const conclusionSha256 = crypto.createHash("sha256").update(conclusionBody).digest("hex");
+  const conclusionArtifactName = `foundry-conclusion-${sanitizeCellId(opts.useCase)}-${runId}`;
+
   fs.writeFileSync(conclusionPath, conclusionBody);
   fs.writeFileSync(atifPath, atifBody);
 
   if (opts.actOutFile) {
     fs.mkdirSync(path.dirname(opts.actOutFile), { recursive: true });
     fs.writeFileSync(opts.actOutFile, atifBody);
+  }
+  if (opts.actConclusionFile) {
+    fs.mkdirSync(path.dirname(opts.actConclusionFile), { recursive: true });
+    fs.writeFileSync(opts.actConclusionFile, conclusionBody);
   }
 
   if (isOidc && opts.oidcArtifact) {
@@ -372,7 +464,19 @@ export async function reduceMapReduce(opts) {
     }
   }
 
-  return { verdict, stats, conclusion, atif, conclusionPath, atifPath };
+  return {
+    verdict,
+    complete,
+    live,
+    dataBoundary,
+    conclusionArtifactName,
+    conclusionSha256,
+    stats,
+    conclusion,
+    atif,
+    conclusionPath,
+    atifPath,
+  };
 }
 
 /** @param {NodeJS.ProcessEnv} [env] */
@@ -380,15 +484,19 @@ export async function runCli(env = process.env) {
   const items = JSON.parse(env.INPUT_ITEMS_JSON || "[]");
   const transport = String(env.INPUT_TRANSPORT || "shared-disk").toLowerCase();
   const artifactBaseUrl = env.INPUT_ARTIFACT_URL || env.FOUNDRY_ARTIFACT_URL || "";
+  const dryRun = String(env.INPUT_DRY_RUN ?? "false").toLowerCase() === "true";
   const isOidc = transport === "oidc-http" || transport === "oidc-pages";
-  const actOutFile = env.ACT_OUT_DIR ? path.join(env.ACT_OUT_DIR, "map-reduce", "atif.json") : undefined;
-  const apiKey = env.INPUT_OPENAI_API_KEY || env.INPUT_GATEWAY_TOKEN || env.OPENAI_API_KEY || "";
-  const baseUrl =
-    env.INPUT_OPENAI_BASE_URL ||
-    env.INPUT_GATEWAY_URL ||
-    env.OPENAI_BASE_URL ||
-    env.AI_GATEWAY_URL ||
-    (apiKey ? "https://api.openai.com/v1" : "");
+  const actFlowDir = env.ACT_OUT_DIR ? path.join(env.ACT_OUT_DIR, env.ACT_FLOW_NAME || "map-reduce") : undefined;
+  const actOutFile = actFlowDir ? path.join(actFlowDir, "atif.json") : undefined;
+  const actConclusionFile = actFlowDir ? path.join(actFlowDir, "conclusion.json") : undefined;
+  const apiKey = dryRun ? "" : env.INPUT_OPENAI_API_KEY || env.INPUT_GATEWAY_TOKEN || env.OPENAI_API_KEY || "";
+  const baseUrl = dryRun
+    ? ""
+    : env.INPUT_OPENAI_BASE_URL ||
+      env.INPUT_GATEWAY_URL ||
+      env.OPENAI_BASE_URL ||
+      env.AI_GATEWAY_URL ||
+      (apiKey ? "https://api.openai.com/v1" : "");
 
   const res = await reduceMapReduce({
     items,
@@ -396,20 +504,21 @@ export async function runCli(env = process.env) {
     target: env.INPUT_TARGET || "",
     runId: env.INPUT_RUN_ID || env.GITHUB_RUN_ID || "local-run",
     transport,
-    requireLive: String(env.INPUT_REQUIRE_LIVE ?? "false").toLowerCase() === "true",
+    dataBoundary: env.INPUT_DATA_BOUNDARY || "public",
+    requireLive: !dryRun && String(env.INPUT_REQUIRE_LIVE ?? "false").toLowerCase() === "true",
     approveThreshold: env.INPUT_APPROVE_THRESHOLD ? Number(env.INPUT_APPROVE_THRESHOLD) : undefined,
     maxSpread: env.INPUT_MAX_SPREAD ? Number(env.INPUT_MAX_SPREAD) : undefined,
     reducePrompt: env.INPUT_REDUCE_PROMPT || "",
     model: env.INPUT_MODEL || "",
     piThinking: env.INPUT_PI_THINKING || "low",
     piBin: env.INPUT_PI_BIN || "pi",
-    priorityClass: env.INPUT_PRIORITY_CLASS || "actions-medium",
     clientName: env.INPUT_CLIENT_NAME || "",
     gatewayUrl: baseUrl,
     gatewayToken: apiKey,
     gatewayOidcAudience: env.INPUT_GATEWAY_OIDC_AUDIENCE || "",
     outDir: env.INPUT_OUT_DIR || env.ACT_OUT_DIR || ".foundry-out",
     actOutFile,
+    actConclusionFile,
     oidcArtifact: isOidc
       ? {
           mode: /** @type {"oidc-http" | "oidc-pages"} */ (transport),
@@ -434,6 +543,11 @@ export async function runCli(env = process.env) {
   if (env.GITHUB_OUTPUT) {
     const out = [
       `verdict=${res.verdict}`,
+      `complete=${res.complete}`,
+      `live=${res.live}`,
+      `data_boundary=${res.dataBoundary}`,
+      `conclusion_artifact_name=${res.conclusionArtifactName}`,
+      `conclusion_sha256=${res.conclusionSha256}`,
       `mean_score=${res.stats.mean_score}`,
       `spread=${res.stats.spread}`,
       `atif_path=${res.atifPath}`,
@@ -441,7 +555,9 @@ export async function runCli(env = process.env) {
     ].join("\n");
     fs.appendFileSync(env.GITHUB_OUTPUT, `${out}\n`);
   }
-  console.log(`OK: Reduced ${items.length} ATIF trajectories -> verdict=${res.verdict} mean_score=${res.stats.mean_score} spread=${res.stats.spread}`);
+  console.log(
+    `OK: Reduced ${items.length} ATIF trajectories -> verdict=${res.verdict} complete=${res.complete} live=${res.live} data_boundary=${res.dataBoundary} conclusion_sha256=${res.conclusionSha256.slice(0, 12)}...`,
+  );
   return res;
 }
 

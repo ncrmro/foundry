@@ -1,0 +1,100 @@
+name: Deep Research, Adversarial Review & Implementation Eval
+
+# Zero-bespoke-code 3-stage declarative DAG chaining Foundry's reusable `map-reduce.yaml`:
+#   1. `deep_research`: agentic planner (`plan_prompt`) decomposes the topic, fans out cells, and synthesizes findings
+#   2. `adversarial_review`: independent red-team cells attack assumptions, security boundaries, and edge cases
+#   3. `adversarial_impl_eval`: compares baseline vs. adversarial-hardened implementation arms
+# Every stage is 100% write-credential-free and emits schema-validated `conclusion.json` + ATIF-v1.8.
+on:
+  workflow_dispatch:
+    inputs:
+      topic:
+        description: "Research question or architecture proposal to investigate"
+        required: false
+        type: string
+        default: "Should CI agent jobs exchange strict JSON-schema artifacts over standard artifact upload?"
+      target:
+        description: "Target spec or repository path under evaluation"
+        required: false
+        type: string
+        default: "docs/usecases/USC-0017-composable-dag-matrix-reduce.md"
+      model:
+        description: "AI Gateway model ID"
+        required: false
+        type: string
+        default: "model-a"
+      max_parallel:
+        description: "Maximum concurrent matrix cells per stage (1-16)"
+        required: false
+        type: string
+        default: "3"
+      data_boundary:
+        description: "Data classification boundary (public | internal | restricted)"
+        required: false
+        type: string
+        default: "public"
+      enable_search:
+        description: "Enable grounded DuckDuckGo MCP search during live deep_research"
+        required: false
+        type: boolean
+        default: false
+      dry_run:
+        description: "Run deterministic offline dry-run across all three stages"
+        required: false
+        type: boolean
+        default: true
+      runner:
+        description: "Runner label override"
+        required: false
+        type: string
+        default: ""
+
+jobs:
+  deep_research:
+    uses: ncrmro/foundry/.forgejo/workflows/map-reduce.yaml@main
+    with:
+      use_case: deep-research
+      target: ${{ inputs.target || 'docs/usecases/USC-0017-composable-dag-matrix-reduce.md' }}
+      plan_prompt: "Decompose this research topic into 3 non-overlapping investigation areas: ${{ inputs.topic }}"
+      max_items: "3"
+      max_parallel: ${{ inputs.max_parallel || '3' }}
+      prompt: "Conduct grounded technical research for topic: ${{ inputs.topic }}. Emit strict JSON matching schemas/agent-cell-output.schema.json."
+      reduce_prompt: "Synthesize the research areas into one concise technical recommendation with explicit trade-offs."
+      model: ${{ inputs.model || 'model-a' }}
+      data_boundary: ${{ inputs.data_boundary || 'public' }}
+      enable_search: ${{ inputs.enable_search == true || inputs.enable_search == 'true' }}
+      dry_run: ${{ inputs.dry_run != false && inputs.dry_run != 'false' }}
+      run_id: "${{ github.run_id || 'local' }}-research"
+      runner: ${{ inputs.runner || vars.CI_RUNNER || 'self-hosted' }}
+
+  adversarial_review:
+    needs: [deep_research]
+    uses: ncrmro/foundry/.forgejo/workflows/map-reduce.yaml@main
+    with:
+      use_case: adversarial-review
+      target: ${{ inputs.target || 'docs/usecases/USC-0017-composable-dag-matrix-reduce.md' }}
+      items: '["security-adversary","architecture-skeptic","spec-auditor"]'
+      max_parallel: ${{ inputs.max_parallel || '3' }}
+      prompt: "Adversarially critique the research recommendation (prior verdict=${{ needs.deep_research.outputs.verdict }}, sha256=${{ needs.deep_research.outputs.conclusion_sha256 }}). Identify failure modes, credential leaks, and spec violations in strict JSON."
+      reduce_prompt: "Aggregate blocking adversarial findings and decide whether the proposal is safe to implement."
+      model: ${{ inputs.model || 'model-a' }}
+      data_boundary: ${{ needs.deep_research.outputs.data_boundary }}
+      dry_run: ${{ inputs.dry_run != false && inputs.dry_run != 'false' }}
+      run_id: "${{ github.run_id || 'local' }}-adv-review"
+      runner: ${{ inputs.runner || vars.CI_RUNNER || 'self-hosted' }}
+
+  adversarial_impl_eval:
+    needs: [adversarial_review]
+    uses: ncrmro/foundry/.forgejo/workflows/map-reduce.yaml@main
+    with:
+      use_case: adversarial-impl-eval
+      target: ${{ inputs.target || 'docs/usecases/USC-0017-composable-dag-matrix-reduce.md' }}
+      items: '["impl-arm-baseline","impl-arm-adversarial"]'
+      max_parallel: "2"
+      prompt: "Evaluate implementation arm compliance against the adversarial review findings (review verdict=${{ needs.adversarial_review.outputs.verdict }}, sha256=${{ needs.adversarial_review.outputs.conclusion_sha256 }}). Return strict JSON."
+      reduce_prompt: "Compare baseline vs. adversarial-hardened implementation arms and produce the final fail-safe verdict."
+      model: ${{ inputs.model || 'model-a' }}
+      data_boundary: ${{ needs.adversarial_review.outputs.data_boundary }}
+      dry_run: ${{ inputs.dry_run != false && inputs.dry_run != 'false' }}
+      run_id: "${{ github.run_id || 'local' }}-adv-eval"
+      runner: ${{ inputs.runner || vars.CI_RUNNER || 'self-hosted' }}

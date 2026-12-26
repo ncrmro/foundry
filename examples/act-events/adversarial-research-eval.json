@@ -1,0 +1,10 @@
+{
+  "inputs": {
+    "topic": "Should CI agent jobs exchange strict JSON-schema artifacts over standard artifact upload?",
+    "target": "docs/usecases/USC-0017-composable-dag-matrix-reduce.md",
+    "model": "model-a",
+    "max_parallel": "2",
+    "data_boundary": "public",
+    "dry_run": true
+  }
+}

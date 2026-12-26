@@ -1,5 +1,12 @@
 name: Foundry Map-Reduce
 
+# Write-credential-free reusable map-reduce workflow layered on top of Foundry's
+# single-cell `agent.yaml` / `actions/agent-cell` JSON-schema contract.
+# Emits schema-validated `conclusion.json` (`schemas/map-reduce-conclusion.schema.json`)
+# alongside ATIF-v1.8, uploads `conclusion.json` via standard Forgejo artifact upload,
+# and caps fan-out concurrency via `max_parallel` (default 4).
+# Spark/DGX inference priority is derived server-side at the AI Gateway from verified
+# OIDC claims (`event_name`, `workflow_ref`) rather than a client-supplied header.
 on:
   workflow_call:
     inputs:
@@ -27,6 +34,11 @@ on:
         required: false
         type: string
         default: "6"
+      max_parallel:
+        description: "Maximum concurrent matrix cells (integer 1-16, default 4)"
+        required: false
+        type: string
+        default: "4"
       prompt:
         description: "Prompt text forwarded to each agent cell"
         required: false
@@ -53,17 +65,27 @@ on:
         type: string
         default: "low"
       priority_class:
-        description: "Queue priority header (interactive-high | actions-medium | batch-deferrable | evals-low)"
+        description: "Deprecated no-op: inference priority is derived server-side at the AI Gateway from verified OIDC claims (event_name, workflow_ref)"
         required: false
         type: string
-        default: "actions-medium"
+        default: ""
       client_name:
         description: "Optional Client-Name header (e.g. evals for dry-run benchmarks)"
         required: false
         type: string
         default: ""
+      data_boundary:
+        description: "Data classification boundary (public | internal | restricted)"
+        required: false
+        type: string
+        default: "public"
       require_live:
-        description: "Fail closed if no AI Gateway URL is configured or any cell returns DRY_RUN"
+        description: "Fail closed if no AI Gateway URL is configured or any cell ran with live=false"
+        required: false
+        type: boolean
+        default: false
+      dry_run:
+        description: "Force deterministic offline dry-run across plan, map, and reduce (overrides gateway_url and require_live)"
         required: false
         type: boolean
         default: false
@@ -87,6 +109,11 @@ on:
         required: false
         type: string
         default: "auto"
+      run_id:
+        description: "Optional correlation run ID override (useful when chaining multiple map-reduce jobs in one workflow)"
+        required: false
+        type: string
+        default: ""
       s3_prefix:
         description: "Optional artifact prefix override (jailed to runs/<repo>/)"
         required: false
@@ -99,8 +126,23 @@ on:
         default: ""
     outputs:
       verdict:
-        description: "Aggregate map-reduce verdict (APPROVE | REJECT | DRY_RUN)"
+        description: "Fail-safe aggregate verdict (approve | reject | needs_review | error)"
         value: ${{ jobs.reduce.outputs.verdict }}
+      complete:
+        description: "True iff all planned cells succeeded with schema-valid non-error output"
+        value: ${{ jobs.reduce.outputs.complete }}
+      live:
+        description: "True iff all cells ran against a live AI Gateway (false on dry-run)"
+        value: ${{ jobs.reduce.outputs.live }}
+      data_boundary:
+        description: "Validated data classification boundary (public | internal | restricted)"
+        value: ${{ jobs.reduce.outputs.data_boundary }}
+      conclusion_artifact_name:
+        description: "Standard artifact name for uploaded conclusion.json"
+        value: ${{ jobs.reduce.outputs.conclusion_artifact_name }}
+      conclusion_sha256:
+        description: "Immutable 64-hex SHA-256 digest of conclusion.json"
+        value: ${{ jobs.reduce.outputs.conclusion_sha256 }}
       run_id:
         description: "Sanitized correlation run ID"
         value: ${{ jobs.plan.outputs.run_id }}
@@ -132,6 +174,14 @@ on:
         description: "Optional synthesis prompt for an agentic reduce pass"
         required: false
         default: ""
+      max_parallel:
+        description: "Maximum concurrent matrix cells (integer 1-16, default 4)"
+        required: false
+        default: "4"
+      data_boundary:
+        description: "Data classification boundary (public | internal | restricted)"
+        required: false
+        default: "public"
       model:
         description: "Model ID"
         required: false
@@ -152,6 +202,11 @@ on:
         description: "Runner label override"
         required: false
         default: ""
+      dry_run:
+        description: "Force offline dry-run across plan, map, and reduce"
+        required: false
+        type: boolean
+        default: false
 
 jobs:
   plan:
@@ -162,6 +217,8 @@ jobs:
       run_id: ${{ steps.plan.outputs.run_id }}
       transport: ${{ steps.plan.outputs.transport }}
       s3_prefix: ${{ steps.plan.outputs.s3_prefix }}
+      max_parallel: ${{ steps.plan.outputs.max_parallel }}
+      data_boundary: ${{ steps.plan.outputs.data_boundary }}
     steps:
       - id: plan
         uses: ncrmro/foundry/actions/map-reduce/plan@main
@@ -170,15 +227,17 @@ jobs:
           plan_prompt: ${{ inputs.plan_prompt || '' }}
           target: ${{ inputs.target || '' }}
           max_items: ${{ inputs.max_items || '6' }}
+          max_parallel: ${{ inputs.max_parallel || '4' }}
+          data_boundary: ${{ inputs.data_boundary || 'public' }}
           model: ${{ inputs.model || 'model-a' }}
           pi_thinking: ${{ inputs.pi_thinking || 'low' }}
-          priority_class: ${{ inputs.priority_class || 'actions-medium' }}
           client_name: ${{ inputs.client_name || '' }}
-          require_live: ${{ inputs.require_live == true && 'true' || 'false' }}
+          require_live: ${{ (inputs.require_live == true || inputs.require_live == 'true') && 'true' || 'false' }}
+          dry_run: ${{ (inputs.dry_run == true || inputs.dry_run == 'true') && 'true' || 'false' }}
           gateway_url: ${{ inputs.gateway_url || vars.AI_GATEWAY_URL || '' }}
           use_case: ${{ inputs.use_case || 'persona-review' }}
           repository: ${{ github.repository || 'local/foundry' }}
-          run_id: ${{ github.run_id || 'local-run' }}
+          run_id: ${{ inputs.run_id || github.run_id || 'local-run' }}
           artifact_transport: ${{ inputs.artifact_transport || 'auto' }}
           artifact_url: ${{ inputs.artifact_url || vars.FOUNDRY_ARTIFACT_URL || '' }}
           s3_prefix: ${{ inputs.s3_prefix || '' }}
@@ -189,6 +248,7 @@ jobs:
     enable-openid-connect: true
     strategy:
       fail-fast: false
+      max-parallel: ${{ fromJSON(needs.plan.outputs.max_parallel) }}
       matrix:
         cell: ${{ fromJSON(needs.plan.outputs.items_json) }}
     steps:
@@ -202,10 +262,11 @@ jobs:
           model: ${{ inputs.model || 'model-a' }}
           pi_tools: ${{ inputs.pi_tools || '' }}
           pi_thinking: ${{ inputs.pi_thinking || 'low' }}
-          priority_class: ${{ inputs.priority_class || 'actions-medium' }}
           client_name: ${{ inputs.client_name || '' }}
-          require_live: ${{ inputs.require_live == true && 'true' || 'false' }}
-          enable_search: ${{ inputs.enable_search == true && 'true' || 'false' }}
+          data_boundary: ${{ needs.plan.outputs.data_boundary }}
+          require_live: ${{ (inputs.require_live == true || inputs.require_live == 'true') && 'true' || 'false' }}
+          dry_run: ${{ (inputs.dry_run == true || inputs.dry_run == 'true') && 'true' || 'false' }}
+          enable_search: ${{ (inputs.enable_search == true || inputs.enable_search == 'true') && 'true' || 'false' }}
           ddg_mcp_url: ${{ vars.DUCKDUCKGO_MCP_URL || '' }}
           gateway_url: ${{ inputs.gateway_url || vars.AI_GATEWAY_URL || '' }}
           artifact_transport: ${{ needs.plan.outputs.transport }}
@@ -220,6 +281,11 @@ jobs:
     enable-openid-connect: true
     outputs:
       verdict: ${{ steps.reduce.outputs.verdict }}
+      complete: ${{ steps.reduce.outputs.complete }}
+      live: ${{ steps.reduce.outputs.live }}
+      data_boundary: ${{ steps.reduce.outputs.data_boundary }}
+      conclusion_artifact_name: ${{ steps.reduce.outputs.conclusion_artifact_name }}
+      conclusion_sha256: ${{ steps.reduce.outputs.conclusion_sha256 }}
     steps:
       - id: reduce
         uses: ncrmro/foundry/actions/map-reduce/reduce@main
@@ -229,12 +295,21 @@ jobs:
           target: ${{ inputs.target || '' }}
           run_id: ${{ needs.plan.outputs.run_id }}
           transport: ${{ needs.plan.outputs.transport }}
-          require_live: ${{ inputs.require_live == true && 'true' || 'false' }}
+          data_boundary: ${{ needs.plan.outputs.data_boundary }}
+          require_live: ${{ (inputs.require_live == true || inputs.require_live == 'true') && 'true' || 'false' }}
+          dry_run: ${{ (inputs.dry_run == true || inputs.dry_run == 'true') && 'true' || 'false' }}
           reduce_prompt: ${{ inputs.reduce_prompt || '' }}
           model: ${{ inputs.model || 'model-a' }}
           pi_thinking: ${{ inputs.pi_thinking || 'low' }}
-          priority_class: ${{ inputs.priority_class || 'actions-medium' }}
           client_name: ${{ inputs.client_name || '' }}
           gateway_url: ${{ inputs.gateway_url || vars.AI_GATEWAY_URL || '' }}
           artifact_url: ${{ inputs.artifact_url || vars.FOUNDRY_ARTIFACT_URL || '' }}
           s3_prefix: ${{ needs.plan.outputs.s3_prefix }}
+      - name: Upload conclusion artifact
+        if: ${{ env.ACT != 'true' }}
+        uses: https://data.forgejo.org/forgejo/upload-artifact@16871d9e8cfcf27ff31822cac382bbb5450f1e1e
+        with:
+          name: ${{ steps.reduce.outputs.conclusion_artifact_name }}
+          path: ${{ steps.reduce.outputs.conclusion_path }}
+          compression-level: 0
+          if-no-files-found: error

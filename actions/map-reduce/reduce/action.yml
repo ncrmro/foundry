@@ -1,5 +1,5 @@
 name: Foundry Map-Reduce Reduce
-description: Collect and validate all map cell receipts, emit ATIF-v1.8 + conclusion.json, and fail closed on missing receipts or upload errors.
+description: Collect and validate all map cell receipts, emit schema-validated conclusion.json + ATIF-v1.8, compute conclusion_sha256, and fail closed on missing receipts or upload errors.
 
 inputs:
   items_json:
@@ -20,16 +20,24 @@ inputs:
     description: "Resolved transport (oidc-http, oidc-pages, s3-raw, or shared-disk)"
     required: false
     default: "shared-disk"
+  data_boundary:
+    description: "Data classification boundary (public | internal | restricted)"
+    required: false
+    default: "public"
   require_live:
-    description: "Fail closed if any cell receipt is offline DRY_RUN"
+    description: "Fail closed if any cell receipt ran in offline dry-run mode (live=false)"
+    required: false
+    default: "false"
+  dry_run:
+    description: "Force deterministic offline dry-run synthesis (ignores gateway_url and require_live)"
     required: false
     default: "false"
   approve_threshold:
-    description: "Minimum weighted mean score (0..1) for APPROVE (default 0.70)"
+    description: "Minimum weighted mean score (0..1) for approve (default 0.70)"
     required: false
     default: "0.70"
   max_spread:
-    description: "Maximum score spread (max - min) before flagging NEEDS_REVIEW (default 0.35)"
+    description: "Maximum score spread (max - min) before flagging needs_review (default 0.35)"
     required: false
     default: "0.35"
   reduce_prompt:
@@ -48,10 +56,6 @@ inputs:
     description: "Optional path to pi binary (default: pi)"
     required: false
     default: "pi"
-  priority_class:
-    description: "Queue priority header for agentic synthesis"
-    required: false
-    default: "actions-medium"
   client_name:
     description: "Optional Client-Name header for agentic synthesis"
     required: false
@@ -115,8 +119,23 @@ inputs:
 
 outputs:
   verdict:
-    description: "Aggregate verdict (APPROVE | REJECT | DRY_RUN)"
+    description: "Fail-safe aggregate verdict (approve | reject | needs_review | error)"
     value: ${{ steps.run.outputs.verdict }}
+  complete:
+    description: "True iff all planned cells succeeded with schema-valid non-error output"
+    value: ${{ steps.run.outputs.complete }}
+  live:
+    description: "True iff all cells ran against a live AI Gateway (false on dry-run)"
+    value: ${{ steps.run.outputs.live }}
+  data_boundary:
+    description: "Validated data classification boundary (public | internal | restricted)"
+    value: ${{ steps.run.outputs.data_boundary }}
+  conclusion_artifact_name:
+    description: "Standard artifact name for uploaded conclusion.json"
+    value: ${{ steps.run.outputs.conclusion_artifact_name }}
+  conclusion_sha256:
+    description: "Immutable 64-hex SHA-256 digest of conclusion.json"
+    value: ${{ steps.run.outputs.conclusion_sha256 }}
   atif_path:
     description: "Local path to emitted ATIF-v1.8 JSON"
     value: ${{ steps.run.outputs.atif_path }}
@@ -135,14 +154,15 @@ runs:
         INPUT_TARGET: ${{ inputs.target }}
         INPUT_RUN_ID: ${{ inputs.run_id }}
         INPUT_TRANSPORT: ${{ inputs.transport }}
+        INPUT_DATA_BOUNDARY: ${{ inputs.data_boundary }}
         INPUT_REQUIRE_LIVE: ${{ inputs.require_live }}
+        INPUT_DRY_RUN: ${{ inputs.dry_run }}
         INPUT_APPROVE_THRESHOLD: ${{ inputs.approve_threshold }}
         INPUT_MAX_SPREAD: ${{ inputs.max_spread }}
         INPUT_REDUCE_PROMPT: ${{ inputs.reduce_prompt }}
         INPUT_MODEL: ${{ inputs.model }}
         INPUT_PI_THINKING: ${{ inputs.pi_thinking }}
         INPUT_PI_BIN: ${{ inputs.pi_bin }}
-        INPUT_PRIORITY_CLASS: ${{ inputs.priority_class }}
         INPUT_CLIENT_NAME: ${{ inputs.client_name }}
         INPUT_OPENAI_BASE_URL: ${{ inputs.openai_base_url }}
         INPUT_OPENAI_API_KEY: ${{ inputs.openai_api_key }}

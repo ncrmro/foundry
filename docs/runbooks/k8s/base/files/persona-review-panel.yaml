@@ -1,0 +1,68 @@
+name: Persona Review Panel (Image, Doc, or Raw Text)
+
+# Zero-bespoke-code reference template calling Foundry's reusable `map-reduce.yaml`.
+# Supports three input modes (`image`, `doc`, or `text`) with bounded concurrency (`max_parallel`),
+# explicit `data_boundary`, and strict JSON-schema conclusion output (`conclusion.json`).
+on:
+  workflow_dispatch:
+    inputs:
+      input_type:
+        description: "Review input modality (image | doc | text)"
+        required: false
+        type: string
+        default: "doc"
+      target:
+        description: "Repo-scoped image or document path (e.g. docs/assets/readme/forgejo-home.png or README.md)"
+        required: false
+        type: string
+        default: "README.md"
+      raw_text:
+        description: "Optional raw text payload to review directly when input_type=text (or extra context for image/doc)"
+        required: false
+        type: string
+        default: ""
+      items:
+        description: "JSON array of reviewer persona slugs"
+        required: false
+        type: string
+        default: '["skeptical-buyer","design-critic","principal-engineer"]'
+      model:
+        description: "AI Gateway model ID"
+        required: false
+        type: string
+        default: "model-a"
+      max_parallel:
+        description: "Maximum concurrent persona cells (1-16)"
+        required: false
+        type: string
+        default: "3"
+      data_boundary:
+        description: "Data classification boundary (public | internal | restricted)"
+        required: false
+        type: string
+        default: "public"
+      dry_run:
+        description: "Run deterministic offline dry-run (live=false, verdict=needs_review)"
+        required: false
+        type: boolean
+        default: true
+      runner:
+        description: "Runner label override"
+        required: false
+        type: string
+        default: ""
+
+jobs:
+  panel:
+    uses: ncrmro/foundry/.forgejo/workflows/map-reduce.yaml@main
+    with:
+      use_case: persona-review
+      target: ${{ inputs.target || 'README.md' }}
+      items: ${{ inputs.items || '["skeptical-buyer","design-critic","principal-engineer"]' }}
+      prompt: "Review the supplied input (mode=${{ inputs.input_type || 'doc' }}, target=${{ inputs.target || 'inline' }}). Context: ${{ inputs.raw_text || 'Inspect the target artifact directly.' }} Return strict JSON matching schemas/agent-cell-output.schema.json."
+      reduce_prompt: "Synthesize persona panel findings into prioritized recommendations and a fail-safe verdict."
+      model: ${{ inputs.model || 'model-a' }}
+      max_parallel: ${{ inputs.max_parallel || '3' }}
+      data_boundary: ${{ inputs.data_boundary || 'public' }}
+      dry_run: ${{ inputs.dry_run != false && inputs.dry_run != 'false' }}
+      runner: ${{ inputs.runner || vars.CI_RUNNER || 'self-hosted' }}

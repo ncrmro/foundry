@@ -1,0 +1,218 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://foundry.example.com/schemas/agent-cell-output.schema.json",
+  "title": "Foundry Agent Cell Output Contract",
+  "description": "Strict JSON Schema (Draft 2020-12) for the typed output payload emitted by one bounded Foundry agent cell. Unstructured prose without an explicit valid verdict fails safe to needs_review.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "run_id",
+    "cell",
+    "use_case",
+    "verdict",
+    "summary",
+    "findings",
+    "complete",
+    "live",
+    "data_boundary",
+    "timestamp"
+  ],
+  "properties": {
+    "$schema": {
+      "type": "string",
+      "format": "uri",
+      "title": "Schema URI",
+      "description": "Canonical Foundry JSON Schema URL."
+    },
+    "schema_version": {
+      "const": "foundry-agent-cell-output-v1",
+      "type": "string",
+      "title": "Schema Version",
+      "description": "Canonical contract version identifier (foundry-agent-cell-output-v1)."
+    },
+    "run_id": {
+      "type": "string",
+      "minLength": 1,
+      "title": "Run ID",
+      "description": "Sanitized correlation identifier for the parent workflow run."
+    },
+    "cell": {
+      "type": "string",
+      "minLength": 1,
+      "title": "Cell ID",
+      "description": "Unique identifier for this agent cell (e.g. persona slug, harness-model pair, or research area)."
+    },
+    "use_case": {
+      "type": "string",
+      "minLength": 1,
+      "title": "Use Case",
+      "description": "Caller-defined workflow use case label."
+    },
+    "target": {
+      "type": "string",
+      "title": "Target",
+      "description": "Optional target file, image, URL, or resource under evaluation."
+    },
+    "verdict": {
+      "type": "string",
+      "enum": [
+        "approve",
+        "reject",
+        "needs_review",
+        "error"
+      ],
+      "title": "Verdict",
+      "description": "Fail-safe cell verdict. Unstructured prose or offline dry-runs never auto-approve and resolve to needs_review."
+    },
+    "summary": {
+      "type": "string",
+      "minLength": 1,
+      "title": "Summary",
+      "description": "Concise human-readable summary of the cell result."
+    },
+    "findings": {
+      "type": "array",
+      "title": "Findings",
+      "description": "Structured list of observations, defects, or recommendations emitted by the cell.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "severity",
+          "message"
+        ],
+        "properties": {
+          "severity": {
+            "type": "string",
+            "enum": [
+              "info",
+              "warning",
+              "error"
+            ],
+            "title": "Severity",
+            "description": "Finding severity level."
+          },
+          "message": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Message",
+            "description": "Actionable finding text."
+          },
+          "file": {
+            "type": "string",
+            "title": "File",
+            "description": "Optional repository-relative file path associated with the finding."
+          },
+          "line": {
+            "type": "integer",
+            "minimum": 1,
+            "title": "Line",
+            "description": "Optional 1-based line number associated with the finding."
+          },
+          "source_url": {
+            "type": "string",
+            "format": "uri",
+            "title": "Source URL",
+            "description": "Optional grounded HTTP(S) citation URL."
+          }
+        }
+      }
+    },
+    "complete": {
+      "type": "boolean",
+      "title": "Complete",
+      "description": "True when the cell finished with a schema-valid output contract (false on unstructured prose fallback or execution error)."
+    },
+    "live": {
+      "type": "boolean",
+      "title": "Live",
+      "description": "True when executed against a live model via AI Gateway; false for deterministic offline dry-runs."
+    },
+    "data_boundary": {
+      "type": "string",
+      "enum": [
+        "public",
+        "internal",
+        "restricted"
+      ],
+      "title": "Data Boundary",
+      "description": "Data classification boundary governing where this payload and its artifacts may be stored."
+    },
+    "score": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 1,
+      "title": "Score",
+      "description": "Normalized quality score in [0, 1] used for statistical panel aggregation."
+    },
+    "confidence": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 1,
+      "title": "Confidence",
+      "description": "Judge confidence weight in [0, 1]."
+    },
+    "model": {
+      "type": "string",
+      "title": "Model",
+      "description": "Model identifier requested from the AI Gateway."
+    },
+    "mode": {
+      "type": "string",
+      "enum": [
+        "live-pi",
+        "offline-dry-run"
+      ],
+      "title": "Execution Mode",
+      "description": "Runtime execution mode for this cell."
+    },
+    "schema_valid": {
+      "type": "boolean",
+      "title": "Schema Valid",
+      "description": "True when the model returned a valid JSON object with an explicit verdict."
+    },
+    "citations": {
+      "type": "array",
+      "title": "Citations",
+      "description": "Grounded HTTP(S) URLs cited in structured findings.",
+      "items": {
+        "type": "string",
+        "format": "uri"
+      }
+    },
+    "observed_urls": {
+      "type": "array",
+      "title": "Observed URLs",
+      "description": "HTTP(S) URLs returned by grounded MCP search tools during this cell run.",
+      "items": {
+        "type": "string",
+        "format": "uri"
+      }
+    },
+    "agent_session": {
+      "type": "object",
+      "additionalProperties": false,
+      "title": "Native Agent Session Logs",
+      "description": "Optional non-breaking passthrough paths to native Pi session logs (JSONL + HTML) emitted alongside ATIF-v1.8.",
+      "properties": {
+        "jsonl_path": {
+          "type": "string",
+          "title": "JSONL Path",
+          "description": "Path to the native agent-session JSONL log."
+        },
+        "html_path": {
+          "type": "string",
+          "title": "HTML Path",
+          "description": "Path to the rendered native agent-session HTML transcript."
+        }
+      }
+    },
+    "timestamp": {
+      "type": "string",
+      "format": "date-time",
+      "title": "Timestamp",
+      "description": "UTC ISO-8601 completion timestamp."
+    }
+  }
+}

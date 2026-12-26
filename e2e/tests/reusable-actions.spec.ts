@@ -76,7 +76,9 @@ test.describe("3-Layer Reusable Actions (s3-raw-artifact -> agent-cell -> map-re
         },
       });
 
-      expect(reduced.verdict).toBe("DRY_RUN");
+      expect(reduced.verdict).toBe("needs_review");
+      expect(reduced.live).toBe(false);
+      expect(reduced.complete).toBe(true);
       expect(validateAtifLeaf(reduced.atif)).toEqual([]);
 
       // Verify raw uncompressed ATIF-v1.8 object is directly readable via presigned GET from RustFS

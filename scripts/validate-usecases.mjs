@@ -201,8 +201,10 @@ for (const slug of folders) {
   }
 }
 
-// Validate USC-0022 canonical domain JSON Schemas under schemas/{forgejo,product,workshop}/*.schema.json
+// Validate USC-0022 canonical domain JSON Schemas + agentic contract schemas under schemas/
 for (const relSchema of [
+  "schemas/agent-cell-output.schema.json",
+  "schemas/map-reduce-conclusion.schema.json",
   "schemas/forgejo/issue-form.schema.json",
   "schemas/forgejo/pull-request.schema.json",
   "schemas/product/prd-requirements.schema.json",

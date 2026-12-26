@@ -24,8 +24,89 @@ const STRIPPED_PI_ENV_KEYS = new Set([
   "AWS_SESSION_TOKEN",
 ]);
 
+export const VALID_VERDICTS = new Set(["approve", "reject", "needs_review", "error"]);
+export const VALID_DATA_BOUNDARIES = new Set(["public", "internal", "restricted"]);
+const VALID_SEVERITIES = new Set(["info", "warning", "error"]);
+
 /** @param {string} raw */
 export const sanitizeCellId = (raw) => String(raw).replace(/[^a-zA-Z0-9._-]+/g, "_").replace(/^_+|_+$/g, "") || "cell";
+
+/**
+ * Validate and normalize a Foundry data classification boundary.
+ * @param {string | undefined} raw
+ * @returns {"public" | "internal" | "restricted"}
+ */
+export function normalizeDataBoundary(raw) {
+  const val = String(raw ?? "").trim().toLowerCase() || "public";
+  if (!VALID_DATA_BOUNDARIES.has(val)) {
+    throw new Error(`Invalid data_boundary "${raw}" (expected public, internal, or restricted).`);
+  }
+  return /** @type {"public" | "internal" | "restricted"} */ (val);
+}
+
+/**
+ * Normalize an arbitrary verdict string to the canonical lowercase enum (`approve|reject|needs_review|error`).
+ * Returns null when the input is not an explicit valid verdict.
+ * @param {unknown} raw
+ * @returns {"approve" | "reject" | "needs_review" | "error" | null}
+ */
+export function normalizeVerdict(raw) {
+  if (typeof raw !== "string") return null;
+  const v = raw.trim().toLowerCase();
+  if (!VALID_VERDICTS.has(v)) return null;
+  return /** @type {"approve" | "reject" | "needs_review" | "error"} */ (v);
+}
+
+/**
+ * Normalize findings into strict `{ severity, message, file?, line?, source_url? }` objects.
+ * @param {unknown} rawFindings
+ * @returns {Array<{ severity: "info" | "warning" | "error", message: string, file?: string, line?: number, source_url?: string }>}
+ */
+export function normalizeFindings(rawFindings) {
+  if (!Array.isArray(rawFindings)) return [];
+  /** @type {Array<{ severity: "info" | "warning" | "error", message: string, file?: string, line?: number, source_url?: string }>} */
+  const out = [];
+  for (const item of rawFindings) {
+    if (typeof item === "string") {
+      const msg = item.trim();
+      if (msg) out.push({ severity: "info", message: msg });
+      continue;
+    }
+    if (!item || typeof item !== "object") continue;
+    const f = /** @type {any} */ (item);
+    const msg = String(f.message ?? f.detail ?? f.summary ?? f.title ?? "").trim();
+    if (!msg) continue;
+    const rawSev = typeof f.severity === "string" ? f.severity.trim().toLowerCase() : "info";
+    const severity = /** @type {"info" | "warning" | "error"} */ (VALID_SEVERITIES.has(rawSev) ? rawSev : "info");
+    /** @type {{ severity: "info" | "warning" | "error", message: string, file?: string, line?: number, source_url?: string }} */
+    const entry = { severity, message: msg };
+    if (typeof f.file === "string" && f.file.trim()) entry.file = f.file.trim();
+    if (Number.isInteger(f.line) && f.line >= 1) entry.line = f.line;
+    if (typeof f.source_url === "string" && /^https?:\/\//.test(f.source_url.trim())) {
+      entry.source_url = f.source_url.trim();
+    }
+    out.push(entry);
+  }
+  return out;
+}
+
+/**
+ * Discover native Pi `agent-session` artifacts (`JSONL` + `HTML`) emitted inside a session directory.
+ * Non-breaking passthrough alongside ATIF-v1.8.
+ * @param {string} sessionDir
+ * @returns {{ jsonl_path?: string, html_path?: string } | undefined}
+ */
+export function discoverNativeAgentSession(sessionDir) {
+  if (!sessionDir || !fs.existsSync(sessionDir)) return undefined;
+  const entries = fs.readdirSync(sessionDir).sort();
+  const jsonl = entries.find((f) => f.endsWith(".jsonl"));
+  const html = entries.find((f) => f.endsWith(".html"));
+  if (!jsonl && !html) return undefined;
+  return {
+    ...(jsonl ? { jsonl_path: path.join(sessionDir, jsonl) } : {}),
+    ...(html ? { html_path: path.join(sessionDir, html) } : {}),
+  };
+}
 
 /**
  * Determine the Pi provider API protocol for a model identifier.
@@ -92,7 +173,7 @@ export function buildPiArgs(opts) {
 /**
  * Execute a single bounded prompt via the `pi` CLI in a tokenless subprocess backed by
  * an OIDC-authenticated (or static-token) OpenAI-compatible AI Gateway `models.json`.
- * @param {{ gatewayUrl: string, token?: string, oidcAudience?: string, model: string, prompt: string, priorityClass?: string, clientName?: string, enableSearch?: boolean, ddgMcpUrl?: string, piTools?: string, piThinking?: string, piWorkdir?: string, piBin?: string, sessionDir?: string, timeoutMs?: number, fetchImpl?: typeof fetch }} opts
+ * @param {{ gatewayUrl: string, token?: string, oidcAudience?: string, model: string, prompt: string, clientName?: string, enableSearch?: boolean, ddgMcpUrl?: string, piTools?: string, piThinking?: string, piWorkdir?: string, piBin?: string, sessionDir?: string, timeoutMs?: number, fetchImpl?: typeof fetch }} opts
  */
 export async function runPiCell(opts) {
   const piBin = opts.piBin || "pi";
@@ -120,9 +201,11 @@ export async function runPiCell(opts) {
       }
       fs.writeFileSync(tokenFile, token, { mode: 0o600 });
     }
+    // Spark/DGX inference priority is derived server-side at the AI Gateway from verified
+    // Forgejo OIDC claims (`event_name`, `workflow_ref`) rather than a client-supplied
+    // `x-keystone-priority` header.
     /** @type {Record<string, string>} */
     const headers = { "x-ai-eg-model": opts.model };
-    if (opts.priorityClass) headers["x-keystone-priority"] = opts.priorityClass;
     if (opts.clientName) headers["Client-Name"] = opts.clientName;
 
     /** @type {Record<string, any>} */
@@ -182,7 +265,14 @@ export async function runPiCell(opts) {
     }
     const content = String(stdout || "").trim();
     if (!content) throw new Error(`pi CLI returned empty output for model="${opts.model}".`);
-    return { status: 200, content, usage: null, attempts: 1, retries: 0, preempted: false };
+    return {
+      status: 200,
+      content,
+      usage: /** @type {{ prompt_tokens?: number, completion_tokens?: number } | null} */ (null),
+      attempts: 1,
+      retries: 0,
+      preempted: false,
+    };
   } finally {
     fs.rmSync(agentDir, { recursive: true, force: true });
   }
@@ -235,50 +325,74 @@ export async function searchDuckDuckGo(opts) {
 }
 
 /**
- * Parse an optional JSON judgment `{ score, confidence, verdict, summary, findings }` from model output.
- * Falls back cleanly to prose with heuristic score/verdict when the model replies in Markdown.
+ * Parse a strict JSON judgment `{ verdict, summary, findings, score?, confidence? }` from model output.
+ * Never uses regex approval heuristics: any unstructured prose or JSON missing a valid explicit
+ * `verdict` (`approve | reject | needs_review | error`) fails safe to `needs_review`.
  * @param {string} raw
  */
 export function parseCellJudgment(raw) {
-  const trimmed = raw.trim();
+  const trimmed = String(raw ?? "").trim();
   const fenced = /```(?:json)?\s*([\s\S]*?)```/i.exec(trimmed);
   const candidate = fenced ? fenced[1].trim() : trimmed;
   if (candidate.startsWith("{") && candidate.endsWith("}")) {
     try {
       const obj = JSON.parse(candidate);
-      if (obj && typeof obj === "object") {
-        const rawScore = Number(obj.score);
-        const score = Number.isFinite(rawScore) ? Math.max(0, Math.min(1, rawScore)) : null;
-        const rawConf = Number(obj.confidence);
-        const confidence = Number.isFinite(rawConf) ? Math.max(0, Math.min(1, rawConf)) : 0.8;
-        const verdict =
-          typeof obj.verdict === "string" && ["APPROVE", "REJECT", "NEEDS_REVIEW"].includes(obj.verdict.toUpperCase())
-            ? obj.verdict.toUpperCase()
-            : score !== null
-              ? score >= 0.75
-                ? "APPROVE"
-                : "REJECT"
-              : /\bREJECT\b/i.test(trimmed)
-                ? "REJECT"
-                : "APPROVE";
-        const summary = typeof obj.summary === "string" && obj.summary.trim() ? obj.summary.trim() : trimmed;
-        const citations = Array.isArray(obj.findings)
-          ? obj.findings.map((/** @type {any} */ f) => String(f?.source_url ?? "")).filter((/** @type {string} */ u) => /^https?:\/\//.test(u))
-          : [];
-        return { score: score ?? (verdict === "APPROVE" ? 0.85 : 0.25), confidence, verdict, summary, output: obj, citations };
+      if (obj && typeof obj === "object" && !Array.isArray(obj)) {
+        const verdict = normalizeVerdict(obj.verdict);
+        if (verdict) {
+          const rawScore = Number(obj.score);
+          const score = Number.isFinite(rawScore)
+            ? Math.max(0, Math.min(1, rawScore))
+            : verdict === "approve"
+              ? 0.85
+              : verdict === "needs_review"
+                ? 0.5
+                : 0.25;
+          const rawConf = Number(obj.confidence);
+          const confidence = Number.isFinite(rawConf) ? Math.max(0, Math.min(1, rawConf)) : 0.8;
+          const summary = typeof obj.summary === "string" && obj.summary.trim() ? obj.summary.trim() : trimmed;
+          const findings = normalizeFindings(obj.findings);
+          const citations = Array.from(
+            new Set(
+              findings
+                .map((f) => f.source_url ?? "")
+                .filter((u) => /^https?:\/\//.test(u)),
+            ),
+          );
+          return {
+            score,
+            confidence,
+            verdict,
+            schemaValid: true,
+            summary,
+            findings,
+            output: obj,
+            citations,
+          };
+        }
       }
     } catch {
-      // Fall through to prose extraction
+      // Fall through to fail-safe needs_review below
     }
   }
-  const verdict = /\bREJECT\b/i.test(trimmed) ? "REJECT" : "APPROVE";
+
+  // Fail-safe: unstructured prose or JSON without an explicit valid verdict MUST NEVER auto-approve.
   const urls = Array.from(new Set(trimmed.match(/https?:\/\/[^\s)>\]]+/g) ?? []));
+  const summary = trimmed || "Agent returned empty output.";
+  const findings = [
+    {
+      severity: /** @type {const} */ ("warning"),
+      message: "Agent output did not match strict JSON verdict schema (approve|reject|needs_review|error); defaulted fail-safe to needs_review.",
+    },
+  ];
   return {
-    score: verdict === "APPROVE" ? 0.85 : 0.25,
-    confidence: 0.7,
-    verdict,
-    summary: trimmed,
-    output: { verdict, summary: trimmed },
+    score: 0.5,
+    confidence: 0.0,
+    verdict: /** @type {const} */ ("needs_review"),
+    schemaValid: false,
+    summary,
+    findings,
+    output: { verdict: "needs_review", schema_valid: false, summary },
     citations: urls,
   };
 }
@@ -359,8 +473,9 @@ export async function callGatewayWithRetry(opts) {
 
 /**
  * Execute one agent cell via the configured harness (default tokenless `pi` CLI, or `http`/`claude`/`codex`/`agy`),
- * emit a standard ATIF-v1.8 trajectory (the sole inter-job contract), and optionally upload it via OIDC or S3.
- * @param {{ cell: string, useCase: string, target?: string, prompt?: string, model?: string, harness?: string, thinking?: string, tools?: string, piTools?: string, piThinking?: string, piWorkdir?: string, piBin?: string, priorityClass?: string, clientName?: string, requireLive?: boolean, enableSearch?: boolean, searchQuery?: string, ddgMcpUrl?: string, gatewayUrl?: string, gatewayToken?: string, gatewayOidcAudience?: string, runId: string, outDir: string, putUrl?: string, oidcArtifact?: { mode: "oidc-http" | "oidc-pages", baseUrl: string, key: string, allowedPrefix: string, audience?: string, jwt?: string }, s3?: { endpoint: string, bucket: string, region: string, accessKey: string, secretKey: string, key: string, allowedPrefix: string }, maxRetries?: number, baseDelayMs?: number, timeoutMs?: number, fetchImpl?: typeof fetch, sleep?: (ms: number) => Promise<void> }} opts
+ * emit a schema-validated cell output JSON (`schemas/agent-cell-output.schema.json`) alongside an ATIF-v1.8 trajectory
+ * (plus optional native `agent-session` JSONL+HTML passthrough), and optionally upload via OIDC or S3.
+ * @param {{ cell: string, useCase: string, target?: string, prompt?: string, model?: string, harness?: string, thinking?: string, tools?: string, piTools?: string, piThinking?: string, piWorkdir?: string, piBin?: string, priorityClass?: string, clientName?: string, dataBoundary?: string, requireLive?: boolean, enableSearch?: boolean, searchQuery?: string, ddgMcpUrl?: string, gatewayUrl?: string, gatewayToken?: string, gatewayOidcAudience?: string, runId: string, outDir: string, putUrl?: string, oidcArtifact?: { mode: "oidc-http" | "oidc-pages", baseUrl: string, key: string, allowedPrefix: string, audience?: string, jwt?: string }, s3?: { endpoint: string, bucket: string, region: string, accessKey: string, secretKey: string, key: string, allowedPrefix: string }, maxRetries?: number, baseDelayMs?: number, timeoutMs?: number, fetchImpl?: typeof fetch, sleep?: (ms: number) => Promise<void> }} opts
  */
 export async function runAgentCell(opts) {
   const cell = String(opts.cell ?? "").trim();
@@ -368,6 +483,7 @@ export async function runAgentCell(opts) {
   const runId = sanitizeCellId(opts.runId || "local-run");
   const safeCell = sanitizeCellId(cell);
   const model = opts.model || "model-a";
+  const dataBoundary = normalizeDataBoundary(opts.dataBoundary);
   const now = new Date().toISOString();
 
   if (opts.requireLive && !opts.gatewayUrl) {
@@ -392,26 +508,41 @@ export async function runAgentCell(opts) {
           .map((r, i) => `${i + 1}. ${r.title} — ${r.url}`)
           .join("\n")}`
       : "";
+  const schemaInstruction =
+    '\n\nRespond with a single JSON object matching foundry-agent-cell-output-v1: {"verdict":"approve|reject|needs_review|error","summary":"...","findings":[{"severity":"info|warning|error","message":"..."}],"score":0.0,"confidence":0.0}.';
   const basePrompt = opts.prompt
-    ? `Assigned cell: ${cell}\n\n${opts.prompt}${searchContext}`
-    : `Evaluate "${opts.target || "target"}" for use case "${opts.useCase}" as cell "${cell}".${searchContext}`;
+    ? `Assigned cell: ${cell}\n\n${opts.prompt}${searchContext}${schemaInstruction}`
+    : `Evaluate "${opts.target || "target"}" for use case "${opts.useCase}" as cell "${cell}".${searchContext}${schemaInstruction}`;
 
   const harness = opts.harness ? normalizeHarness(opts.harness) : "pi";
   let mode = "offline-dry-run";
-  let verdict = "DRY_RUN";
+  let live = false;
+  /** @type {"approve" | "reject" | "needs_review" | "error"} */
+  let verdict = "needs_review";
+  let schemaValid = true;
   let score = 0.0;
   let confidence = 1.0;
-  let summary = `Offline dry-run ATIF trajectory for cell=${cell} harness=${harness} (no OPENAI_API_KEY or gateway configured).`;
+  let summary = `Offline dry-run cell output for cell=${cell} harness=${harness} (no OPENAI_API_KEY or gateway configured; live=false).`;
+  /** @type {Array<{ severity: "info" | "warning" | "error", message: string, file?: string, line?: number, source_url?: string }>} */
+  let findings = [
+    {
+      severity: "info",
+      message: `Deterministic offline dry-run executed for cell=${cell}; live model evaluation skipped.`,
+    },
+  ];
   /** @type {any} */
-  let output = { verdict: "DRY_RUN", harness, summary };
+  let output = { verdict: "needs_review", live: false, harness, summary, findings };
   /** @type {string[]} */
   let citations = [];
   let attempts = 0;
   let retries = 0;
   let preempted = false;
+  /** @type {{ prompt_tokens?: number, completion_tokens?: number } | null} */
   let usage = null;
   /** @type {string | null} */
   let harnessCommand = null;
+  /** @type {{ jsonl_path?: string, html_path?: string } | undefined} */
+  let agentSession;
 
   if (harness !== "http" && !opts.gatewayUrl) {
     // Validate CLI harness command construction offline without leaking any secret.
@@ -421,8 +552,8 @@ export async function runAgentCell(opts) {
       model,
       gatewayUrl: "https://gateway.offline.invalid",
       token: "offline-dry-run-placeholder",
-      thinking: /** @type {any} */ (opts).thinking,
-      tools: /** @type {any} */ (opts).tools,
+      thinking: opts.thinking,
+      tools: opts.tools,
       clientName: opts.clientName,
       priorityClass: opts.priorityClass,
       readOnly: true,
@@ -431,6 +562,7 @@ export async function runAgentCell(opts) {
   }
 
   if (opts.gatewayUrl) {
+    live = true;
     let rawContent = "";
     if (harness === "pi") {
       mode = "live-pi";
@@ -441,7 +573,6 @@ export async function runAgentCell(opts) {
         oidcAudience: opts.gatewayOidcAudience,
         model,
         prompt: basePrompt,
-        priorityClass: opts.priorityClass,
         clientName: opts.clientName,
         enableSearch: opts.enableSearch,
         ddgMcpUrl: opts.ddgMcpUrl,
@@ -457,6 +588,7 @@ export async function runAgentCell(opts) {
       retries = gw.retries;
       preempted = gw.preempted;
       usage = gw.usage;
+      agentSession = discoverNativeAgentSession(piSessionDir);
       rawContent = gw.content;
     } else if (harness === "http") {
       mode = "live-gateway";
@@ -504,12 +636,40 @@ export async function runAgentCell(opts) {
     if (!rawContent) throw new Error(`Harness "${harness}" returned empty content for cell="${cell}".`);
     const judged = parseCellJudgment(rawContent);
     verdict = judged.verdict;
+    schemaValid = judged.schemaValid;
     score = judged.score;
     confidence = judged.confidence;
     summary = judged.summary;
+    findings = judged.findings;
     output = judged.output;
     citations = judged.citations;
   }
+
+  const complete = schemaValid && verdict !== "error";
+  const finalTs = new Date().toISOString();
+
+  const cellOutput = {
+    schema_version: "foundry-agent-cell-output-v1",
+    run_id: runId,
+    cell,
+    use_case: opts.useCase || "agent-cell",
+    target: opts.target || "",
+    verdict,
+    summary,
+    findings,
+    complete,
+    live,
+    data_boundary: dataBoundary,
+    score,
+    confidence,
+    model,
+    mode,
+    schema_valid: schemaValid,
+    citations,
+    observed_urls: observedUrls,
+    ...(agentSession ? { agent_session: agentSession } : {}),
+    timestamp: finalTs,
+  };
 
   /** @type {any[]} */
   const steps = [
@@ -534,7 +694,6 @@ export async function runAgentCell(opts) {
       extra: { observed_urls: observedUrls },
     });
   }
-  const finalTs = new Date().toISOString();
   steps.push({
     step_id: steps.length + 1,
     timestamp: finalTs,
@@ -548,14 +707,20 @@ export async function runAgentCell(opts) {
       mode,
       status: "ok",
       verdict,
+      complete,
+      live,
+      data_boundary: dataBoundary,
+      schema_valid: schemaValid,
       score,
       confidence,
       attempts,
       retries,
       preempted,
+      findings,
       output,
       citations,
       observed_urls: observedUrls,
+      ...(agentSession ? { agent_session: agentSession } : {}),
     },
   });
 
@@ -564,7 +729,7 @@ export async function runAgentCell(opts) {
     session_id: `cell-${runId}-${safeCell}`,
     agent: {
       name: "foundry-agent-cell",
-      version: "0.3.0",
+      version: "0.4.0",
       model_name: model,
     },
     steps,
@@ -581,6 +746,10 @@ export async function runAgentCell(opts) {
         mode,
         status: "ok",
         verdict,
+        complete,
+        live,
+        data_boundary: dataBoundary,
+        schema_valid: schemaValid,
         score,
         confidence,
         search_enabled: Boolean(opts.enableSearch && opts.ddgMcpUrl),
@@ -591,8 +760,10 @@ export async function runAgentCell(opts) {
   const cellsDir = path.join(opts.outDir, runId, "cells");
   fs.mkdirSync(cellsDir, { recursive: true });
   const receiptPath = path.join(cellsDir, `cell-${safeCell}.atif.json`);
+  const outputPath = path.join(cellsDir, `cell-${safeCell}.output.json`);
   const body = `${JSON.stringify(atif, null, 2)}\n`;
   fs.writeFileSync(receiptPath, body);
+  fs.writeFileSync(outputPath, `${JSON.stringify(cellOutput, null, 2)}\n`);
 
   if (opts.oidcArtifact?.baseUrl && opts.oidcArtifact.key) {
     await putOidcArtifact({
@@ -617,7 +788,28 @@ export async function runAgentCell(opts) {
       });
     }
   }
-  return { atif, receipt: { status: "ok", verdict, score, confidence, attempts, retries, preempted, mode, summary }, receiptPath };
+  return {
+    atif,
+    cellOutput,
+    receipt: {
+      status: "ok",
+      verdict,
+      score,
+      confidence,
+      complete,
+      live,
+      data_boundary: dataBoundary,
+      schema_valid: schemaValid,
+      attempts,
+      retries,
+      preempted,
+      mode,
+      summary,
+      findings,
+    },
+    receiptPath,
+    outputPath,
+  };
 }
 
 /** @param {NodeJS.ProcessEnv} [env] */
@@ -625,15 +817,17 @@ export async function runCli(env = process.env) {
   const transport = String(env.INPUT_ARTIFACT_TRANSPORT ?? "").toLowerCase();
   const artifactBaseUrl = env.INPUT_ARTIFACT_URL || env.FOUNDRY_ARTIFACT_URL || "";
   const isOidcArtifact = (transport === "oidc-http" || transport === "oidc-pages") && Boolean(artifactBaseUrl);
-  const apiKey = env.INPUT_OPENAI_API_KEY || env.INPUT_GATEWAY_TOKEN || env.OPENAI_API_KEY || "";
-  const baseUrl =
-    env.INPUT_OPENAI_BASE_URL ||
-    env.INPUT_GATEWAY_URL ||
-    env.OPENAI_BASE_URL ||
-    env.AI_GATEWAY_URL ||
-    (apiKey ? "https://api.openai.com/v1" : "");
+  const dryRun = String(env.INPUT_DRY_RUN ?? "false").toLowerCase() === "true";
+  const apiKey = dryRun ? "" : env.INPUT_OPENAI_API_KEY || env.INPUT_GATEWAY_TOKEN || env.OPENAI_API_KEY || "";
+  const baseUrl = dryRun
+    ? ""
+    : env.INPUT_OPENAI_BASE_URL ||
+      env.INPUT_GATEWAY_URL ||
+      env.OPENAI_BASE_URL ||
+      env.AI_GATEWAY_URL ||
+      (apiKey ? "https://api.openai.com/v1" : "");
 
-  const { receipt, receiptPath } = await runAgentCell({
+  const { receipt, receiptPath, outputPath } = await runAgentCell({
     cell: env.INPUT_CELL ?? "",
     useCase: env.INPUT_USE_CASE || "agent-cell",
     target: env.INPUT_TARGET || "",
@@ -646,10 +840,10 @@ export async function runCli(env = process.env) {
     piThinking: env.INPUT_PI_THINKING || "low",
     piWorkdir: env.INPUT_PI_WORKDIR || "",
     piBin: env.INPUT_PI_BIN || "pi",
-    priorityClass: env.INPUT_PRIORITY_CLASS || "actions-medium",
     clientName: env.INPUT_CLIENT_NAME || "",
-    requireLive: String(env.INPUT_REQUIRE_LIVE ?? "false").toLowerCase() === "true",
-    enableSearch: String(env.INPUT_ENABLE_SEARCH ?? "false").toLowerCase() === "true",
+    dataBoundary: env.INPUT_DATA_BOUNDARY || "public",
+    requireLive: !dryRun && String(env.INPUT_REQUIRE_LIVE ?? "false").toLowerCase() === "true",
+    enableSearch: !dryRun && String(env.INPUT_ENABLE_SEARCH ?? "false").toLowerCase() === "true",
     searchQuery: env.INPUT_SEARCH_QUERY || "",
     ddgMcpUrl: env.INPUT_DDG_MCP_URL || env.DUCKDUCKGO_MCP_URL || "",
     gatewayUrl: baseUrl,
@@ -687,6 +881,10 @@ export async function runCli(env = process.env) {
       `status=${receipt.status}`,
       `verdict=${receipt.verdict}`,
       `score=${receipt.score}`,
+      `complete=${receipt.complete}`,
+      `live=${receipt.live}`,
+      `data_boundary=${receipt.data_boundary}`,
+      `output_path=${outputPath}`,
       `receipt_path=${receiptPath}`,
       `attempts=${receipt.attempts}`,
       `retries=${receipt.retries}`,
@@ -694,7 +892,7 @@ export async function runCli(env = process.env) {
     ].join("\n");
     fs.appendFileSync(env.GITHUB_OUTPUT, `${out}\n`);
   }
-  return { receipt, receiptPath };
+  return { receipt, receiptPath, outputPath };
 }
 
 const isMain = process.argv[1] && fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url));
