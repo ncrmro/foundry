@@ -127,9 +127,30 @@ test("parseCellJudgment parses strict JSON verdicts and fails safe to needs_revi
   assert.equal(prose.findings[0].severity, "warning");
 
   // JSON missing an explicit valid verdict must also fail safe to needs_review.
-  const noVerdict = parseCellJudgment(JSON.stringify({ score: 0.99, summary: "High score without verdict" }));
+  const noVerdict = parseCellJudgment(JSON.stringify({ score: 0.99, confidence: 0.9, summary: "High score without verdict" }));
   assert.equal(noVerdict.verdict, "needs_review");
   assert.equal(noVerdict.schemaValid, false);
+
+  // Bare {"verdict":"approve"} or any JSON missing required score/confidence/summary MUST NOT fail open!
+  const malformedPayloads = [
+    JSON.stringify({ verdict: "approve" }),
+    JSON.stringify({ verdict: "approve", summary: "Missing score and confidence" }),
+    JSON.stringify({ verdict: "approve", score: 0.9, summary: "Missing confidence" }),
+    JSON.stringify({ verdict: "approve", confidence: 0.9, summary: "Missing score" }),
+    JSON.stringify({ verdict: "approve", score: 0.9, confidence: 0.9, summary: "   " }),
+    JSON.stringify({ verdict: "approve", score: 1.5, confidence: 0.9, summary: "Out-of-range score" }),
+    JSON.stringify({ verdict: "approve", score: -0.1, confidence: 0.9, summary: "Negative score" }),
+    JSON.stringify({ verdict: "approve", score: "0.9", confidence: 0.9, summary: "String score" }),
+    JSON.stringify({ verdict: "approve", score: 0.9, confidence: 1.2, summary: "Out-of-range confidence" }),
+    JSON.stringify({ verdict: "approve", score: 0.9, confidence: null, summary: "Null confidence" }),
+    JSON.stringify({ verdict: "ship_it", score: 0.9, confidence: 0.9, summary: "Invalid verdict enum" }),
+  ];
+  for (const payload of malformedPayloads) {
+    const parsed = parseCellJudgment(payload);
+    assert.equal(parsed.verdict, "needs_review", `Expected needs_review for ${payload}`);
+    assert.equal(parsed.schemaValid, false, `Expected schemaValid=false for ${payload}`);
+    assert.equal(parsed.confidence, 0, `Expected confidence=0 for ${payload}`);
+  }
 
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "foundry-ddg-cell-"));
   try {

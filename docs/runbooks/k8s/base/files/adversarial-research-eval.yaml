@@ -2,8 +2,10 @@ name: Deep Research, Adversarial Review & Implementation Eval
 
 # Zero-bespoke-code 3-stage declarative DAG chaining Foundry's reusable `map-reduce.yaml`:
 #   1. `deep_research`: agentic planner (`plan_prompt`) decomposes the topic, fans out cells, and synthesizes findings
-#   2. `adversarial_review`: independent red-team cells attack assumptions, security boundaries, and edge cases
-#   3. `adversarial_impl_eval`: compares baseline vs. adversarial-hardened implementation arms
+#   2. `handoff_research` -> `adversarial_review`: downloads & SHA-256-verifies Stage 1 `conclusion.json`, extracts the
+#      actual prior-stage summary/findings, and feeds them to independent red-team critique cells
+#   3. `handoff_review` -> `adversarial_impl_eval`: downloads & SHA-256-verifies Stage 2 `conclusion.json`, extracts the
+#      actual adversarial findings, and compares baseline vs. adversarial-hardened implementation arms
 # Every stage is 100% write-credential-free and emits schema-validated `conclusion.json` + ATIF-v1.8.
 on:
   workflow_dispatch:
@@ -67,15 +69,69 @@ jobs:
       run_id: "${{ github.run_id || 'local' }}-research"
       runner: ${{ inputs.runner || vars.CI_RUNNER || 'self-hosted' }}
 
-  adversarial_review:
+  handoff_research:
     needs: [deep_research]
+    runs-on: ${{ inputs.runner || vars.CI_RUNNER || 'self-hosted' }}
+    outputs:
+      prior_brief: ${{ steps.extract.outputs.prior_brief }}
+    steps:
+      - name: Download deep_research conclusion artifact
+        if: ${{ env.ACT != 'true' }}
+        uses: https://data.forgejo.org/forgejo/download-artifact@d8d0a99033603453ad2255e58720b460a0555e1e
+        with:
+          name: ${{ needs.deep_research.outputs.conclusion_artifact_name }}
+          path: ${{ runner.temp }}/deep-research-artifact
+      - name: Verify SHA-256 and extract deep_research summary & findings
+        id: extract
+        shell: sh
+        env:
+          ARTIFACT_DIR: ${{ runner.temp }}/deep-research-artifact
+          OUT_DIR: ${{ env.ACT_OUT_DIR || '.foundry-out' }}
+          RUN_ID: ${{ needs.deep_research.outputs.run_id }}
+          EXPECTED_SHA256: ${{ needs.deep_research.outputs.conclusion_sha256 }}
+        run: |
+          set -eu
+          if [ -n "${ARTIFACT_DIR:-}" ] && [ -s "${ARTIFACT_DIR}/conclusion.json" ]; then
+            CONCLUSION_PATH="${ARTIFACT_DIR}/conclusion.json"
+          else
+            CONCLUSION_PATH="${OUT_DIR}/${RUN_ID}/conclusion.json"
+          fi
+          test -s "$CONCLUSION_PATH"
+          CONCLUSION_PATH="$CONCLUSION_PATH" EXPECTED_SHA256="$EXPECTED_SHA256" node -e '
+            const crypto = require("node:crypto");
+            const fs = require("node:fs");
+            const raw = fs.readFileSync(process.env.CONCLUSION_PATH);
+            const actual = crypto.createHash("sha256").update(raw).digest("hex");
+            if (actual !== process.env.EXPECTED_SHA256) {
+              console.error(`ERROR: deep_research conclusion.json SHA-256 mismatch (expected=${process.env.EXPECTED_SHA256}, actual=${actual})`);
+              process.exit(1);
+            }
+            const c = JSON.parse(raw.toString("utf8"));
+            const findings = (Array.isArray(c.findings) ? c.findings : [])
+              .slice(0, 12)
+              .map((f) => `[${f.cell || "stage"}/${f.severity || "info"}] ${f.message}`)
+              .join("; ");
+            const cells = (Array.isArray(c.cells) ? c.cells : [])
+              .slice(0, 8)
+              .map((cell) => `${cell.cell}(${cell.verdict}): ${String(cell.summary || "").replace(/\s+/g, " ").slice(0, 220)}`)
+              .join(" | ");
+            const brief = [
+              `Summary: ${String(c.synthesis?.summary || c.summary || "").replace(/\s+/g, " ").trim()}`,
+              findings ? `Findings: ${findings.replace(/\s+/g, " ").trim()}` : "",
+              cells ? `Cells: ${cells}` : "",
+            ].filter(Boolean).join(" || ").slice(0, 3500);
+            fs.appendFileSync(process.env.GITHUB_OUTPUT, `prior_brief=${brief}\n`);
+          '
+
+  adversarial_review:
+    needs: [deep_research, handoff_research]
     uses: ncrmro/foundry/.forgejo/workflows/map-reduce.yaml@main
     with:
       use_case: adversarial-review
       target: ${{ inputs.target || 'docs/usecases/USC-0017-composable-dag-matrix-reduce.md' }}
       items: '["security-adversary","architecture-skeptic","spec-auditor"]'
       max_parallel: ${{ inputs.max_parallel || '3' }}
-      prompt: "Adversarially critique the research recommendation (prior verdict=${{ needs.deep_research.outputs.verdict }}, sha256=${{ needs.deep_research.outputs.conclusion_sha256 }}). Identify failure modes, credential leaks, and spec violations in strict JSON."
+      prompt: "Adversarially critique the deep_research recommendation (verdict=${{ needs.deep_research.outputs.verdict }}, sha256=${{ needs.deep_research.outputs.conclusion_sha256 }}). Prior-stage brief: ${{ needs.handoff_research.outputs.prior_brief }}. Identify failure modes, credential leaks, and spec violations in strict JSON."
       reduce_prompt: "Aggregate blocking adversarial findings and decide whether the proposal is safe to implement."
       model: ${{ inputs.model || 'model-a' }}
       data_boundary: ${{ needs.deep_research.outputs.data_boundary }}
@@ -83,15 +139,69 @@ jobs:
       run_id: "${{ github.run_id || 'local' }}-adv-review"
       runner: ${{ inputs.runner || vars.CI_RUNNER || 'self-hosted' }}
 
-  adversarial_impl_eval:
+  handoff_review:
     needs: [adversarial_review]
+    runs-on: ${{ inputs.runner || vars.CI_RUNNER || 'self-hosted' }}
+    outputs:
+      prior_brief: ${{ steps.extract.outputs.prior_brief }}
+    steps:
+      - name: Download adversarial_review conclusion artifact
+        if: ${{ env.ACT != 'true' }}
+        uses: https://data.forgejo.org/forgejo/download-artifact@d8d0a99033603453ad2255e58720b460a0555e1e
+        with:
+          name: ${{ needs.adversarial_review.outputs.conclusion_artifact_name }}
+          path: ${{ runner.temp }}/adversarial-review-artifact
+      - name: Verify SHA-256 and extract adversarial_review summary & findings
+        id: extract
+        shell: sh
+        env:
+          ARTIFACT_DIR: ${{ runner.temp }}/adversarial-review-artifact
+          OUT_DIR: ${{ env.ACT_OUT_DIR || '.foundry-out' }}
+          RUN_ID: ${{ needs.adversarial_review.outputs.run_id }}
+          EXPECTED_SHA256: ${{ needs.adversarial_review.outputs.conclusion_sha256 }}
+        run: |
+          set -eu
+          if [ -n "${ARTIFACT_DIR:-}" ] && [ -s "${ARTIFACT_DIR}/conclusion.json" ]; then
+            CONCLUSION_PATH="${ARTIFACT_DIR}/conclusion.json"
+          else
+            CONCLUSION_PATH="${OUT_DIR}/${RUN_ID}/conclusion.json"
+          fi
+          test -s "$CONCLUSION_PATH"
+          CONCLUSION_PATH="$CONCLUSION_PATH" EXPECTED_SHA256="$EXPECTED_SHA256" node -e '
+            const crypto = require("node:crypto");
+            const fs = require("node:fs");
+            const raw = fs.readFileSync(process.env.CONCLUSION_PATH);
+            const actual = crypto.createHash("sha256").update(raw).digest("hex");
+            if (actual !== process.env.EXPECTED_SHA256) {
+              console.error(`ERROR: adversarial_review conclusion.json SHA-256 mismatch (expected=${process.env.EXPECTED_SHA256}, actual=${actual})`);
+              process.exit(1);
+            }
+            const c = JSON.parse(raw.toString("utf8"));
+            const findings = (Array.isArray(c.findings) ? c.findings : [])
+              .slice(0, 12)
+              .map((f) => `[${f.cell || "stage"}/${f.severity || "info"}] ${f.message}`)
+              .join("; ");
+            const cells = (Array.isArray(c.cells) ? c.cells : [])
+              .slice(0, 8)
+              .map((cell) => `${cell.cell}(${cell.verdict}): ${String(cell.summary || "").replace(/\s+/g, " ").slice(0, 220)}`)
+              .join(" | ");
+            const brief = [
+              `Summary: ${String(c.synthesis?.summary || c.summary || "").replace(/\s+/g, " ").trim()}`,
+              findings ? `Findings: ${findings.replace(/\s+/g, " ").trim()}` : "",
+              cells ? `Cells: ${cells}` : "",
+            ].filter(Boolean).join(" || ").slice(0, 3500);
+            fs.appendFileSync(process.env.GITHUB_OUTPUT, `prior_brief=${brief}\n`);
+          '
+
+  adversarial_impl_eval:
+    needs: [adversarial_review, handoff_review]
     uses: ncrmro/foundry/.forgejo/workflows/map-reduce.yaml@main
     with:
       use_case: adversarial-impl-eval
       target: ${{ inputs.target || 'docs/usecases/USC-0017-composable-dag-matrix-reduce.md' }}
       items: '["impl-arm-baseline","impl-arm-adversarial"]'
       max_parallel: "2"
-      prompt: "Evaluate implementation arm compliance against the adversarial review findings (review verdict=${{ needs.adversarial_review.outputs.verdict }}, sha256=${{ needs.adversarial_review.outputs.conclusion_sha256 }}). Return strict JSON."
+      prompt: "Evaluate implementation arm compliance against the adversarial review findings (review verdict=${{ needs.adversarial_review.outputs.verdict }}, sha256=${{ needs.adversarial_review.outputs.conclusion_sha256 }}). Review brief: ${{ needs.handoff_review.outputs.prior_brief }}. Return strict JSON."
       reduce_prompt: "Compare baseline vs. adversarial-hardened implementation arms and produce the final fail-safe verdict."
       model: ${{ inputs.model || 'model-a' }}
       data_boundary: ${{ needs.adversarial_review.outputs.data_boundary }}

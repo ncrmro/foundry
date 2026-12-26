@@ -325,9 +325,11 @@ export async function searchDuckDuckGo(opts) {
 }
 
 /**
- * Parse a strict JSON judgment `{ verdict, summary, findings, score?, confidence? }` from model output.
- * Never uses regex approval heuristics: any unstructured prose or JSON missing a valid explicit
- * `verdict` (`approve | reject | needs_review | error`) fails safe to `needs_review`.
+ * Parse a strict JSON judgment `{ verdict, score, confidence, summary, findings? }` from model output.
+ * Never fails open on unstructured prose or partial JSON: requires an explicit valid `verdict`
+ * (`approve | reject | needs_review | error`), finite numeric `score` (`0..1`), finite numeric
+ * `confidence` (`0..1`), and non-empty string `summary` before setting `schemaValid: true`.
+ * Any malformed or incomplete payload fails safe to `verdict: "needs_review"`, `schemaValid: false`.
  * @param {string} raw
  */
 export function parseCellJudgment(raw) {
@@ -339,18 +341,15 @@ export function parseCellJudgment(raw) {
       const obj = JSON.parse(candidate);
       if (obj && typeof obj === "object" && !Array.isArray(obj)) {
         const verdict = normalizeVerdict(obj.verdict);
-        if (verdict) {
-          const rawScore = Number(obj.score);
-          const score = Number.isFinite(rawScore)
-            ? Math.max(0, Math.min(1, rawScore))
-            : verdict === "approve"
-              ? 0.85
-              : verdict === "needs_review"
-                ? 0.5
-                : 0.25;
-          const rawConf = Number(obj.confidence);
-          const confidence = Number.isFinite(rawConf) ? Math.max(0, Math.min(1, rawConf)) : 0.8;
-          const summary = typeof obj.summary === "string" && obj.summary.trim() ? obj.summary.trim() : trimmed;
+        const hasValidScore =
+          typeof obj.score === "number" && Number.isFinite(obj.score) && obj.score >= 0 && obj.score <= 1;
+        const hasValidConfidence =
+          typeof obj.confidence === "number" &&
+          Number.isFinite(obj.confidence) &&
+          obj.confidence >= 0 &&
+          obj.confidence <= 1;
+        const summary = typeof obj.summary === "string" ? obj.summary.trim() : "";
+        if (verdict && hasValidScore && hasValidConfidence && summary.length > 0) {
           const findings = normalizeFindings(obj.findings);
           const citations = Array.from(
             new Set(
@@ -360,8 +359,8 @@ export function parseCellJudgment(raw) {
             ),
           );
           return {
-            score,
-            confidence,
+            score: obj.score,
+            confidence: obj.confidence,
             verdict,
             schemaValid: true,
             summary,
@@ -376,13 +375,14 @@ export function parseCellJudgment(raw) {
     }
   }
 
-  // Fail-safe: unstructured prose or JSON without an explicit valid verdict MUST NEVER auto-approve.
+  // Fail-safe: unstructured prose or JSON missing required strict fields MUST NEVER auto-approve.
   const urls = Array.from(new Set(trimmed.match(/https?:\/\/[^\s)>\]]+/g) ?? []));
   const summary = trimmed || "Agent returned empty output.";
   const findings = [
     {
       severity: /** @type {const} */ ("warning"),
-      message: "Agent output did not match strict JSON verdict schema (approve|reject|needs_review|error); defaulted fail-safe to needs_review.",
+      message:
+        "Agent output did not match strict JSON judgment schema (verdict, finite score 0..1, finite confidence 0..1, non-empty summary); defaulted fail-safe to needs_review.",
     },
   ];
   return {

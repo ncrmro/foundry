@@ -155,6 +155,7 @@ elif grep -qE 'uses: (ncrmro/foundry/\.forgejo/workflows/map-reduce\.yaml@main|\
     -e '/^[[:space:]]*enable-openid-connect:/d' \
     -e 's|uses: ncrmro/foundry/\.forgejo/workflows/map-reduce\.yaml@main|uses: ./.act-out/.workflows/map-reduce.yaml|g' \
     -e 's|uses: \./\.forgejo/workflows/map-reduce\.yaml|uses: ./.act-out/.workflows/map-reduce.yaml|g' \
+    -e '/^      - name: Download .* artifact$/,/^          path: /d' \
     "$WORKFLOW_FILE" > "$ACT_WORKFLOW_FILE"
 elif grep -qE 'uses: https://github.com/|enable-openid-connect:' "$WORKFLOW_FILE"; then
   mkdir -p ".act-out/.workflows"

@@ -3,9 +3,11 @@ name: Read-Only PR JSON-Schema Output & Multi-Harness PR Demo
 # Demonstrates the strict trust boundary between:
 #   1. `evaluate_read_only`: 100% write-credential-free multi-harness (`pi` + `codex-subscription`)
 #      evaluation calling `map-reduce.yaml` and emitting schema-validated `conclusion.json`.
-#   2. `pr_submission_gate`: validates `conclusion.json` (`schemas/map-reduce-conclusion.schema.json`),
-#      renders & validates a typed PR payload (`schemas/forgejo/pull-request.schema.json`), and gates
-#      Forgejo/GitHub PR submission strictly on `complete == true && live == true && verdict == approve`.
+#   2. `pr_submission_gate`: downloads `conclusion.json` via Forgejo `download-artifact` (with clean
+#      fallback to local `OUT_DIR` under offline `act`), verifies `conclusion_sha256`, validates
+#      `schemas/map-reduce-conclusion.schema.json`, renders & validates a typed PR payload
+#      (`schemas/forgejo/pull-request.schema.json`), and gates Forgejo/GitHub PR submission strictly
+#      on `complete == true && live == true && verdict == approve`.
 on:
   workflow_dispatch:
     inputs:
@@ -65,10 +67,18 @@ jobs:
     needs: [evaluate_read_only]
     runs-on: ${{ inputs.runner || vars.CI_RUNNER || 'self-hosted' }}
     steps:
+      - name: Download conclusion artifact
+        if: ${{ env.ACT != 'true' }}
+        uses: https://data.forgejo.org/forgejo/download-artifact@d8d0a99033603453ad2255e58720b460a0555e1e
+        with:
+          name: ${{ needs.evaluate_read_only.outputs.conclusion_artifact_name }}
+          path: ${{ runner.temp }}/conclusion-artifact
+
       - name: Validate conclusion.json and build schema-valid PR payload
         id: build_pr
         shell: sh
         env:
+          ARTIFACT_DIR: ${{ runner.temp }}/conclusion-artifact
           OUT_DIR: ${{ env.ACT_OUT_DIR || '.foundry-out' }}
           RUN_ID: ${{ needs.evaluate_read_only.outputs.run_id }}
           VERDICT: ${{ needs.evaluate_read_only.outputs.verdict }}
@@ -81,8 +91,19 @@ jobs:
         run: |
           set -eu
           REPO_ROOT="${FOUNDRY_REPO_ROOT:-.}"
-          CONCLUSION_PATH="${OUT_DIR}/${RUN_ID}/conclusion.json"
+          if [ -n "${ARTIFACT_DIR:-}" ] && [ -s "${ARTIFACT_DIR}/conclusion.json" ]; then
+            CONCLUSION_PATH="${ARTIFACT_DIR}/conclusion.json"
+          else
+            CONCLUSION_PATH="${OUT_DIR}/${RUN_ID}/conclusion.json"
+          fi
           test -s "$CONCLUSION_PATH"
+
+          ACTUAL_SHA256="$(node -e 'const fs=require("node:fs"),c=require("node:crypto");process.stdout.write(c.createHash("sha256").update(fs.readFileSync(process.argv[1])).digest("hex"));' "$CONCLUSION_PATH")"
+          if [ "$ACTUAL_SHA256" != "$CONCLUSION_SHA256" ]; then
+            echo "ERROR: conclusion.json SHA-256 mismatch (expected=${CONCLUSION_SHA256}, actual=${ACTUAL_SHA256})" >&2
+            exit 1
+          fi
+
           node "${REPO_ROOT}/scripts/validate-agent-schemas.mjs" "$CONCLUSION_PATH"
 
           PR_DIR="${OUT_DIR}/pr-schema-multi-harness"
@@ -109,7 +130,7 @@ jobs:
           '
           node "${REPO_ROOT}/scripts/validate-agent-schemas.mjs" "$PR_JSON"
           echo "pr_json_path=${PR_JSON}" >> "$GITHUB_OUTPUT"
-          echo "OK: Validated conclusion.json and pull-request.json (verdict=${VERDICT}, live=${LIVE}, complete=${COMPLETE})"
+          echo "OK: Verified conclusion.json SHA-256 (${ACTUAL_SHA256}) and validated pull-request.json (verdict=${VERDICT}, live=${LIVE}, complete=${COMPLETE})"
 
       - name: Submit PR via Forgejo or GitHub API (fail-closed gate)
         if: ${{ needs.evaluate_read_only.outputs.complete == 'true' && needs.evaluate_read_only.outputs.live == 'true' && needs.evaluate_read_only.outputs.verdict == 'approve' && inputs.submit_pr == true }}

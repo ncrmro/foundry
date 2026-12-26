@@ -111,8 +111,17 @@ export function validateCellAtif(atif, expectedRunId, expectedCell) {
   };
 }
 
+const VERDICT_SEVERITY = {
+  approve: 0,
+  needs_review: 1,
+  reject: 2,
+  error: 3,
+};
+
 /**
  * Compute statistical judge consensus across cell ATIF states (mean, spread, quorum, fail-safe verdict).
+ * Enforces explicit veto semantics: any explicit `error` cell escalates to `error`, and any explicit
+ * `reject` cell blocks aggregate `approve` and aggregates to `reject`.
  * @param {Array<ReturnType<typeof validateCellAtif>>} cells
  * @param {{ approveThreshold?: number, maxSpread?: number }} [opts]
  */
@@ -122,6 +131,7 @@ export function aggregateJudgeScores(cells, opts = {}) {
   const dryCount = cells.filter((c) => !c.live).length;
   const schemaInvalidCells = cells.filter((c) => !c.schema_valid).length;
   const hasError = cells.some((c) => c.verdict === "error");
+  const hasReject = cells.some((c) => c.verdict === "reject");
   const hasNeedsReview = cells.some((c) => c.verdict === "needs_review");
   const totalWeight = cells.reduce((acc, c) => acc + Math.max(0.1, c.confidence), 0);
   const meanScore = Number(
@@ -139,6 +149,8 @@ export function aggregateJudgeScores(cells, opts = {}) {
     verdict = "needs_review";
   } else if (hasError) {
     verdict = "error";
+  } else if (hasReject) {
+    verdict = "reject";
   } else if (schemaInvalidCells > 0 || hasNeedsReview || spread > maxSpread || ungroundedCount > 0) {
     verdict = "needs_review";
   } else if (meanScore >= approveThreshold) {
@@ -295,8 +307,14 @@ export async function reduceMapReduce(opts) {
         citations: judged.citations,
         schema_valid: judged.schemaValid,
       };
-      if (!judged.schemaValid && verdict === "approve") {
-        verdict = "needs_review";
+      // Monotonic fail-safe verdict downgrade: synthesis can veto/downgrade an aggregate verdict
+      // (`approve` < `needs_review` < `reject` < `error`), but can never upgrade a cell veto.
+      if (!judged.schemaValid) {
+        if (VERDICT_SEVERITY.needs_review > VERDICT_SEVERITY[verdict]) {
+          verdict = "needs_review";
+        }
+      } else if (VERDICT_SEVERITY[judged.verdict] > VERDICT_SEVERITY[verdict]) {
+        verdict = judged.verdict;
       }
     }
   }
@@ -304,7 +322,7 @@ export async function reduceMapReduce(opts) {
   const complete =
     cells.length === opts.items.length &&
     cells.every((c) => c.status === "ok" && c.verdict !== "error" && c.schema_valid) &&
-    (!synthesis || synthesis.schema_valid);
+    (!synthesis || (synthesis.schema_valid && synthesis.verdict !== "error"));
 
   const findings = [
     ...cells.flatMap((c) => c.findings.map((f) => ({ cell: c.cell, ...f }))),
@@ -398,7 +416,7 @@ export async function reduceMapReduce(opts) {
       total_prompt_tokens: totalPromptTokens,
       total_completion_tokens: totalCompletionTokens,
       total_cost_usd: 0,
-      extra: { ...stats, complete, live, data_boundary: dataBoundary },
+      extra: { ...stats, verdict, complete, live, data_boundary: dataBoundary },
     },
   };
 

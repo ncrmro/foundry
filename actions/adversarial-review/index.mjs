@@ -942,7 +942,7 @@ export async function runCritiqueStage(opts) {
         severity: String(f?.severity ?? "major"),
         detail: String(f?.detail ?? f?.summary ?? JSON.stringify(f)),
       }));
-    } else if (parsed.verdict === "REJECT") {
+    } else if (parsed.verdict.toUpperCase() === "REJECT") {
       findings = [{ id: "live-critique", severity: "major", detail: parsed.summary }];
     } else {
       findings = [];
@@ -1100,7 +1100,7 @@ export async function runAdjudicateStage(opts) {
   let verdict = "REVISE_APPLIED";
   if (missingStage2 || verifierMissing) {
     verdict = "INCOMPLETE";
-  } else if (!verifierPassed || rehydrationFidelity < 1.0 || score < minScore || liveJudgeParsed?.verdict === "REJECT") {
+  } else if (!verifierPassed || rehydrationFidelity < 1.0 || score < minScore || liveJudgeParsed?.verdict.toUpperCase() === "REJECT") {
     verdict = "REJECT";
   } else if ((critiqueDoc?.risk_count ?? 0) === 0) {
     verdict = "APPROVE";

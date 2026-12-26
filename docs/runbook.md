@@ -99,7 +99,7 @@ sum by (reason) (increase(supervisor_policy_blocks_total[1h]))
 
 ## 4. Reference Manifests: Envoy AI Gateway, Personal Codex Subscription & Presence-Aware Kueue
 
-The manifests below are **Keystone-agnostic** reference configurations for a single-author cluster with one Spark node (`spark-node`), one desktop workstation GPU (`workstation-gpu`), Envoy AI Gateway (`aigateway.envoyproxy.io/v1beta1`), and Kueue (`kueue.x-k8s.io/v1beta1`). Replace `foundry.example.internal` and `inference` / `foundry-dev` namespaces to match your cluster.
+The manifests below are **Keystone-agnostic** reference configurations for a single-author cluster with one Spark node (`spark-node`), one desktop workstation GPU (`workstation-gpu`), Envoy AI Gateway (`aigateway.envoyproxy.io/v1beta1`), and Kueue (`kueue.x-k8s.io/v1beta2`). Replace `foundry.example.internal` and `inference` / `foundry-dev` namespaces to match your cluster.
 
 ### A. Kueue ResourceFlavors, PriorityClasses & Preempting ClusterQueue
 
@@ -107,7 +107,7 @@ Maps node labels (`foundry.gpu=none|workstation|spark`) to unified quotas and le
 
 ```yaml
 # kueue-foundry.yaml
-apiVersion: kueue.x-k8s.io/v1beta1
+apiVersion: kueue.x-k8s.io/v1beta2
 kind: ResourceFlavor
 metadata:
   name: cpu-default
@@ -115,21 +115,24 @@ spec:
   nodeLabels:
     foundry.gpu: none
 ---
-apiVersion: kueue.x-k8s.io/v1beta1
+apiVersion: kueue.x-k8s.io/v1beta2
 kind: ResourceFlavor
 metadata:
   name: gpu-workstation
 spec:
   nodeLabels:
     foundry.gpu: workstation
-  # Interactive pods add matching toleration; batch-deferrable pods do not.
-  tolerations:
+  # CRITICAL: Use `nodeTaints`, NOT `tolerations`!
+  # Kueue injects `spec.tolerations` into every admitted pod (which would let batch-deferrable
+  # jobs silently bypass the desktop presence taint). Setting `nodeTaints` restricts admission
+  # to pods that explicitly declare a matching toleration (`interactive-high`), causing
+  # batch-deferrable jobs to spill to `gpu-spark` or queue cleanly when the desktop is active.
+  nodeTaints:
     - key: foundry.example/desktop-active
-      operator: Equal
       value: "true"
       effect: NoSchedule
 ---
-apiVersion: kueue.x-k8s.io/v1beta1
+apiVersion: kueue.x-k8s.io/v1beta2
 kind: ResourceFlavor
 metadata:
   name: gpu-spark
@@ -137,21 +140,21 @@ spec:
   nodeLabels:
     foundry.gpu: spark
 ---
-apiVersion: kueue.x-k8s.io/v1beta1
+apiVersion: kueue.x-k8s.io/v1beta2
 kind: WorkloadPriorityClass
 metadata:
   name: interactive-high
 value: 1000
 description: "Interactive author sessions; preempts batch-deferrable."
 ---
-apiVersion: kueue.x-k8s.io/v1beta1
+apiVersion: kueue.x-k8s.io/v1beta2
 kind: WorkloadPriorityClass
 metadata:
   name: batch-deferrable
 value: 100
 description: "Unattended Foundry Actions / eval jobs; preemptable by interactive-high."
 ---
-apiVersion: kueue.x-k8s.io/v1beta1
+apiVersion: kueue.x-k8s.io/v1beta2
 kind: ClusterQueue
 metadata:
   name: foundry-cluster-queue
@@ -183,7 +186,7 @@ spec:
             - { name: memory, nominalQuota: 32Gi }
             - { name: nvidia.com/gpu, nominalQuota: "1" }
 ---
-apiVersion: kueue.x-k8s.io/v1beta1
+apiVersion: kueue.x-k8s.io/v1beta2
 kind: LocalQueue
 metadata:
   name: foundry-local-queue

@@ -61,19 +61,31 @@ test("validateCellAtif enforces ATIF-v1.8 schema, run_id, cell identity, and nor
   assert.throws(() => validateCellAtif(makeCellAtif({ runId: "r1", cell: "b", verdict: "approve" }), "r1", "a"), /identity mismatch/);
 });
 
-test("aggregateJudgeScores returns canonical lowercase verdicts and escalates disagreement, schema-invalid cells, and ungrounded URLs to needs_review", () => {
+test("aggregateJudgeScores enforces explicit reject veto and escalates disagreement, schema-invalid cells, and ungrounded URLs to needs_review", () => {
   const highAgreement = [
+    validateCellAtif(makeCellAtif({ runId: "r1", cell: "a", verdict: "approve", score: 0.85 }), "r1", "a"),
+    validateCellAtif(makeCellAtif({ runId: "r1", cell: "b", verdict: "approve", score: 0.78 }), "r1", "b"),
+    validateCellAtif(makeCellAtif({ runId: "r1", cell: "c", verdict: "approve", score: 0.72 }), "r1", "c"),
+  ];
+  const agg = aggregateJudgeScores(highAgreement);
+  assert.equal(agg.verdict, "approve");
+  assert.equal(agg.spread, 0.13);
+
+  // Explicit reject cell MUST veto aggregate approve even when meanScore >= threshold and spread <= maxSpread.
+  const explicitRejectVeto = [
     validateCellAtif(makeCellAtif({ runId: "r1", cell: "a", verdict: "approve", score: 0.85 }), "r1", "a"),
     validateCellAtif(makeCellAtif({ runId: "r1", cell: "b", verdict: "approve", score: 0.78 }), "r1", "b"),
     validateCellAtif(makeCellAtif({ runId: "r1", cell: "c", verdict: "reject", score: 0.65 }), "r1", "c"),
   ];
-  const agg = aggregateJudgeScores(highAgreement);
-  assert.equal(agg.verdict, "approve");
-  assert.equal(agg.spread, 0.2);
+  const vetoAgg = aggregateJudgeScores(explicitRejectVeto);
+  assert.equal(vetoAgg.verdict, "reject");
+  assert.ok(vetoAgg.mean_score >= 0.7);
+  assert.ok(vetoAgg.spread <= 0.35);
 
+  // Wide score disagreement without an explicit reject escalates to needs_review.
   const highDisagreement = [
     validateCellAtif(makeCellAtif({ runId: "r1", cell: "a", verdict: "approve", score: 0.95 }), "r1", "a"),
-    validateCellAtif(makeCellAtif({ runId: "r1", cell: "b", verdict: "reject", score: 0.2 }), "r1", "b"),
+    validateCellAtif(makeCellAtif({ runId: "r1", cell: "b", verdict: "approve", score: 0.5 }), "r1", "b"),
   ];
   assert.equal(aggregateJudgeScores(highDisagreement).verdict, "needs_review");
 
@@ -226,6 +238,150 @@ process.stdout.write(JSON.stringify({
     assert.match(live.conclusion.synthesis?.summary || "", /converge on proceeding/);
     assert.equal(live.atif.steps[live.atif.steps.length - 1].extra.stage, "synthesize");
     assert.deepEqual(validateMapReduceConclusion(live.conclusion), []);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("reduceMapReduce enforces synthesis veto downgrades (reject/needs_review/error/malformed), complete=false on synthesis error, and preserves cell reject veto", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "foundry-reduce-veto-"));
+  try {
+    const runId = "r-veto";
+    const cellsDir = path.join(tmpDir, runId, "cells");
+    fs.mkdirSync(cellsDir, { recursive: true });
+    // Seed two live approving cells so aggregate stats start at `approve`.
+    fs.writeFileSync(
+      path.join(cellsDir, "cell-alpha.atif.json"),
+      JSON.stringify(makeCellAtif({ runId, cell: "alpha", verdict: "approve", score: 0.92, live: true })),
+    );
+    fs.writeFileSync(
+      path.join(cellsDir, "cell-beta.atif.json"),
+      JSON.stringify(makeCellAtif({ runId, cell: "beta", verdict: "approve", score: 0.88, live: true })),
+    );
+
+    const makeMockPi = (name, payload) => {
+      const p = path.join(tmpDir, `${name}.mjs`);
+      fs.writeFileSync(p, `#!/usr/bin/env node\nprocess.stdout.write(${JSON.stringify(JSON.stringify(payload))});\n`, {
+        mode: 0o755,
+      });
+      return p;
+    };
+
+    // 1. Schema-valid synthesis verdict = reject MUST downgrade aggregate approve -> reject.
+    const rejectPi = makeMockPi("mock-reject", {
+      verdict: "reject",
+      score: 0.2,
+      confidence: 0.95,
+      summary: "Synthesis found a cross-cell security blocker.",
+      findings: [{ severity: "error", message: "Cross-cell credential escalation vector." }],
+    });
+    const rejRes = await reduceMapReduce({
+      items: ["alpha", "beta"],
+      useCase: "security-review",
+      runId,
+      transport: "shared-disk",
+      reducePrompt: "Check for cross-cell blockers.",
+      gatewayUrl: "https://ai-gateway.example.com/v1",
+      gatewayToken: "tok",
+      piBin: rejectPi,
+      outDir: tmpDir,
+    });
+    assert.equal(rejRes.verdict, "reject");
+    assert.equal(rejRes.complete, true);
+    assert.equal(rejRes.atif.final_metrics.extra.verdict, "reject");
+    assert.deepEqual(validateMapReduceConclusion(rejRes.conclusion), []);
+
+    // 2. Schema-valid synthesis verdict = needs_review MUST downgrade aggregate approve -> needs_review.
+    const reviewPi = makeMockPi("mock-review", {
+      verdict: "needs_review",
+      score: 0.55,
+      confidence: 0.7,
+      summary: "Ambiguity remains between cells; human sign-off required.",
+      findings: [{ severity: "warning", message: "Need manual confirmation on quota cap." }],
+    });
+    const revRes = await reduceMapReduce({
+      items: ["alpha", "beta"],
+      useCase: "security-review",
+      runId,
+      transport: "shared-disk",
+      reducePrompt: "Check for ambiguity.",
+      gatewayUrl: "https://ai-gateway.example.com/v1",
+      gatewayToken: "tok",
+      piBin: reviewPi,
+      outDir: tmpDir,
+    });
+    assert.equal(revRes.verdict, "needs_review");
+    assert.equal(revRes.complete, true);
+    assert.deepEqual(validateMapReduceConclusion(revRes.conclusion), []);
+
+    // 3. Schema-valid synthesis verdict = error MUST downgrade aggregate approve -> error AND set complete=false.
+    const errorPi = makeMockPi("mock-error", {
+      verdict: "error",
+      score: 0.0,
+      confidence: 1.0,
+      summary: "Synthesis pass failed to verify required evidence.",
+      findings: [{ severity: "error", message: "Missing mandatory verification ledger." }],
+    });
+    const errRes = await reduceMapReduce({
+      items: ["alpha", "beta"],
+      useCase: "security-review",
+      runId,
+      transport: "shared-disk",
+      reducePrompt: "Synthesize evidence.",
+      gatewayUrl: "https://ai-gateway.example.com/v1",
+      gatewayToken: "tok",
+      piBin: errorPi,
+      outDir: tmpDir,
+    });
+    assert.equal(errRes.verdict, "error");
+    assert.equal(errRes.complete, false);
+    assert.equal(errRes.atif.final_metrics.extra.verdict, "error");
+    assert.deepEqual(validateMapReduceConclusion(errRes.conclusion), []);
+
+    // 4. Malformed synthesis payload (bare {"verdict":"approve"}) MUST downgrade approve -> needs_review AND complete=false.
+    const malformedPi = makeMockPi("mock-malformed", { verdict: "approve" });
+    const malRes = await reduceMapReduce({
+      items: ["alpha", "beta"],
+      useCase: "security-review",
+      runId,
+      transport: "shared-disk",
+      reducePrompt: "Synthesize evidence.",
+      gatewayUrl: "https://ai-gateway.example.com/v1",
+      gatewayToken: "tok",
+      piBin: malformedPi,
+      outDir: tmpDir,
+    });
+    assert.equal(malRes.verdict, "needs_review");
+    assert.equal(malRes.complete, false);
+    assert.equal(malRes.conclusion.synthesis?.schema_valid, false);
+    assert.deepEqual(validateMapReduceConclusion(malRes.conclusion), []);
+
+    // 5. Synthesis approve MUST NEVER override an explicit cell-level reject veto.
+    fs.writeFileSync(
+      path.join(cellsDir, "cell-beta.atif.json"),
+      JSON.stringify(makeCellAtif({ runId, cell: "beta", verdict: "reject", score: 0.72, live: true })),
+    );
+    const approvePi = makeMockPi("mock-approve", {
+      verdict: "approve",
+      score: 0.95,
+      confidence: 0.95,
+      summary: "Synthesis attempts to approve despite cell veto.",
+      findings: [],
+    });
+    const cellVetoRes = await reduceMapReduce({
+      items: ["alpha", "beta"],
+      useCase: "security-review",
+      runId,
+      transport: "shared-disk",
+      reducePrompt: "Synthesize evidence.",
+      gatewayUrl: "https://ai-gateway.example.com/v1",
+      gatewayToken: "tok",
+      piBin: approvePi,
+      outDir: tmpDir,
+    });
+    assert.equal(cellVetoRes.verdict, "reject");
+    assert.equal(cellVetoRes.complete, true);
+    assert.deepEqual(validateMapReduceConclusion(cellVetoRes.conclusion), []);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
