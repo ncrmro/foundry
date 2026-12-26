@@ -2,7 +2,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { sanitizeCellId } from "../../agent-cell/index.mjs";
+import { parseCellJudgment, runPiCell, sanitizeCellId } from "../../agent-cell/index.mjs";
 import { getOidcArtifact, getRawArtifact, presignS3Url, putOidcArtifact, putRawArtifact } from "../../s3-raw-artifact/index.mjs";
 
 /**
@@ -116,8 +116,9 @@ export function aggregateJudgeScores(cells, opts = {}) {
 }
 
 /**
- * Collect child ATIF-v1.8 trajectories, compute statistical consensus, emit conclusion.json + aggregate ATIF-v1.8.
- * @param {{ items: string[], useCase: string, target?: string, runId: string, transport: string, requireLive?: boolean, approveThreshold?: number, maxSpread?: number, outDir: string, actOutFile?: string, oidcArtifact?: { mode: "oidc-http" | "oidc-pages", baseUrl: string, prefix: string, audience?: string, jwt?: string }, s3?: { endpoint: string, bucket: string, region: string, accessKey: string, secretKey: string, prefix: string }, fetchImpl?: typeof fetch, sleep?: (ms: number) => Promise<void> }} opts
+ * Collect child ATIF-v1.8 trajectories, compute statistical consensus, optionally run an
+ * agentic synthesis pass over the cell findings, and emit conclusion.json + aggregate ATIF-v1.8.
+ * @param {{ items: string[], useCase: string, target?: string, runId: string, transport: string, requireLive?: boolean, approveThreshold?: number, maxSpread?: number, reducePrompt?: string, model?: string, piThinking?: string, piBin?: string, priorityClass?: string, clientName?: string, gatewayUrl?: string, gatewayToken?: string, gatewayOidcAudience?: string, timeoutMs?: number, outDir: string, actOutFile?: string, oidcArtifact?: { mode: "oidc-http" | "oidc-pages", baseUrl: string, prefix: string, audience?: string, jwt?: string }, s3?: { endpoint: string, bucket: string, region: string, accessKey: string, secretKey: string, prefix: string }, fetchImpl?: typeof fetch, sleep?: (ms: number) => Promise<void> }} opts
  */
 export async function reduceMapReduce(opts) {
   if (!Array.isArray(opts.items) || opts.items.length === 0) {
@@ -192,6 +193,56 @@ export async function reduceMapReduce(opts) {
   const verdict = stats.verdict;
   const now = new Date().toISOString();
 
+  /** @type {{ mode: string, summary: string, verdict: string, output: any, citations: string[] } | null} */
+  let synthesis = null;
+  const reducePrompt = String(opts.reducePrompt ?? "").trim();
+  if (reducePrompt) {
+    if (opts.requireLive && !opts.gatewayUrl) {
+      throw new Error("require_live=true with reduce_prompt requires OPENAI_BASE_URL / OPENAI_API_KEY / AI_GATEWAY_URL.");
+    }
+    if (!opts.gatewayUrl) {
+      synthesis = {
+        mode: "offline-dry-run",
+        verdict: "DRY_RUN",
+        summary: `Offline dry-run synthesis across ${cells.length} cell(s) for use_case=${opts.useCase}.`,
+        output: { verdict: "DRY_RUN", cell_count: cells.length },
+        citations: [],
+      };
+    } else {
+      const model = opts.model || cells[0]?.model || "model-a";
+      const digest = cells
+        .map((c) => `- [${c.cell}] (score=${c.score}, verdict=${c.verdict}): ${c.summary}`)
+        .join("\n");
+      const fullPrompt = [
+        `Synthesize findings across ${cells.length} map cells for use_case="${opts.useCase}"${opts.target ? ` (target: ${opts.target})` : ""}.`,
+        `Instructions: ${reducePrompt}`,
+        `Cell findings:\n${digest}`,
+      ].join("\n\n");
+      const res = await runPiCell({
+        gatewayUrl: opts.gatewayUrl,
+        token: opts.gatewayToken,
+        oidcAudience: opts.gatewayOidcAudience,
+        model,
+        prompt: fullPrompt,
+        priorityClass: opts.priorityClass,
+        clientName: opts.clientName,
+        piTools: "none",
+        piThinking: opts.piThinking || "low",
+        piBin: opts.piBin,
+        timeoutMs: opts.timeoutMs,
+        fetchImpl: opts.fetchImpl,
+      });
+      const judged = parseCellJudgment(res.content);
+      synthesis = {
+        mode: "live-pi",
+        verdict: judged.verdict,
+        summary: judged.summary,
+        output: judged.output,
+        citations: judged.citations,
+      };
+    }
+  }
+
   const conclusion = {
     schema_version: "foundry-map-reduce-conclusion-v1",
     run_id: runId,
@@ -202,11 +253,52 @@ export async function reduceMapReduce(opts) {
     stats,
     cell_count: cells.length,
     cells,
+    ...(synthesis ? { synthesis } : {}),
     timestamp: now,
   };
 
   const totalPromptTokens = cells.reduce((acc, c) => acc + c.usage.prompt_tokens, 0);
   const totalCompletionTokens = cells.reduce((acc, c) => acc + c.usage.completion_tokens, 0);
+  /** @type {any[]} */
+  const atifSteps = [
+    {
+      step_id: 1,
+      timestamp: now,
+      source: "user",
+      message: `Run map-reduce use_case=${opts.useCase} target=${opts.target || "none"} across ${cells.length} cells.`,
+    },
+    ...cells.map((c, idx) => ({
+      step_id: idx + 2,
+      timestamp: c.timestamp || now,
+      source: "agent",
+      message: `[${c.cell}] (${c.mode}) score=${c.score} verdict=${c.verdict}: ${c.summary}`,
+      extra: {
+        stage: "map",
+        cell: c.cell,
+        child_session_id: c.session_id,
+        verdict: c.verdict,
+        score: c.score,
+        retries: c.retries,
+        preempted: c.preempted,
+      },
+    })),
+    {
+      step_id: cells.length + 2,
+      timestamp: now,
+      source: "agent",
+      message: `Reduce aggregated ${cells.length}/${opts.items.length} ATIF trajectories: mean_score=${stats.mean_score}, spread=${stats.spread}, verdict=${verdict}.`,
+      extra: { stage: "reduce", verdict, stats, transport: opts.transport },
+    },
+  ];
+  if (synthesis) {
+    atifSteps.push({
+      step_id: atifSteps.length + 1,
+      timestamp: new Date().toISOString(),
+      source: "agent",
+      message: synthesis.summary,
+      extra: { stage: "synthesize", mode: synthesis.mode, verdict: synthesis.verdict, output: synthesis.output },
+    });
+  }
   const atif = {
     schema_version: "ATIF-v1.8",
     session_id: `map-reduce-${runId}`,
@@ -215,38 +307,9 @@ export async function reduceMapReduce(opts) {
       version: "0.3.0",
       model_name: cells[0]?.model || "model-a",
     },
-    steps: [
-      {
-        step_id: 1,
-        timestamp: now,
-        source: "user",
-        message: `Run map-reduce use_case=${opts.useCase} target=${opts.target || "none"} across ${cells.length} cells.`,
-      },
-      ...cells.map((c, idx) => ({
-        step_id: idx + 2,
-        timestamp: c.timestamp || now,
-        source: "agent",
-        message: `[${c.cell}] (${c.mode}) score=${c.score} verdict=${c.verdict}: ${c.summary}`,
-        extra: {
-          stage: "map",
-          cell: c.cell,
-          child_session_id: c.session_id,
-          verdict: c.verdict,
-          score: c.score,
-          retries: c.retries,
-          preempted: c.preempted,
-        },
-      })),
-      {
-        step_id: cells.length + 2,
-        timestamp: now,
-        source: "agent",
-        message: `Reduce aggregated ${cells.length}/${opts.items.length} ATIF trajectories: mean_score=${stats.mean_score}, spread=${stats.spread}, verdict=${verdict}.`,
-        extra: { stage: "reduce", verdict, stats, transport: opts.transport },
-      },
-    ],
+    steps: atifSteps,
     final_metrics: {
-      total_steps: cells.length + 2,
+      total_steps: atifSteps.length,
       total_prompt_tokens: totalPromptTokens,
       total_completion_tokens: totalCompletionTokens,
       total_cost_usd: 0,
@@ -319,6 +382,13 @@ export async function runCli(env = process.env) {
   const artifactBaseUrl = env.INPUT_ARTIFACT_URL || env.FOUNDRY_ARTIFACT_URL || "";
   const isOidc = transport === "oidc-http" || transport === "oidc-pages";
   const actOutFile = env.ACT_OUT_DIR ? path.join(env.ACT_OUT_DIR, "map-reduce", "atif.json") : undefined;
+  const apiKey = env.INPUT_OPENAI_API_KEY || env.INPUT_GATEWAY_TOKEN || env.OPENAI_API_KEY || "";
+  const baseUrl =
+    env.INPUT_OPENAI_BASE_URL ||
+    env.INPUT_GATEWAY_URL ||
+    env.OPENAI_BASE_URL ||
+    env.AI_GATEWAY_URL ||
+    (apiKey ? "https://api.openai.com/v1" : "");
 
   const res = await reduceMapReduce({
     items,
@@ -329,6 +399,15 @@ export async function runCli(env = process.env) {
     requireLive: String(env.INPUT_REQUIRE_LIVE ?? "false").toLowerCase() === "true",
     approveThreshold: env.INPUT_APPROVE_THRESHOLD ? Number(env.INPUT_APPROVE_THRESHOLD) : undefined,
     maxSpread: env.INPUT_MAX_SPREAD ? Number(env.INPUT_MAX_SPREAD) : undefined,
+    reducePrompt: env.INPUT_REDUCE_PROMPT || "",
+    model: env.INPUT_MODEL || "",
+    piThinking: env.INPUT_PI_THINKING || "low",
+    piBin: env.INPUT_PI_BIN || "pi",
+    priorityClass: env.INPUT_PRIORITY_CLASS || "actions-medium",
+    clientName: env.INPUT_CLIENT_NAME || "",
+    gatewayUrl: baseUrl,
+    gatewayToken: apiKey,
+    gatewayOidcAudience: env.INPUT_GATEWAY_OIDC_AUDIENCE || "",
     outDir: env.INPUT_OUT_DIR || env.ACT_OUT_DIR || ".foundry-out",
     actOutFile,
     oidcArtifact: isOidc

@@ -32,6 +32,50 @@ inputs:
     description: "Maximum score spread (max - min) before flagging NEEDS_REVIEW (default 0.35)"
     required: false
     default: "0.35"
+  reduce_prompt:
+    description: "Optional synthesis prompt to run an agentic reduce step over all collected cell findings"
+    required: false
+    default: ""
+  model:
+    description: "Model ID for agentic synthesis reduce"
+    required: false
+    default: ""
+  pi_thinking:
+    description: "Pi reasoning effort"
+    required: false
+    default: "low"
+  pi_bin:
+    description: "Optional path to pi binary (default: pi)"
+    required: false
+    default: "pi"
+  priority_class:
+    description: "Queue priority header for agentic synthesis"
+    required: false
+    default: "actions-medium"
+  client_name:
+    description: "Optional Client-Name header for agentic synthesis"
+    required: false
+    default: ""
+  openai_base_url:
+    description: "OpenAI-compatible base URL for agentic synthesis"
+    required: false
+    default: ""
+  openai_api_key:
+    description: "Optional static OPENAI_API_KEY (omit to mint Forgejo OIDC JWT)"
+    required: false
+    default: ""
+  gateway_url:
+    description: "Alias for openai_base_url"
+    required: false
+    default: ""
+  gateway_token:
+    description: "Alias for openai_api_key"
+    required: false
+    default: ""
+  gateway_oidc_audience:
+    description: "Optional OIDC audience for AI Gateway"
+    required: false
+    default: ""
   artifact_url:
     description: "OIDC artifact gateway base URL"
     required: false
@@ -94,6 +138,17 @@ runs:
         INPUT_REQUIRE_LIVE: ${{ inputs.require_live }}
         INPUT_APPROVE_THRESHOLD: ${{ inputs.approve_threshold }}
         INPUT_MAX_SPREAD: ${{ inputs.max_spread }}
+        INPUT_REDUCE_PROMPT: ${{ inputs.reduce_prompt }}
+        INPUT_MODEL: ${{ inputs.model }}
+        INPUT_PI_THINKING: ${{ inputs.pi_thinking }}
+        INPUT_PI_BIN: ${{ inputs.pi_bin }}
+        INPUT_PRIORITY_CLASS: ${{ inputs.priority_class }}
+        INPUT_CLIENT_NAME: ${{ inputs.client_name }}
+        INPUT_OPENAI_BASE_URL: ${{ inputs.openai_base_url }}
+        INPUT_OPENAI_API_KEY: ${{ inputs.openai_api_key }}
+        INPUT_GATEWAY_URL: ${{ inputs.gateway_url }}
+        INPUT_GATEWAY_TOKEN: ${{ inputs.gateway_token }}
+        INPUT_GATEWAY_OIDC_AUDIENCE: ${{ inputs.gateway_oidc_audience }}
         INPUT_ARTIFACT_URL: ${{ inputs.artifact_url }}
         INPUT_ARTIFACT_OIDC_AUDIENCE: ${{ inputs.artifact_oidc_audience }}
         INPUT_OUT_DIR: ${{ inputs.out_dir }}

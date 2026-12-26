@@ -147,3 +147,55 @@ test("reduceMapReduce collects child ATIF-v1.8 trajectories and fails closed on 
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("reduceMapReduce runs optional agentic synthesis pass when reducePrompt is set", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "foundry-reduce-synth-"));
+  try {
+    await runAgentCell({ cell: "market", useCase: "deep-research", runId: "r99", outDir: tmpDir });
+    await runAgentCell({ cell: "tech", useCase: "deep-research", runId: "r99", outDir: tmpDir });
+
+    const dry = await reduceMapReduce({
+      items: ["market", "tech"],
+      useCase: "deep-research",
+      target: "RQ-0001",
+      runId: "r99",
+      transport: "shared-disk",
+      reducePrompt: "Synthesize the research areas into one executive recommendation.",
+      outDir: tmpDir,
+    });
+    assert.equal(dry.conclusion.synthesis?.mode, "offline-dry-run");
+    assert.equal(dry.atif.steps[dry.atif.steps.length - 1].extra.stage, "synthesize");
+
+    const mockPi = path.join(tmpDir, "mock-pi.mjs");
+    fs.writeFileSync(
+      mockPi,
+      `#!/usr/bin/env node
+process.stdout.write(JSON.stringify({
+  verdict: "APPROVE",
+  score: 0.89,
+  confidence: 0.9,
+  summary: "Both market and technical cells converge on proceeding.",
+}));
+`,
+      { mode: 0o755 },
+    );
+
+    const live = await reduceMapReduce({
+      items: ["market", "tech"],
+      useCase: "deep-research",
+      target: "RQ-0001",
+      runId: "r99",
+      transport: "shared-disk",
+      reducePrompt: "Synthesize the research areas into one executive recommendation.",
+      gatewayUrl: "https://ai-gateway.example.com/v1",
+      gatewayToken: "tok",
+      piBin: mockPi,
+      outDir: tmpDir,
+    });
+    assert.equal(live.conclusion.synthesis?.mode, "live-pi");
+    assert.match(live.conclusion.synthesis?.summary || "", /converge on proceeding/);
+    assert.equal(live.atif.steps[live.atif.steps.length - 1].extra.stage, "synthesize");
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

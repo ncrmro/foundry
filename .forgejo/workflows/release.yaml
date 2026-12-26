@@ -16,7 +16,7 @@ concurrency:
 jobs:
   release:
     if: ${{ vars.FOUNDRY_RELEASE_ENABLED == 'true' && github.ref == 'refs/heads/main' && vars.OPENBAO_ADDR != '' }}
-    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-slim' }}
+    runs-on: ${{ vars.CI_RUNNER }}
     enable-openid-connect: true
     timeout-minutes: 15
     env:
@@ -25,6 +25,7 @@ jobs:
       TARGET_REPO: ${{ github.repository }}
       REPO_OWNER: ${{ github.repository_owner }}
       RELEASE_HUMANS: ${{ vars.RELEASE_HUMANS || '' }}
+      FOUNDRY_OCI_IMAGE: ${{ vars.FOUNDRY_OCI_IMAGE || '' }}
     steps:
       - uses: https://data.forgejo.org/actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -116,20 +117,7 @@ jobs:
             prs_json="$(curl --fail --silent --show-error --max-time 20 \
               -H "Authorization: token ${RELEASE_TOKEN}" \
               "${API}/pulls?state=closed&sort=recentupdate&limit=20")"
-            PRS_JSON="$prs_json" HEAD_SHA="${GITHUB_SHA}" RELEASE_HUMANS="${RELEASE_HUMANS}" node <<'NODE'
-            const prs = JSON.parse(process.env.PRS_JSON);
-            const humans = new Set(process.env.RELEASE_HUMANS.split(",").map((s) => s.trim()).filter(Boolean));
-            const match = prs.find((p) => p.merged && p.merge_commit_sha === process.env.HEAD_SHA);
-            if (!match) throw new Error(`No merged PR found for commit ${process.env.HEAD_SHA}; refusing to tag.`);
-            if (match.head?.repo?.full_name !== process.env.TARGET_REPO || match.head?.ref !== "release/next" || match.base?.ref !== "main") {
-              throw new Error(`PR #${match.number} is ${match.head?.ref}->${match.base?.ref}, expected release/next->main.`);
-            }
-            const merger = match.merged_by?.login || "";
-            if (!humans.has(merger)) {
-              throw new Error(`PR #${match.number} merged by '${merger}', not in RELEASE_HUMANS.`);
-            }
-            console.log(`Verified human release PR #${match.number} merged by ${merger}.`);
-          NODE
+            PRS_JSON="$prs_json" HEAD_SHA="${GITHUB_SHA}" RELEASE_HUMANS="${RELEASE_HUMANS}" node scripts/ci/verify-release-pr.mjs
 
             # Reconcile tag and Forgejo Release independently for idempotent retries.
             if git show-ref --verify --quiet "refs/tags/${VER}"; then
@@ -151,6 +139,35 @@ jobs:
                 -H "Authorization: token ${RELEASE_TOKEN}" \
                 -H "Content-Type: application/json" \
                 "${API}/releases" -d "$payload" >/dev/null
+            fi
+
+            # Promote OCI SemVer + latest channels from a single resolved immutable digest when configured.
+            if [ -n "${FOUNDRY_OCI_IMAGE}" ]; then
+              if [[ ! "${FOUNDRY_OCI_IMAGE}" =~ ^(git\.ncrmro\.com|ghcr\.io)/[a-z0-9._/-]+$ ]]; then
+                echo "ERROR: FOUNDRY_OCI_IMAGE must start with git.ncrmro.com/ or ghcr.io/ and contain no tag/digest, got '${FOUNDRY_OCI_IMAGE}'." >&2
+                exit 1
+              fi
+              if ! command -v crane >/dev/null 2>&1; then
+                echo "ERROR: FOUNDRY_OCI_IMAGE is configured but crane is not installed on the runner." >&2
+                exit 1
+              fi
+              reg_host="${FOUNDRY_OCI_IMAGE%%/*}"
+              printf '%s' "${RELEASE_TOKEN}" | crane auth login "$reg_host" -u "${GITHUB_ACTOR}" --password-stdin
+              short_sha="${GITHUB_SHA:0:12}"
+              oci_digest=""
+              for candidate_tag in "sha-${short_sha}" "${GITHUB_SHA}" "main"; do
+                if digest_out="$(crane digest "${FOUNDRY_OCI_IMAGE}:${candidate_tag}" 2>/dev/null)" && [[ "$digest_out" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+                  oci_digest="$digest_out"
+                  echo "Resolved ${FOUNDRY_OCI_IMAGE}:${candidate_tag} -> ${oci_digest}"
+                  break
+                fi
+              done
+              if [ -z "$oci_digest" ]; then
+                echo "ERROR: Failed to resolve immutable OCI digest for ${FOUNDRY_OCI_IMAGE} (tried sha-${short_sha}, ${GITHUB_SHA}, main)." >&2
+                exit 1
+              fi
+              crane tag "${FOUNDRY_OCI_IMAGE}@${oci_digest}" "$VER"
+              crane tag "${FOUNDRY_OCI_IMAGE}@${oci_digest}" latest
             fi
             exit 0
           fi

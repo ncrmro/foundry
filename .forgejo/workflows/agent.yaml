@@ -27,6 +27,16 @@ on:
         required: false
         type: string
         default: "model-a"
+      pi_tools:
+        description: "Optional comma-separated Pi tool allowlist (blank or 'none' disables tools)"
+        required: false
+        type: string
+        default: ""
+      pi_thinking:
+        description: "Pi reasoning effort (off | minimal | low | medium | high)"
+        required: false
+        type: string
+        default: "low"
       priority_class:
         description: "Queue priority header"
         required: false
@@ -99,20 +109,22 @@ on:
 
 jobs:
   agent:
-    runs-on: ${{ inputs.runner || vars.CI_RUNNER || vars.AGENT_RUNNER || 'self-hosted' }}
+    runs-on: ${{ inputs.runner || vars.CI_RUNNER || vars.AGENT_RUNNER }}
     enable-openid-connect: true
     outputs:
       verdict: ${{ steps.cell.outputs.verdict }}
       status: ${{ steps.cell.outputs.status }}
     steps:
       - id: cell
-        uses: https://github.com/ncrmro/foundry/actions/agent-cell@main
+        uses: ncrmro/foundry/actions/agent-cell@main
         with:
           cell: ${{ inputs.cell || 'agent-1' }}
           use_case: ${{ inputs.use_case || 'agent-cell' }}
           target: ${{ inputs.target || '' }}
           prompt: ${{ inputs.prompt || '' }}
           model: ${{ inputs.model || 'model-a' }}
+          pi_tools: ${{ inputs.pi_tools || '' }}
+          pi_thinking: ${{ inputs.pi_thinking || 'low' }}
           priority_class: ${{ inputs.priority_class || 'actions-medium' }}
           client_name: ${{ inputs.client_name || '' }}
           require_live: ${{ inputs.require_live == true && 'true' || 'false' }}

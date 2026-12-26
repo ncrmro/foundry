@@ -1,79 +1,9 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { callGatewayWithRetry, parseCellJudgment, runAgentCell, searchDuckDuckGo } from "./index.mjs";
-
-test("callGatewayWithRetry retries 429 + X-Keystone-Preempted and succeeds", async () => {
-  let calls = 0;
-  let seenPriority = "";
-  const server = http.createServer((req, res) => {
-    calls++;
-    seenPriority = String(req.headers["x-keystone-priority"] ?? "");
-    req.resume();
-    req.on("end", () => {
-      if (calls === 1) {
-        res.writeHead(429, { "retry-after": "0.01", "x-keystone-preempted": "true" });
-        res.end("preempted");
-        return;
-      }
-      res.writeHead(200, { "content-type": "application/json" });
-      res.end(JSON.stringify({ choices: [{ message: { content: "APPROVE: looks clean" } }] }));
-    });
-  });
-  await new Promise((r) => server.listen(0, "127.0.0.1", () => r(undefined)));
-  const addr = /** @type {import("node:net").AddressInfo} */ (server.address());
-  try {
-    const res = await callGatewayWithRetry({
-      gatewayUrl: `http://127.0.0.1:${addr.port}`,
-      model: "model-a",
-      prompt: "review",
-      priorityClass: "evals-low",
-      baseDelayMs: 5,
-      sleep: async () => {},
-    });
-    assert.equal(res.attempts, 2);
-    assert.equal(res.retries, 1);
-    assert.equal(res.preempted, true);
-    assert.equal(seenPriority, "evals-low");
-    assert.match(res.content, /APPROVE/);
-  } finally {
-    server.close();
-  }
-});
-
-test("callGatewayWithRetry does NOT retry timed-out POSTs and rejects malformed JSON", async () => {
-  let timeoutCalls = 0;
-  await assert.rejects(
-    () =>
-      callGatewayWithRetry({
-        gatewayUrl: "http://127.0.0.1:1",
-        model: "model-a",
-        prompt: "p",
-        fetchImpl: async () => {
-          timeoutCalls++;
-          const err = new Error("The operation was aborted due to timeout");
-          err.name = "TimeoutError";
-          throw err;
-        },
-      }),
-    /timeout/,
-  );
-  assert.equal(timeoutCalls, 1);
-
-  await assert.rejects(
-    () =>
-      callGatewayWithRetry({
-        gatewayUrl: "http://127.0.0.1:1",
-        model: "model-a",
-        prompt: "p",
-        fetchImpl: async () => new Response("not-json", { status: 200 }),
-      }),
-    /invalid JSON/,
-  );
-});
+import { buildPiArgs, buildPiEnv, parseCellJudgment, runAgentCell, runPiCell, searchDuckDuckGo } from "./index.mjs";
 
 test("runAgentCell writes explicit offline-dry-run receipt and fails closed on upload error", async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "foundry-agent-cell-"));
@@ -107,41 +37,60 @@ test("runAgentCell writes explicit offline-dry-run receipt and fails closed on u
   }
 });
 
-test("callGatewayWithRetry refreshes Forgejo OIDC JWT per attempt when no static OPENAI_API_KEY is set", async () => {
+test("runPiCell mints Forgejo OIDC JWT when no static OPENAI_API_KEY is set and strips OIDC env from pi", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "foundry-pi-oidc-"));
+  const mockPi = path.join(tmpDir, "mock-pi.mjs");
+  const probeOut = path.join(tmpDir, "probe.json");
+  fs.writeFileSync(
+    mockPi,
+    `#!/usr/bin/env node
+import fs from "node:fs";
+import path from "node:path";
+const agentDir = process.env.PI_CODING_AGENT_DIR;
+const models = JSON.parse(fs.readFileSync(path.join(agentDir, "models.json"), "utf8"));
+const token = fs.readFileSync(path.join(agentDir, "ai-gateway-token"), "utf8").trim();
+fs.writeFileSync(${JSON.stringify(probeOut)}, JSON.stringify({
+  token,
+  apiKey: models.providers["ai-gateway"].apiKey,
+  hasOidcUrl: Boolean(process.env.ACTIONS_ID_TOKEN_REQUEST_URL),
+  hasOidcTok: Boolean(process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN),
+}));
+process.stdout.write("APPROVE: oidc staged cleanly");
+`,
+    { mode: 0o755 },
+  );
   const prevUrl = process.env.ACTIONS_ID_TOKEN_REQUEST_URL;
   const prevTok = process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN;
   process.env.ACTIONS_ID_TOKEN_REQUEST_URL = "https://git.example.com/oidc?run=1";
   process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN = "req-tok";
   let mints = 0;
-  /** @type {string[]} */
-  const seenAuth = [];
   try {
-    const res = await callGatewayWithRetry({
+    const res = await runPiCell({
       gatewayUrl: "https://ai-gateway.example.com/v1",
       model: "model-a",
       prompt: "hi",
-      baseDelayMs: 1,
-      sleep: async () => {},
-      fetchImpl: async (url, init) => {
+      piBin: mockPi,
+      fetchImpl: async (url) => {
         if (String(url).includes("/oidc")) {
           mints++;
-          return new Response(JSON.stringify({ value: `jwt-attempt-${mints}` }), { status: 200 });
+          return new Response(JSON.stringify({ value: "jwt-oidc-pi" }), { status: 200 });
         }
-        seenAuth.push(String(/** @type {Record<string, string>} */ (init?.headers)?.authorization));
-        if (seenAuth.length === 1) {
-          return new Response("busy", { status: 429, headers: { "x-keystone-preempted": "true" } });
-        }
-        return new Response(JSON.stringify({ choices: [{ message: { content: "APPROVE" } }] }), { status: 200 });
+        throw new Error(`unexpected fetch: ${url}`);
       },
     });
-    assert.equal(res.attempts, 2);
-    assert.equal(mints, 2);
-    assert.deepEqual(seenAuth, ["Bearer jwt-attempt-1", "Bearer jwt-attempt-2"]);
+    assert.equal(mints, 1);
+    assert.match(res.content, /APPROVE/);
+    const probe = JSON.parse(fs.readFileSync(probeOut, "utf8"));
+    assert.equal(probe.token, "jwt-oidc-pi");
+    assert.match(probe.apiKey, /^!cat /);
+    assert.equal(probe.hasOidcUrl, false);
+    assert.equal(probe.hasOidcTok, false);
   } finally {
     if (prevUrl === undefined) delete process.env.ACTIONS_ID_TOKEN_REQUEST_URL;
     else process.env.ACTIONS_ID_TOKEN_REQUEST_URL = prevUrl;
     if (prevTok === undefined) delete process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN;
     else process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN = prevTok;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
 
@@ -225,4 +174,98 @@ test("DDGS retries relative redirects without inventing a citation host", async 
   });
   assert.deepEqual(backends, ["auto", "bing"]);
   assert.deepEqual(hits.map(hit => hit.url), ["https://example.org/source"]);
+});
+
+test("buildPiEnv strips Forgejo/OIDC/S3/INPUT secrets and sets PI_CODING_AGENT_DIR", () => {
+  const env = buildPiEnv({
+    agentDir: "/tmp/pi-test",
+    baseEnv: {
+      PATH: "/usr/bin",
+      FORGEJO_TOKEN: "secret-fj",
+      GITHUB_TOKEN: "secret-gh",
+      ACTIONS_ID_TOKEN_REQUEST_TOKEN: "secret-oidc",
+      AWS_SECRET_ACCESS_KEY: "secret-aws",
+      INPUT_GATEWAY_TOKEN: "secret-input",
+      HOME: "/home/runner",
+    },
+  });
+  assert.equal(env.PI_CODING_AGENT_DIR, "/tmp/pi-test");
+  assert.equal(env.PI_OFFLINE, "1");
+  assert.equal(env.PATH, "/usr/bin");
+  assert.equal(env.FORGEJO_TOKEN, undefined);
+  assert.equal(env.GITHUB_TOKEN, undefined);
+  assert.equal(env.ACTIONS_ID_TOKEN_REQUEST_TOKEN, undefined);
+  assert.equal(env.AWS_SECRET_ACCESS_KEY, undefined);
+  assert.equal(env.INPUT_GATEWAY_TOKEN, undefined);
+});
+
+test("buildPiArgs configures offline mode, MCP toggle, and tool allowlist", () => {
+  const noTools = buildPiArgs({ model: "model-a", prompt: "hello", enableMcp: false, tools: "" });
+  assert.ok(noTools.includes("--offline"));
+  assert.ok(noTools.includes("--no-mcp"));
+  assert.ok(noTools.includes("--no-tools"));
+  assert.equal(noTools[noTools.length - 1], "hello");
+
+  const withMcp = buildPiArgs({ model: "model-a", prompt: "search", enableMcp: true, tools: "read,write" });
+  assert.ok(withMcp.includes("builtin:mcp"));
+  assert.ok(withMcp.includes("--tools"));
+  assert.ok(withMcp.includes("read,write"));
+});
+
+test("runAgentCell runs isolated tokenless pi CLI, stages models.json, and emits ATIF-v1.8", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "foundry-pi-cell-"));
+  const mockPi = path.join(tmpDir, "mock-pi.mjs");
+  const probeOut = path.join(tmpDir, "probe.json");
+  fs.writeFileSync(
+    mockPi,
+    `#!/usr/bin/env node
+import fs from "node:fs";
+import path from "node:path";
+const agentDir = process.env.PI_CODING_AGENT_DIR;
+const models = JSON.parse(fs.readFileSync(path.join(agentDir, "models.json"), "utf8"));
+fs.writeFileSync(${JSON.stringify(probeOut)}, JSON.stringify({
+  agentDir,
+  hasForgejoToken: Boolean(process.env.FORGEJO_TOKEN),
+  hasOidcToken: Boolean(process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN),
+  providerBaseUrl: models.providers["ai-gateway"].baseUrl,
+  args: process.argv.slice(2),
+}));
+process.stdout.write(JSON.stringify({ score: 0.91, confidence: 0.88, verdict: "APPROVE", summary: "Pi cell verified cleanly." }));
+`,
+    { mode: 0o755 },
+  );
+
+  const prevFj = process.env.FORGEJO_TOKEN;
+  process.env.FORGEJO_TOKEN = "should-not-leak";
+  try {
+    const { atif, receipt, receiptPath } = await runAgentCell({
+      cell: "design-critic",
+      useCase: "persona-review",
+      target: "preview/index.html",
+      prompt: "Review visual hierarchy",
+      model: "model-a",
+      piBin: mockPi,
+      piTools: "read",
+      piThinking: "medium",
+      gatewayUrl: "https://ai-gateway.example.com/v1",
+      gatewayToken: "static-test-token",
+      runId: "pi-run-1",
+      outDir: tmpDir,
+    });
+    assert.equal(receipt.mode, "live-pi");
+    assert.equal(receipt.verdict, "APPROVE");
+    assert.equal(receipt.score, 0.91);
+    assert.equal(atif.schema_version, "ATIF-v1.8");
+    assert.equal(fs.existsSync(receiptPath), true);
+
+    const probe = JSON.parse(fs.readFileSync(probeOut, "utf8"));
+    assert.equal(probe.hasForgejoToken, false);
+    assert.equal(probe.hasOidcToken, false);
+    assert.equal(probe.providerBaseUrl, "https://ai-gateway.example.com/v1");
+    assert.equal(fs.existsSync(probe.agentDir), false, "temporary PI_CODING_AGENT_DIR must be cleaned up");
+  } finally {
+    if (prevFj === undefined) delete process.env.FORGEJO_TOKEN;
+    else process.env.FORGEJO_TOKEN = prevFj;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });

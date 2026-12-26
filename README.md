@@ -216,6 +216,20 @@ These visuals are planned for `docs/assets/readme/` (and the Foundry lab page) s
 - [docs/action-platforms.md](docs/action-platforms.md) — Workflow portability and platform differences
 - [docs/storage.md](docs/storage.md) — Bucket layout, compression, and ZFS guidance
 - [docs/runbook.md](docs/runbook.md) — Telemetry, AI gateway, and measurement operations
-- [docs/runbooks/openbao-github-integration.md](docs/runbooks/openbao-github-integration.md) — OpenBao-backed Foundry ↔ GitHub mirroring (`auth/jwt-forgejo`), unified PAT/GitHub App secret contract, attested Tier-0 GHCR releases, and inbound webhook verification
+- [docs/runbooks/openbao-github-integration.md](docs/runbooks/openbao-github-integration.md) — OpenBao-backed Foundry ↔ GitHub mirroring (`auth/jwt-forgejo`), unified PAT/GitHub App secret contract, outbound GitHub Releases & OCI mirroring from private Foundry (zero GitHub Actions), and inbound webhook verification
+- [docs/runbooks/k8s/reconciler/README.md](docs/runbooks/k8s/reconciler/README.md) — Declarative Forgejo repository reconciler (`reconcile-repos.mjs`), concurrency enforcement, and `pinned_workflows` SHA pinning for reusable workflows and composite actions
 - [docs/ci-limits.md](docs/ci-limits.md) — Runner sizing and CI resource budgets
+- [docs/git-sha256.md](docs/git-sha256.md) — Known limitation & roadmap: planned Git SHA-256 repository support, upstream blockers, and migration notes
 - [docs/changelog/](docs/changelog/) — Engineering notes and benchmark results
+
+## Optional Repository Automation (`.forgejo/workflows/`)
+
+These optional Forgejo Actions workflows maintain the Foundry repository itself (and can be adapted for your own repositories); they are **not required** for the Docker Compose quickstart above. Workflows that run on `vars.CI_RUNNER` (or `vars.AGENT_RUNNER` for agent jobs) require those Actions variables to be explicitly configured—there is no hardcoded runner fallback (`containers/forgejo-job` builds remain pinned to Docker-capable `ubuntu-latest` runners).
+
+| Workflow | Trigger | Requires | Purpose |
+| --- | --- | --- | --- |
+| `validate.yaml` | `pull_request`, `push` (`main`) | `CI_RUNNER` | Image digest BOM check, workflow invariants, action & reconciler unit tests, DuckDB SQL checks, and ATIF-v1.8 validation |
+| `release.yaml` | `push` (`main`), `workflow_dispatch` | `CI_RUNNER`, `OPENBAO_ADDR`, `FOUNDRY_RELEASE_ENABLED=true`, `RELEASE_HUMANS`, `git-cliff`; optional `FOUNDRY_OCI_IMAGE` + `crane` | OpenBao OIDC (`foundry-release-<owner>`) + `git-cliff` rolling `alpha` prerelease, `release/next` PR automation, human-verified `vX.Y.Z` tagging, and optional `vX.Y.Z` / `latest` OCI promotion from a single resolved immutable digest |
+| `mirror-github.yaml` | `push` (`main`, `v*`), `workflow_dispatch` | `CI_RUNNER`, `OPENBAO_ADDR`, `FOUNDRY_MIRROR_ENABLED=true`, `RELEASE_HUMANS` (for `v*` tags) | OpenBao OIDC (`foundry-github-mirror`) Git mirror + GitHub Release creation on verified `v*` stable and SemVer prerelease tags |
+| `persona-review.yaml` | `pull_request` (`README.md`, `docs/**`), `workflow_dispatch` | `CI_RUNNER`, `FOUNDRY_PERSONA_REVIEW_ENABLED=true`; optional `FOUNDRY_PERSONA_REVIEW_LIVE=true` (otherwise offline dry-run fixture check) | Public-safe multi-persona documentation review via URL-qualified `persona-review.yml` (same-repo PRs only; fork PRs excluded) |
+| `cron-update-images.yml` | Weekly cron, `containers/forgejo-job/**`, `workflow_dispatch` | `ubuntu-latest` (Docker daemon) for image build; `CI_RUNNER` for vendor digest PRs | Builds/verifies `containers/forgejo-job` (`<sha>`, `main`, `alpha`) and opens rolling vendor digest update PRs |

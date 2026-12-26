@@ -53,13 +53,16 @@ jobs:
         env:
           IMAGE: git.ncrmro.com/ncrmro/containers/forgejo-job:${{ github.sha }}
           MAIN_TAG: git.ncrmro.com/ncrmro/containers/forgejo-job:main
+          ALPHA_TAG: git.ncrmro.com/ncrmro/containers/forgejo-job:alpha
           REGISTRY_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           printf '%s' "$REGISTRY_TOKEN" | docker login git.ncrmro.com -u "${{ github.actor }}" --password-stdin
           docker tag "$IMAGE" "$MAIN_TAG"
+          docker tag "$IMAGE" "$ALPHA_TAG"
           docker push "$IMAGE"
           docker push "$MAIN_TAG"
+          docker push "$ALPHA_TAG"
           digest="$(docker inspect --format '{{index .RepoDigests 0}}' "$IMAGE")"
           echo "Published: $digest"
           printf 'digest=%s\n' "$digest" >> "$GITHUB_OUTPUT"
@@ -78,7 +81,7 @@ jobs:
 
   check-vendor-digests:
     if: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
-    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-slim' }}
+    runs-on: ${{ vars.CI_RUNNER }}
     timeout-minutes: 15
     env:
       FORGEJO_SERVER_URL: ${{ github.server_url }}
@@ -92,81 +95,7 @@ jobs:
       - name: Check upstream vendor image digests and update pins
         run: |
           set -euo pipefail
-          node <<'NODE'
-          const { execFileSync } = require('node:child_process');
-          const fs = require('node:fs');
-          const path = require('node:path');
-
-          const manifestPath = 'config/images.json';
-          const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
-          const scanDirs = ['compose', 'docs/runbooks/k8s', 'examples'];
-          const changes = [];
-
-          function walkYaml(dir, acc = []) {
-            if (!fs.existsSync(dir)) return acc;
-            for (const entry of fs.readdirSync(dir)) {
-              if (entry === 'node_modules' || entry === '.git') continue;
-              const full = path.join(dir, entry);
-              const st = fs.statSync(full);
-              if (st.isDirectory()) walkYaml(full, acc);
-              else if (entry.endsWith('.yaml') || entry.endsWith('.yml')) acc.push(full);
-            }
-            return acc;
-          }
-
-          function resolveDigest(ref) {
-            try {
-              const out = execFileSync('crane', ['digest', ref], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
-              if (/^sha256:[a-f0-9]{64}$/.test(out)) return out;
-            } catch {}
-            const raw = execFileSync(
-              'docker',
-              ['buildx', 'imagetools', 'inspect', '--format', '{{json .Manifest.Digest}}', ref],
-              { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }
-            ).trim();
-            const parsed = JSON.parse(raw);
-            if (!/^sha256:[a-f0-9]{64}$/.test(parsed)) {
-              throw new Error(`Unexpected digest for ${ref}: ${raw}`);
-            }
-            return parsed;
-          }
-
-          const yamlFiles = scanDirs.flatMap((d) => walkYaml(d));
-
-          for (const img of manifest.images) {
-            if ((img.policy || 'retag-only') !== 'retag-only') continue;
-            const ref = `${img.upstream_repo}:${img.upstream_tag}`;
-            const latestDigest = resolveDigest(ref);
-            if (latestDigest === img.digest) {
-              console.log(`unchanged: ${img.oci_path || img.name} (${img.digest})`);
-              continue;
-            }
-            const oldPinned = img.pinned_ref;
-            const newPinned = img.upstream_tag === 'latest' && !oldPinned.includes(':latest@')
-              ? `${img.upstream_repo}@${latestDigest}`
-              : `${img.upstream_repo}:${img.upstream_tag}@${latestDigest}`;
-
-            img.digest = latestDigest;
-            img.pinned_ref = newPinned;
-            changes.push({ name: img.oci_path || img.name, oldDigest: oldPinned.split('@')[1], newDigest: latestDigest });
-
-            for (const file of yamlFiles) {
-              const content = fs.readFileSync(file, 'utf8');
-              if (content.includes(oldPinned)) {
-                fs.writeFileSync(file, content.split(oldPinned).join(newPinned));
-              }
-            }
-            console.log(`updated: ${img.oci_path || img.name} -> ${latestDigest}`);
-          }
-
-          if (changes.length > 0) {
-            fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + '\n');
-            fs.writeFileSync(
-              '/tmp/vendor-digest-changes.md',
-              changes.map((c) => `- \`${c.name}\`: \`${c.oldDigest}\` -> \`${c.newDigest}\``).join('\n') + '\n'
-            );
-          }
-          NODE
+          node scripts/ci/update-vendor-digests.mjs
           node scripts/images-bom.mjs --check
 
       - name: Open or update rolling chore/update-base-images PR

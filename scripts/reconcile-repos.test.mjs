@@ -8,6 +8,7 @@ import {
   mergeSpec,
   parseYaml,
   readContainedSpecFile,
+  reconcilePinnedWorkflowsContent,
   reconcileWorkflowConcurrencyContent,
   workflowMatchesPattern,
 } from "./reconcile-repos.mjs";
@@ -205,4 +206,173 @@ test("readContainedSpecFile rejects traversal and missing files", () => {
   assert.throws(() => readContainedSpecFile(specDir, "../../../../package.json"), /escapes spec directory/);
   assert.throws(() => readContainedSpecFile(specDir, "does-not-exist.yaml"), /does not exist/);
   assert.throws(() => readContainedSpecFile(specDir, "files"), /not a regular file/);
+});
+
+test("reconcilePinnedWorkflowsContent pins both reusable workflows and composite actions cleanly", () => {
+  const wantMirrorSha = "c2234f7f10f9060fe7d3c7466ce4dac72f0a0be0";
+  const wantCfSha = "0123456789abcdef0123456789abcdef01234567";
+  const input = [
+    "name: Deploy and Mirror",
+    "jobs:",
+    "  mirror:",
+    "    uses: ks/foundry-actions/.forgejo/workflows/mirror-github.yaml@8b314aaf6f02b74868102b8a981f9370585c7e18 # keep comment",
+    "  deploy:",
+    "    runs-on: ${{ vars.CI_RUNNER }}",
+    "    steps:",
+    "      - uses: ks/actions/cloudflare-oidc-deploy@main",
+    "      - name: Qualified URL composite action",
+    "        uses: 'https://git.example.com/ks/actions/cloudflare-oidc-deploy@v1' # pinned",
+    "      # uses: ks/actions/cloudflare-oidc-deploy@do-not-touch",
+    "",
+  ].join("\n");
+
+  const pins = {
+    "ks/foundry-actions/.forgejo/workflows/mirror-github.yaml": wantMirrorSha,
+    "ks/actions/cloudflare-oidc-deploy": wantCfSha,
+  };
+
+  const res = reconcilePinnedWorkflowsContent(input, pins, {
+    trustedHosts: ["git.example.com"],
+  });
+  assert.equal(res.status, "drifted");
+  assert.equal(res.drifted.length, 3);
+  assert.match(
+    res.content,
+    new RegExp(`uses: ks/foundry-actions/.forgejo/workflows/mirror-github.yaml@${wantMirrorSha} # keep comment`)
+  );
+  assert.match(res.content, new RegExp(`- uses: ks/actions/cloudflare-oidc-deploy@${wantCfSha}\\n`));
+  assert.match(
+    res.content,
+    new RegExp(`uses: 'https://git.example.com/ks/actions/cloudflare-oidc-deploy@${wantCfSha}' # pinned`)
+  );
+  assert.match(res.content, /# uses: ks\/actions\/cloudflare-oidc-deploy@do-not-touch/);
+
+  // Idempotent on second pass
+  const second = reconcilePinnedWorkflowsContent(res.content, pins, {
+    trustedHosts: ["git.example.com"],
+  });
+  assert.equal(second.status, "in_sync");
+  assert.equal(second.content, res.content);
+  assert.deepEqual(second.drifted, []);
+});
+
+test("reconcilePinnedWorkflowsContent never rewrites uses: inside multiline YAML block scalars", () => {
+  const wantSha = "0123456789abcdef0123456789abcdef01234567";
+  const input = [
+    "name: Script With Embedded YAML",
+    "jobs:",
+    "  test:",
+    "    runs-on: ${{ vars.CI_RUNNER }}",
+    "    steps:",
+    "      - name: Generate sample workflow",
+    "        run: |",
+    "          cat <<'EOF' > /tmp/sample.yaml",
+    "          uses: org/actions/deploy@main",
+    "          - uses: org/actions/deploy@v1",
+    "",
+    "          uses: https://git.example.com/org/actions/deploy@main",
+    "          EOF",
+    "      - run: >-",
+    "          echo 'uses: org/actions/deploy@main'",
+    "          uses: org/actions/deploy@v2",
+    "      - uses: org/actions/deploy@main",
+    "",
+  ].join("\n");
+
+  const res = reconcilePinnedWorkflowsContent(
+    input,
+    { "org/actions/deploy": wantSha },
+    { trustedHosts: ["git.example.com"] }
+  );
+
+  assert.equal(res.status, "drifted");
+  assert.equal(res.drifted.length, 1);
+  assert.match(res.content, /          uses: org\/actions\/deploy@main\n/);
+  assert.match(res.content, /          - uses: org\/actions\/deploy@v1\n/);
+  assert.match(res.content, /          uses: https:\/\/git\.example\.com\/org\/actions\/deploy@main\n/);
+  assert.match(res.content, /          uses: org\/actions\/deploy@v2\n/);
+  assert.match(res.content, new RegExp(`      - uses: org/actions/deploy@${wantSha}\\n`));
+});
+
+test("reconcilePinnedWorkflowsContent leaves unrelated external hostnames untouched", () => {
+  const wantSha = "fedcba9876543210fedcba9876543210fedcba98";
+  const input = [
+    "name: Host Safety",
+    "jobs:",
+    "  check:",
+    "    runs-on: ${{ vars.CI_RUNNER }}",
+    "    steps:",
+    "      - uses: org/actions/deploy@main",
+    "      - uses: https://git.example.com/org/actions/deploy@v1",
+    "      - uses: https://evil.example/org/actions/deploy@v1",
+    "      - uses: https://github.com/org/actions/deploy@v1",
+    "",
+  ].join("\n");
+
+  // Without trustedHosts, only bare local ref matches
+  const bareOnly = reconcilePinnedWorkflowsContent(input, { "org/actions/deploy": wantSha });
+  assert.equal(bareOnly.status, "drifted");
+  assert.equal(bareOnly.drifted.length, 1);
+  assert.match(bareOnly.content, new RegExp(`- uses: org/actions/deploy@${wantSha}\\n`));
+  assert.match(bareOnly.content, /- uses: https:\/\/git\.example\.com\/org\/actions\/deploy@v1\n/);
+  assert.match(bareOnly.content, /- uses: https:\/\/evil\.example\/org\/actions\/deploy@v1\n/);
+  assert.match(bareOnly.content, /- uses: https:\/\/github\.com\/org\/actions\/deploy@v1\n/);
+
+  // With explicit trustedHosts, only bare + trusted host match; untrusted hosts remain untouched
+  const withTrusted = reconcilePinnedWorkflowsContent(
+    input,
+    { "org/actions/deploy": wantSha },
+    { trustedHosts: ["https://git.example.com"] }
+  );
+  assert.equal(withTrusted.status, "drifted");
+  assert.equal(withTrusted.drifted.length, 2);
+  assert.match(withTrusted.content, new RegExp(`- uses: https://git\\.example\\.com/org/actions/deploy@${wantSha}\\n`));
+  assert.match(withTrusted.content, /- uses: https:\/\/evil\.example\/org\/actions\/deploy@v1\n/);
+  assert.match(withTrusted.content, /- uses: https:\/\/github\.com\/org\/actions\/deploy@v1\n/);
+
+  // Explicit URL-qualified pin matches only that exact host
+  const urlPin = reconcilePinnedWorkflowsContent(input, {
+    "https://git.example.com/org/actions/deploy": wantSha,
+  });
+  assert.equal(urlPin.status, "drifted");
+  assert.equal(urlPin.drifted.length, 1);
+  assert.match(urlPin.content, new RegExp(`- uses: https://git\\.example\\.com/org/actions/deploy@${wantSha}\\n`));
+  assert.match(urlPin.content, /- uses: org\/actions\/deploy@main\n/);
+  assert.match(urlPin.content, /- uses: https:\/\/evil\.example\/org\/actions\/deploy@v1\n/);
+});
+
+test("reconcilePinnedWorkflowsContent rejects non-40-hex commit SHAs", () => {
+  const sample = "jobs:\n  a:\n    uses: org/actions/deploy@main\n";
+  for (const badPin of [
+    "main",
+    "v1.0.0",
+    "abcdef1234",
+    "0123456789ABCDEF0123456789ABCDEF01234567",
+    "0123456789abcdef0123456789abcdef0123456g",
+    "0123456789abcdef0123456789abcdef012345678",
+  ]) {
+    assert.throws(
+      () => reconcilePinnedWorkflowsContent(sample, { "org/actions/deploy": badPin }),
+      /Invalid pinned_workflows SHA/
+    );
+  }
+});
+
+test("mergeSpec inherits, overrides, and allows false tombstone opt-out for pinned_workflows", () => {
+  const defaults = {
+    pinned_workflows: {
+      "ks/foundry-actions/.forgejo/workflows/mirror-github.yaml": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "ks/actions/cloudflare-oidc-deploy": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    },
+  };
+  const repo = {
+    name: "website",
+    pinned_workflows: {
+      "ks/foundry-actions/.forgejo/workflows/mirror-github.yaml": false,
+      "ks/actions/cloudflare-oidc-deploy": "cccccccccccccccccccccccccccccccccccccccc",
+    },
+  };
+  const merged = mergeSpec(defaults, repo, {});
+  assert.equal(merged.pinned_workflows["ks/foundry-actions/.forgejo/workflows/mirror-github.yaml"], false);
+  assert.equal(merged.pinned_workflows["ks/actions/cloudflare-oidc-deploy"], "cccccccccccccccccccccccccccccccccccccccc");
 });

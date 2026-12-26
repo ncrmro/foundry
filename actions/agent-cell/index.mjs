@@ -1,12 +1,192 @@
 // @ts-check
+import { execFile } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import { fetchWithRetry, mintForgejoOidcToken, presignS3Url, putOidcArtifact, putRawArtifact } from "../s3-raw-artifact/index.mjs";
 import { buildHarnessCommand, normalizeHarness, runCliHarness } from "./harness.mjs";
 
+const execFileAsync = promisify(execFile);
+
+const STRIPPED_PI_ENV_KEYS = new Set([
+  "FORGEJO_TOKEN",
+  "GITHUB_TOKEN",
+  "GITEA_TOKEN",
+  "AGENT_TOKEN",
+  "FORGEJO_RO_TOKEN",
+  "ACTIONS_ID_TOKEN_REQUEST_URL",
+  "ACTIONS_ID_TOKEN_REQUEST_TOKEN",
+  "OPENAI_API_KEY",
+  "AWS_ACCESS_KEY_ID",
+  "AWS_SECRET_ACCESS_KEY",
+  "AWS_SESSION_TOKEN",
+]);
+
 /** @param {string} raw */
 export const sanitizeCellId = (raw) => String(raw).replace(/[^a-zA-Z0-9._-]+/g, "_").replace(/^_+|_+$/g, "") || "cell";
+
+/**
+ * Determine the Pi provider API protocol for a model identifier.
+ * @param {string} model
+ * @returns {"anthropic-messages" | "openai-responses" | "openai-completions"}
+ */
+export function resolvePiApi(model) {
+  const m = String(model || "").toLowerCase();
+  if (m.includes("anthropic-api/") || m.startsWith("anthropic/")) return "anthropic-messages";
+  if (m.includes("codex-subscription/")) return "openai-responses";
+  return "openai-completions";
+}
+
+/**
+ * Build a tokenless environment for a Pi subprocess so Forgejo/OIDC/S3/input secrets never leak.
+ * @param {{ agentDir: string, baseEnv?: NodeJS.ProcessEnv }} opts
+ * @returns {NodeJS.ProcessEnv}
+ */
+export function buildPiEnv(opts) {
+  /** @type {NodeJS.ProcessEnv} */
+  const env = {};
+  const src = opts.baseEnv ?? process.env;
+  for (const [key, val] of Object.entries(src)) {
+    if (val === undefined) continue;
+    if (STRIPPED_PI_ENV_KEYS.has(key) || key.startsWith("INPUT_")) continue;
+    env[key] = val;
+  }
+  env.PI_CODING_AGENT_DIR = opts.agentDir;
+  env.PI_OFFLINE = "1";
+  return env;
+}
+
+/**
+ * Build deterministic Pi CLI arguments for a single non-interactive cell run.
+ * @param {{ model: string, prompt: string, provider?: string, thinking?: string, tools?: string, enableMcp?: boolean, sessionDir?: string }} opts
+ * @returns {string[]}
+ */
+export function buildPiArgs(opts) {
+  const provider = opts.provider || "ai-gateway";
+  const thinking = opts.thinking || "low";
+  const tools = String(opts.tools ?? "").trim();
+  /** @type {string[]} */
+  const args = ["--offline", "--no-extensions"];
+  if (opts.enableMcp) {
+    args.push("--extension", "builtin:mcp");
+  } else {
+    args.push("--no-mcp");
+  }
+  if (!tools || tools.toLowerCase() === "none") {
+    args.push("--no-tools");
+  } else {
+    args.push("--tools", tools);
+  }
+  args.push("--approve", "--print");
+  if (opts.sessionDir) {
+    args.push("--session-dir", opts.sessionDir);
+  } else {
+    args.push("--no-session");
+  }
+  args.push("--provider", provider, "--model", opts.model, "--thinking", thinking, "--", opts.prompt);
+  return args;
+}
+
+/**
+ * Execute a single bounded prompt via the `pi` CLI in a tokenless subprocess backed by
+ * an OIDC-authenticated (or static-token) OpenAI-compatible AI Gateway `models.json`.
+ * @param {{ gatewayUrl: string, token?: string, oidcAudience?: string, model: string, prompt: string, priorityClass?: string, clientName?: string, enableSearch?: boolean, ddgMcpUrl?: string, piTools?: string, piThinking?: string, piWorkdir?: string, piBin?: string, sessionDir?: string, timeoutMs?: number, fetchImpl?: typeof fetch }} opts
+ */
+export async function runPiCell(opts) {
+  const piBin = opts.piBin || "pi";
+  const timeoutMs = Math.max(1_000, Number(opts.timeoutMs) || 120_000);
+  const cleanBase = opts.gatewayUrl.replace(/\/+$/, "");
+  const gatewayOrigin = cleanBase.endsWith("/v1") ? cleanBase.slice(0, -3) : cleanBase;
+  const oidcAudience = opts.oidcAudience || new URL(gatewayOrigin).host;
+  const api = resolvePiApi(opts.model);
+  const baseUrl = api === "anthropic-messages" ? `${gatewayOrigin}/anthropic` : `${gatewayOrigin}/v1`;
+
+  const token =
+    opts.token ||
+    (process.env.ACTIONS_ID_TOKEN_REQUEST_URL
+      ? await mintForgejoOidcToken({ audience: oidcAudience, fetchImpl: opts.fetchImpl })
+      : "");
+
+  const agentDir = fs.mkdtempSync(path.join(os.tmpdir(), "foundry-pi-agent-"));
+  fs.chmodSync(agentDir, 0o700);
+  try {
+    let tokenFile = "";
+    if (token) {
+      tokenFile = path.join(agentDir, "ai-gateway-token");
+      if (/[\s"'`$;|&<>\\]/.test(tokenFile)) {
+        throw new Error(`Unsafe temporary token path for Pi apiKey command: ${tokenFile}`);
+      }
+      fs.writeFileSync(tokenFile, token, { mode: 0o600 });
+    }
+    /** @type {Record<string, string>} */
+    const headers = { "x-ai-eg-model": opts.model };
+    if (opts.priorityClass) headers["x-keystone-priority"] = opts.priorityClass;
+    if (opts.clientName) headers["Client-Name"] = opts.clientName;
+
+    /** @type {Record<string, any>} */
+    const modelEntry = {
+      id: opts.model,
+      input: ["text", "image"],
+      reasoning: true,
+      contextWindow: 128000,
+      maxTokens: 16384,
+    };
+    if (api === "openai-completions") {
+      modelEntry.compat = { supportsStore: false, supportsDeveloperRole: false, supportsReasoningEffort: true };
+    }
+    const modelsJson = {
+      providers: {
+        "ai-gateway": {
+          baseUrl,
+          api,
+          apiKey: tokenFile ? `!cat ${tokenFile}` : "none",
+          authHeader: Boolean(tokenFile),
+          headers,
+          models: [modelEntry],
+        },
+      },
+    };
+    fs.writeFileSync(path.join(agentDir, "models.json"), `${JSON.stringify(modelsJson, null, 2)}\n`, { mode: 0o600 });
+
+    const enableMcp = Boolean(opts.enableSearch && opts.ddgMcpUrl);
+    if (enableMcp && opts.ddgMcpUrl) {
+      const mcpJson = { mcpServers: { ddgs: { url: opts.ddgMcpUrl, exposure: "direct" } } };
+      fs.writeFileSync(path.join(agentDir, "mcp.json"), `${JSON.stringify(mcpJson, null, 2)}\n`, { mode: 0o600 });
+    }
+
+    if (opts.sessionDir) fs.mkdirSync(opts.sessionDir, { recursive: true });
+    const args = buildPiArgs({
+      model: opts.model,
+      prompt: opts.prompt,
+      thinking: opts.piThinking || "low",
+      tools: opts.piTools || "",
+      enableMcp,
+      sessionDir: opts.sessionDir,
+    });
+    const env = buildPiEnv({ agentDir });
+    let stdout;
+    try {
+      ({ stdout } = await execFileAsync(piBin, args, {
+        cwd: opts.piWorkdir || process.cwd(),
+        env,
+        timeout: timeoutMs,
+        maxBuffer: 20 * 1024 * 1024,
+      }));
+    } catch (err) {
+      const e = /** @type {any} */ (err);
+      const stderr = String(e?.stderr || "").trim().slice(0, 400);
+      const detail = stderr ? `: ${stderr}` : e?.message ? `: ${e.message}` : "";
+      throw new Error(`pi CLI failed for model="${opts.model}"${detail}`);
+    }
+    const content = String(stdout || "").trim();
+    if (!content) throw new Error(`pi CLI returned empty output for model="${opts.model}".`);
+    return { status: 200, content, usage: null, attempts: 1, retries: 0, preempted: false };
+  } finally {
+    fs.rmSync(agentDir, { recursive: true, force: true });
+  }
+}
 
 /**
  * Grounded web search via a configured DuckDuckGo / search MCP JSON-RPC endpoint (`ddg_mcp_url`).
@@ -178,9 +358,9 @@ export async function callGatewayWithRetry(opts) {
 }
 
 /**
- * Execute one agent cell, emit a standard ATIF-v1.8 trajectory (the sole inter-job contract),
- * and optionally upload it via OIDC or S3.
- * @param {{ cell: string, useCase: string, target?: string, prompt?: string, model?: string, harness?: string, thinking?: string, tools?: string, priorityClass?: string, clientName?: string, requireLive?: boolean, enableSearch?: boolean, searchQuery?: string, ddgMcpUrl?: string, gatewayUrl?: string, gatewayToken?: string, gatewayOidcAudience?: string, runId: string, outDir: string, putUrl?: string, oidcArtifact?: { mode: "oidc-http" | "oidc-pages", baseUrl: string, key: string, allowedPrefix: string, audience?: string, jwt?: string }, s3?: { endpoint: string, bucket: string, region: string, accessKey: string, secretKey: string, key: string, allowedPrefix: string }, maxRetries?: number, baseDelayMs?: number, timeoutMs?: number, fetchImpl?: typeof fetch, sleep?: (ms: number) => Promise<void> }} opts
+ * Execute one agent cell via the configured harness (default tokenless `pi` CLI, or `http`/`claude`/`codex`/`agy`),
+ * emit a standard ATIF-v1.8 trajectory (the sole inter-job contract), and optionally upload it via OIDC or S3.
+ * @param {{ cell: string, useCase: string, target?: string, prompt?: string, model?: string, harness?: string, thinking?: string, tools?: string, piTools?: string, piThinking?: string, piWorkdir?: string, piBin?: string, priorityClass?: string, clientName?: string, requireLive?: boolean, enableSearch?: boolean, searchQuery?: string, ddgMcpUrl?: string, gatewayUrl?: string, gatewayToken?: string, gatewayOidcAudience?: string, runId: string, outDir: string, putUrl?: string, oidcArtifact?: { mode: "oidc-http" | "oidc-pages", baseUrl: string, key: string, allowedPrefix: string, audience?: string, jwt?: string }, s3?: { endpoint: string, bucket: string, region: string, accessKey: string, secretKey: string, key: string, allowedPrefix: string }, maxRetries?: number, baseDelayMs?: number, timeoutMs?: number, fetchImpl?: typeof fetch, sleep?: (ms: number) => Promise<void> }} opts
  */
 export async function runAgentCell(opts) {
   const cell = String(opts.cell ?? "").trim();
@@ -216,7 +396,7 @@ export async function runAgentCell(opts) {
     ? `Assigned cell: ${cell}\n\n${opts.prompt}${searchContext}`
     : `Evaluate "${opts.target || "target"}" for use case "${opts.useCase}" as cell "${cell}".${searchContext}`;
 
-  const harness = normalizeHarness(/** @type {any} */ (opts).harness);
+  const harness = opts.harness ? normalizeHarness(opts.harness) : "pi";
   let mode = "offline-dry-run";
   let verdict = "DRY_RUN";
   let score = 0.0;
@@ -251,9 +431,35 @@ export async function runAgentCell(opts) {
   }
 
   if (opts.gatewayUrl) {
-    mode = harness === "http" ? "live-gateway" : `live-harness:${harness}`;
     let rawContent = "";
-    if (harness === "http") {
+    if (harness === "pi") {
+      mode = "live-pi";
+      const piSessionDir = path.join(opts.outDir, runId, "sessions", safeCell);
+      const gw = await runPiCell({
+        gatewayUrl: opts.gatewayUrl,
+        token: opts.gatewayToken,
+        oidcAudience: opts.gatewayOidcAudience,
+        model,
+        prompt: basePrompt,
+        priorityClass: opts.priorityClass,
+        clientName: opts.clientName,
+        enableSearch: opts.enableSearch,
+        ddgMcpUrl: opts.ddgMcpUrl,
+        piTools: opts.piTools || opts.tools || "",
+        piThinking: opts.piThinking || opts.thinking || "low",
+        piWorkdir: opts.piWorkdir,
+        piBin: opts.piBin,
+        sessionDir: piSessionDir,
+        timeoutMs: opts.timeoutMs,
+        fetchImpl: opts.fetchImpl,
+      });
+      attempts = gw.attempts;
+      retries = gw.retries;
+      preempted = gw.preempted;
+      usage = gw.usage;
+      rawContent = gw.content;
+    } else if (harness === "http") {
+      mode = "live-gateway";
       const gw = await callGatewayWithRetry({
         gatewayUrl: opts.gatewayUrl,
         token: opts.gatewayToken,
@@ -274,6 +480,7 @@ export async function runAgentCell(opts) {
       usage = gw.usage;
       rawContent = gw.content;
     } else {
+      mode = `live-harness:${harness}`;
       attempts = 1;
       const token =
         opts.gatewayToken ||
@@ -284,8 +491,8 @@ export async function runAgentCell(opts) {
         model,
         gatewayUrl: opts.gatewayUrl,
         token,
-        thinking: /** @type {any} */ (opts).thinking,
-        tools: /** @type {any} */ (opts).tools,
+        thinking: opts.thinking,
+        tools: opts.tools,
         clientName: opts.clientName,
         priorityClass: opts.priorityClass,
         timeoutMs: opts.timeoutMs,
@@ -432,10 +639,13 @@ export async function runCli(env = process.env) {
     target: env.INPUT_TARGET || "",
     prompt: env.INPUT_PROMPT || "",
     model: env.INPUT_MODEL || "model-a",
-    /** @type {any} */
-    harness: env.INPUT_HARNESS || "http",
+    harness: env.INPUT_HARNESS || "pi",
     thinking: env.INPUT_THINKING || "",
     tools: env.INPUT_TOOLS || "",
+    piTools: env.INPUT_PI_TOOLS || "",
+    piThinking: env.INPUT_PI_THINKING || "low",
+    piWorkdir: env.INPUT_PI_WORKDIR || "",
+    piBin: env.INPUT_PI_BIN || "pi",
     priorityClass: env.INPUT_PRIORITY_CLASS || "actions-medium",
     clientName: env.INPUT_CLIENT_NAME || "",
     requireLive: String(env.INPUT_REQUIRE_LIVE ?? "false").toLowerCase() === "true",
@@ -469,8 +679,6 @@ export async function runCli(env = process.env) {
             allowedPrefix: env.INPUT_S3_ALLOWED_PREFIX || "",
           }
         : undefined,
-    maxRetries: Number(env.INPUT_MAX_RETRIES) || 4,
-    baseDelayMs: Number(env.INPUT_BASE_DELAY_MS) || 15_000,
     timeoutMs: Number(env.INPUT_TIMEOUT_MS) || 120_000,
   });
 

@@ -214,6 +214,14 @@ function applyLayer(base, layer) {
       ]),
     ];
   }
+  if (base.trusted_workflow_hosts || layer.trusted_workflow_hosts) {
+    merged.trusted_workflow_hosts = [
+      ...new Set([
+        ...(base.trusted_workflow_hosts ?? []),
+        ...(layer.trusted_workflow_hosts ?? []),
+      ]),
+    ];
+  }
   if (base.actions_variables || layer.actions_variables) {
     merged.actions_variables = { ...(base.actions_variables ?? {}), ...(layer.actions_variables ?? {}) };
   }
@@ -255,6 +263,17 @@ function applyLayer(base, layer) {
       }
     }
     merged.workflow_concurrency = mergedWc;
+  }
+  if (base.pinned_workflows || layer.pinned_workflows) {
+    const mergedPins = { ...(base.pinned_workflows ?? {}) };
+    for (const [ref, pin] of Object.entries(layer.pinned_workflows ?? {})) {
+      if (pin === null || pin === false || pin === "") {
+        mergedPins[ref] = false;
+      } else {
+        mergedPins[ref] = String(pin);
+      }
+    }
+    merged.pinned_workflows = mergedPins;
   }
   return merged;
 }
@@ -416,6 +435,195 @@ export function reconcileWorkflowConcurrencyContent(yamlText, policy) {
   const insertAt = nameEndIdx !== -1 ? nameEndIdx + 1 : docSepIdx !== -1 ? docSepIdx + 1 : 0;
   const updated = [...lines.slice(0, insertAt), ...desiredBlock, ...lines.slice(insertAt)];
   return { status: "missing", content: updated.join("\n") + "\n" };
+}
+
+const FULL_COMMIT_SHA_RE = /^[0-9a-f]{40}$/;
+const BLOCK_SCALAR_HEADER_RE = /^[|>](?:[+-]\d*|\d+[+-]?)?$/;
+
+function tryParseHttpUrl(raw) {
+  if (!/^https?:\/\//i.test(raw)) return null;
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function normalizeTrustedHost(entry) {
+  const s = String(entry ?? "").trim();
+  if (!s) return null;
+  const parsed = tryParseHttpUrl(s);
+  if (parsed) return parsed.host.toLowerCase();
+  const hostOnly = s.replace(/\/+$/, "").toLowerCase();
+  return /^[a-z0-9.-]+(?::\d+)?$/.test(hostOnly) ? hostOnly : null;
+}
+
+/**
+ * Filter active `pinned_workflows` entries and enforce strict 40-character
+ * lowercase hex commit SHAs.
+ */
+export function normalizePinnedWorkflows(pinnedWorkflows = {}) {
+  const entries = [];
+  for (const [rawTarget, rawPin] of Object.entries(pinnedWorkflows ?? {})) {
+    if (rawPin === false || rawPin === null || rawPin === undefined) continue;
+    const pin = String(rawPin).trim();
+    if (pin === "") continue;
+    if (!FULL_COMMIT_SHA_RE.test(pin)) {
+      throw new Error(
+        `Invalid pinned_workflows SHA for "${rawTarget}": "${pin}" (expected a 40-character lowercase hex commit SHA)`
+      );
+    }
+    const target = rawTarget.trim().replace(/^\/+|\/+$/g, "");
+    if (!target) {
+      throw new Error(`Invalid pinned_workflows target: "${rawTarget}"`);
+    }
+    entries.push([target, pin]);
+  }
+  return entries;
+}
+
+/**
+ * Detect whether a YAML line opens a block scalar (`|`, `>`, `|-`, `>-`, etc.)
+ * and return the parent indentation column whose children belong to the scalar.
+ */
+function detectBlockScalarIndent(line) {
+  const cleaned = stripComment(line);
+  if (cleaned.trim() === "") return null;
+
+  const seqScalar = cleaned.match(/^(\s*)-\s+([|>](?:[+-]\d*|\d+[+-]?)?)\s*$/);
+  if (seqScalar) return seqScalar[1].length;
+
+  const leadMatch = cleaned.match(/^(\s*(?:-\s+)*)/);
+  const keyIndent = leadMatch ? leadMatch[1].length : 0;
+  const afterLead = cleaned.slice(keyIndent);
+  const kv = splitKeyVal(afterLead);
+  if (kv && BLOCK_SCALAR_HEADER_RE.test(kv[1])) {
+    return keyIndent;
+  }
+  return null;
+}
+
+/**
+ * Inspect and optionally update `uses: <target>@<ref>` references in a workflow
+ * YAML for both reusable workflows (`jobs.<id>.uses`) and composite actions
+ * (`steps[].uses`), preserving list markers, quoting, and inline comments.
+ *
+ * Skips YAML multiline block scalars (`run: |`, `run: >-`, etc.) so shell
+ * scripts containing `uses:` strings are never rewritten. Bare `<owner>/<repo>`
+ * pin keys match only bare local refs or explicitly trusted hostnames passed
+ * via `options.trustedHosts`; arbitrary external hostnames are never rewritten.
+ */
+export function reconcilePinnedWorkflowsContent(yamlText, pinnedWorkflows = {}, options = {}) {
+  const activePins = normalizePinnedWorkflows(pinnedWorkflows);
+
+  if (activePins.length === 0) {
+    return { status: "in_sync", content: yamlText, drifted: [] };
+  }
+
+  const trustedHosts = new Set();
+  for (const hostEntry of options?.trustedHosts ?? []) {
+    const normalized = normalizeTrustedHost(hostEntry);
+    if (normalized) trustedHosts.add(normalized);
+  }
+
+  const compiledPins = activePins.map(([pinKey, wantPin]) => {
+    const pinUrl = tryParseHttpUrl(pinKey);
+    return {
+      pinKey,
+      wantPin,
+      pinUrl,
+      pinUrlPath: pinUrl ? pinUrl.pathname.replace(/^\/+|\/+$/g, "") : null,
+    };
+  });
+
+  const hasTrailingNewline = yamlText.endsWith("\n");
+  const lines = yamlText.replace(/\r\n/g, "\n").split("\n");
+  if (hasTrailingNewline) lines.pop();
+
+  const drifted = [];
+  let blockScalarIndent = null;
+
+  const updated = lines.map((line) => {
+    if (blockScalarIndent !== null) {
+      if (line.trim() === "") return line;
+      const indent = line.search(/\S/);
+      if (indent > blockScalarIndent) return line;
+      blockScalarIndent = null;
+    }
+
+    const nextBlockIndent = detectBlockScalarIndent(line);
+    if (nextBlockIndent !== null) {
+      blockScalarIndent = nextBlockIndent;
+      return line;
+    }
+
+    const match = line.match(/^(\s*(?:-\s+)?)uses:\s+(.+?)\s*$/);
+    if (!match) return line;
+    const prefix = match[1];
+    const rest = match[2];
+    const withoutComment = stripComment(rest);
+    const commentSuffix = rest.slice(withoutComment.length);
+    const rawVal = withoutComment.trim();
+    if (!rawVal) return line;
+
+    let quote = "";
+    let val = rawVal;
+    if ((rawVal.startsWith('"') && rawVal.endsWith('"')) || (rawVal.startsWith("'") && rawVal.endsWith("'"))) {
+      quote = rawVal[0];
+      val = rawVal.slice(1, -1);
+    }
+
+    const atIdx = val.lastIndexOf("@");
+    if (atIdx <= 0) return line;
+    const refTarget = val.slice(0, atIdx);
+    const currentPin = val.slice(atIdx + 1);
+    const refUrl = tryParseHttpUrl(refTarget);
+    const hasScheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(refTarget);
+
+    let matchedPin = null;
+    for (const pin of compiledPins) {
+      if (pin.pinUrl) {
+        if (
+          refUrl &&
+          refUrl.protocol === pin.pinUrl.protocol &&
+          refUrl.host.toLowerCase() === pin.pinUrl.host.toLowerCase() &&
+          refUrl.search === "" &&
+          refUrl.hash === "" &&
+          refUrl.pathname.replace(/^\/+|\/+$/g, "") === pin.pinUrlPath
+        ) {
+          matchedPin = pin;
+          break;
+        }
+      } else if (refUrl) {
+        if (
+          trustedHosts.has(refUrl.host.toLowerCase()) &&
+          refUrl.search === "" &&
+          refUrl.hash === "" &&
+          refUrl.pathname.replace(/^\/+|\/+$/g, "") === pin.pinKey
+        ) {
+          matchedPin = pin;
+          break;
+        }
+      } else if (!hasScheme && refTarget.replace(/^\/+|\/+$/g, "") === pin.pinKey) {
+        matchedPin = pin;
+        break;
+      }
+    }
+
+    if (!matchedPin) return line;
+    if (currentPin === matchedPin.wantPin) return line;
+
+    drifted.push({ ref: matchedPin.pinKey, from: currentPin, to: matchedPin.wantPin });
+    const nextVal = `${refTarget}@${matchedPin.wantPin}`;
+    return `${prefix}uses: ${quote}${nextVal}${quote}${commentSuffix}`;
+  });
+
+  if (drifted.length === 0) {
+    return { status: "in_sync", content: yamlText, drifted: [] };
+  }
+  return { status: "drifted", content: updated.join("\n") + (hasTrailingNewline ? "\n" : ""), drifted };
 }
 
 async function reconcileRepo(baseUrl, token, spec, currentUser, mode, specDir) {
@@ -772,9 +980,12 @@ async function reconcileRepo(baseUrl, token, spec, currentUser, mode, specDir) {
     : null;
   const desiredWc = spec.workflow_concurrency ?? {};
   const hasWildcardWc = Object.keys(desiredWc).some((k) => k.includes("*"));
+  const activePins = normalizePinnedWorkflows(spec.pinned_workflows);
+  const hasPinnedWorkflows = activePins.length > 0;
+  const trustedWorkflowHosts = [baseUrl, ...(spec.trusted_workflow_hosts ?? [])];
 
   let wfFiles = [];
-  if (allowedPatterns !== null || hasWildcardWc) {
+  if (allowedPatterns !== null || hasWildcardWc || hasPinnedWorkflows) {
     const wfDir = await api(
       baseUrl,
       token,
@@ -857,6 +1068,7 @@ async function reconcileRepo(baseUrl, token, spec, currentUser, mode, specDir) {
   }
 
   const canWriteWorkflows = Boolean(spec.reconcile_workflow_files);
+  const inspectedWorkflows = new Map();
   for (const [foundPath, policy] of wcTargets.entries()) {
     const encodedRel = foundPath.split("/").map(encodeURIComponent).join("/");
     const ep = `${rp}/contents/${encodedRel}`;
@@ -864,25 +1076,82 @@ async function reconcileRepo(baseUrl, token, spec, currentUser, mode, specDir) {
       policy._existing ??
       (await api(baseUrl, token, "GET", `${ep}?ref=${encodeURIComponent(defaultBranch)}`, null, true));
     if (existing === null) continue;
+    inspectedWorkflows.set(foundPath, { existing, policy });
+  }
+  if (hasPinnedWorkflows) {
+    for (const entry of wfFiles) {
+      const foundPath = `.forgejo/workflows/${entry.name}`;
+      if (inspectedWorkflows.has(foundPath)) continue;
+      const encodedRel = foundPath.split("/").map(encodeURIComponent).join("/");
+      const ep = `${rp}/contents/${encodedRel}`;
+      const existing = await api(
+        baseUrl,
+        token,
+        "GET",
+        `${ep}?ref=${encodeURIComponent(defaultBranch)}`,
+        null,
+        true
+      );
+      if (existing === null) continue;
+      inspectedWorkflows.set(foundPath, { existing, policy: null });
+    }
+  }
 
-    const actual = Buffer.from(existing.content ?? "", "base64").toString("utf-8");
-    const check = reconcileWorkflowConcurrencyContent(actual, policy);
-    if (check.status !== "in_sync") {
-      result.drift.push(`workflow_concurrency_${check.status}:${foundPath}`);
-      if (mode === "reconcile" && canWriteWorkflows) {
-        try {
-          await api(baseUrl, token, "PUT", ep, {
-            branch: defaultBranch,
-            content: Buffer.from(check.content, "utf-8").toString("base64"),
-            message: `chore: enforce concurrency policy in ${foundPath} via Foundry reconciler`,
-            sha: existing.sha,
-          });
-          result.actions.push(`updated_workflow_concurrency:${foundPath}`);
-        } catch (err) {
-          result.warnings.push(`workflow_concurrency_update_blocked:${foundPath} (${err.message})`);
+  for (const [foundPath, { existing, policy }] of inspectedWorkflows.entries()) {
+    const encodedRel = foundPath.split("/").map(encodeURIComponent).join("/");
+    const ep = `${rp}/contents/${encodedRel}`;
+    let nextContent = Buffer.from(existing.content ?? "", "base64").toString("utf-8");
+    let changed = false;
+    const reasons = [];
+
+    if (policy !== null) {
+      const check = reconcileWorkflowConcurrencyContent(nextContent, policy);
+      if (check.status !== "in_sync") {
+        result.drift.push(`workflow_concurrency_${check.status}:${foundPath}`);
+        nextContent = check.content;
+        changed = true;
+        reasons.push("concurrency policy");
+        if (!(mode === "reconcile" && canWriteWorkflows)) {
+          result.warnings.push(`workflow_concurrency_${check.status}:${foundPath}`);
         }
-      } else {
-        result.warnings.push(`workflow_concurrency_${check.status}:${foundPath}`);
+      }
+    }
+
+    if (hasPinnedWorkflows) {
+      const pinCheck = reconcilePinnedWorkflowsContent(nextContent, spec.pinned_workflows, {
+        trustedHosts: trustedWorkflowHosts,
+      });
+      if (pinCheck.status !== "in_sync") {
+        for (const item of pinCheck.drifted) {
+          result.drift.push(`workflow_pin_drifted:${foundPath}:${item.ref}`);
+          if (!(mode === "reconcile" && canWriteWorkflows)) {
+            result.warnings.push(
+              `workflow_pin_drifted:${foundPath}:${item.ref} (${item.from} -> ${item.to})`
+            );
+          }
+        }
+        nextContent = pinCheck.content;
+        changed = true;
+        reasons.push("pinned workflow refs");
+      }
+    }
+
+    if (changed && mode === "reconcile" && canWriteWorkflows) {
+      try {
+        await api(baseUrl, token, "PUT", ep, {
+          branch: defaultBranch,
+          content: Buffer.from(nextContent, "utf-8").toString("base64"),
+          message: `chore: reconcile ${reasons.join(" and ")} in ${foundPath} via Foundry reconciler`,
+          sha: existing.sha,
+        });
+        if (reasons.includes("concurrency policy")) {
+          result.actions.push(`updated_workflow_concurrency:${foundPath}`);
+        }
+        if (reasons.includes("pinned workflow refs")) {
+          result.actions.push(`updated_workflow_pins:${foundPath}`);
+        }
+      } catch (err) {
+        result.warnings.push(`workflow_update_blocked:${foundPath} (${err.message})`);
       }
     }
   }

@@ -1,10 +1,66 @@
 // @ts-check
 import fs from "node:fs";
 import { fileURLToPath } from "node:url";
-import { sanitizeCellId } from "../../agent-cell/index.mjs";
+import { runPiCell, sanitizeCellId } from "../../agent-cell/index.mjs";
 import { validateScopedKey } from "../../s3-raw-artifact/index.mjs";
 
 const VALID_TRANSPORTS = new Set(["auto", "oidc-http", "oidc-pages", "s3-raw", "shared-disk"]);
+
+/**
+ * Extract a bounded, deduplicated list of non-empty cell IDs from planner model output.
+ * Accepts a raw JSON array, a fenced JSON array, or an object with `items` / `areas` / `subquestions`.
+ * @param {string} raw
+ * @param {number} [maxItems]
+ * @returns {string[]}
+ */
+export function parsePlannedItems(raw, maxItems = 6) {
+  const cap = Math.max(1, Math.min(24, Number(maxItems) || 6));
+  const trimmed = String(raw ?? "").trim();
+  const fenced = /```(?:json)?\s*([\s\S]*?)```/i.exec(trimmed);
+  const candidate = (fenced ? fenced[1] : trimmed).trim();
+  /** @type {unknown} */
+  let parsed;
+  try {
+    parsed = JSON.parse(candidate);
+  } catch {
+    const start = candidate.indexOf("[");
+    const end = candidate.lastIndexOf("]");
+    if (start === -1 || end <= start) {
+      throw new Error("Planner output did not contain a valid JSON array of areas.");
+    }
+    parsed = JSON.parse(candidate.slice(start, end + 1));
+  }
+  const list = Array.isArray(parsed)
+    ? parsed
+    : parsed && typeof parsed === "object"
+      ? /** @type {any} */ (parsed).items ?? /** @type {any} */ (parsed).areas ?? /** @type {any} */ (parsed).subquestions
+      : null;
+  if (!Array.isArray(list) || list.length === 0) {
+    throw new Error("Planner output must contain a non-empty list of areas.");
+  }
+  /** @type {string[]} */
+  const items = [];
+  const seen = new Set();
+  for (const entry of list) {
+    const rawVal =
+      typeof entry === "string"
+        ? entry
+        : entry && typeof entry === "object"
+          ? String(/** @type {any} */ (entry).id ?? /** @type {any} */ (entry).area ?? /** @type {any} */ (entry).name ?? "")
+          : "";
+    const val = rawVal.trim();
+    if (!val) continue;
+    const safe = sanitizeCellId(val);
+    if (seen.has(safe)) continue;
+    seen.add(safe);
+    items.push(val);
+    if (items.length >= cap) break;
+  }
+  if (items.length === 0) {
+    throw new Error("Planner produced no usable non-empty area identifiers.");
+  }
+  return items;
+}
 
 /**
  * Validate map-reduce inputs and compute caller-scoped transport & artifact prefix.
@@ -73,11 +129,92 @@ export function planMapReduce(opts) {
   };
 }
 
-/** @param {NodeJS.ProcessEnv} [env] */
-export function runCli(env = process.env) {
-  const hasS3Creds = Boolean(env.INPUT_S3_ENDPOINT && env.INPUT_S3_ACCESS_KEY && env.INPUT_S3_SECRET_KEY);
+/**
+ * Resolve map items either from an explicit `itemsRaw` JSON array or by running a planner agent
+ * via `pi` CLI when `planPrompt` is provided with empty `itemsRaw`.
+ * @param {{ itemsRaw?: string, planPrompt?: string, useCase?: string, target?: string, maxItems?: number, model?: string, piThinking?: string, piBin?: string, priorityClass?: string, clientName?: string, requireLive?: boolean, gatewayUrl?: string, gatewayToken?: string, gatewayOidcAudience?: string, repository?: string, runId?: string, transport?: string, s3PrefixOverride?: string, artifactUrl?: string, hasS3Creds?: boolean, fetchImpl?: typeof fetch }} opts
+ */
+export async function resolveMapReducePlan(opts) {
+  let itemsRaw = String(opts.itemsRaw ?? "").trim();
+  const planPrompt = String(opts.planPrompt ?? "").trim();
+  let plannedBy = "static";
+
+  if (!itemsRaw && planPrompt) {
+    const maxItems = Math.max(1, Math.min(24, Number(opts.maxItems) || 6));
+    if (opts.requireLive && !opts.gatewayUrl) {
+      throw new Error("require_live=true with plan_prompt requires OPENAI_BASE_URL / OPENAI_API_KEY / AI_GATEWAY_URL.");
+    }
+    if (!opts.gatewayUrl) {
+      plannedBy = "offline-dry-run";
+      const count = Math.min(3, maxItems);
+      itemsRaw = JSON.stringify(Array.from({ length: count }, (_, i) => `area-${i + 1}`));
+    } else {
+      const model = opts.model || "model-a";
+      const fullPrompt = [
+        `Decompose this ${opts.useCase || "map-reduce"} task into between 2 and ${maxItems} distinct, non-overlapping research/exploration area slugs (lowercase kebab-case identifiers).`,
+        opts.target ? `Target: ${opts.target}` : "",
+        `Instructions: ${planPrompt}`,
+        `Respond ONLY with a JSON array of unique kebab-case strings, e.g. ["market-landscape","technical-risks","unit-economics"].`,
+      ]
+        .filter(Boolean)
+        .join("\n\n");
+
+      const res = await runPiCell({
+        gatewayUrl: opts.gatewayUrl,
+        token: opts.gatewayToken,
+        oidcAudience: opts.gatewayOidcAudience,
+        model,
+        prompt: fullPrompt,
+        priorityClass: opts.priorityClass,
+        clientName: opts.clientName,
+        piTools: "none",
+        piThinking: opts.piThinking || "low",
+        piBin: opts.piBin,
+        fetchImpl: opts.fetchImpl,
+      });
+      plannedBy = "live-pi";
+      itemsRaw = JSON.stringify(parsePlannedItems(res.content, maxItems));
+    }
+  }
+
   const plan = planMapReduce({
+    itemsRaw,
+    repository: opts.repository,
+    runId: opts.runId,
+    transport: opts.transport,
+    s3PrefixOverride: opts.s3PrefixOverride,
+    artifactUrl: opts.artifactUrl,
+    hasS3Creds: opts.hasS3Creds,
+  });
+  return { ...plan, plannedBy };
+}
+
+/** @param {NodeJS.ProcessEnv} [env] */
+export async function runCli(env = process.env) {
+  const hasS3Creds = Boolean(env.INPUT_S3_ENDPOINT && env.INPUT_S3_ACCESS_KEY && env.INPUT_S3_SECRET_KEY);
+  const apiKey = env.INPUT_OPENAI_API_KEY || env.INPUT_GATEWAY_TOKEN || env.OPENAI_API_KEY || "";
+  const baseUrl =
+    env.INPUT_OPENAI_BASE_URL ||
+    env.INPUT_GATEWAY_URL ||
+    env.OPENAI_BASE_URL ||
+    env.AI_GATEWAY_URL ||
+    (apiKey ? "https://api.openai.com/v1" : "");
+
+  const plan = await resolveMapReducePlan({
     itemsRaw: env.INPUT_ITEMS ?? "",
+    planPrompt: env.INPUT_PLAN_PROMPT || "",
+    useCase: env.INPUT_USE_CASE || "map-reduce",
+    target: env.INPUT_TARGET || "",
+    maxItems: Number(env.INPUT_MAX_ITEMS) || 6,
+    model: env.INPUT_MODEL || "model-a",
+    piThinking: env.INPUT_PI_THINKING || "low",
+    piBin: env.INPUT_PI_BIN || "pi",
+    priorityClass: env.INPUT_PRIORITY_CLASS || "actions-medium",
+    clientName: env.INPUT_CLIENT_NAME || "",
+    requireLive: String(env.INPUT_REQUIRE_LIVE ?? "false").toLowerCase() === "true",
+    gatewayUrl: baseUrl,
+    gatewayToken: apiKey,
+    gatewayOidcAudience: env.INPUT_GATEWAY_OIDC_AUDIENCE || "",
     repository: env.INPUT_REPOSITORY || env.GITHUB_REPOSITORY || "local/foundry",
     runId: env.INPUT_RUN_ID || env.GITHUB_RUN_ID || "local-run",
     transport: env.INPUT_ARTIFACT_TRANSPORT || "auto",
@@ -92,19 +229,18 @@ export function runCli(env = process.env) {
       `run_id=${plan.runId}`,
       `transport=${plan.transport}`,
       `s3_prefix=${plan.s3Prefix}`,
+      `planned_by=${plan.plannedBy}`,
     ].join("\n");
     fs.appendFileSync(env.GITHUB_OUTPUT, `${out}\n`);
   }
-  console.log(`OK: Planned ${plan.items.length} cells (run_id=${plan.runId}, transport=${plan.transport}, s3_prefix=${plan.s3Prefix})`);
+  console.log(`OK: Planned ${plan.items.length} cells (planned_by=${plan.plannedBy}, run_id=${plan.runId}, transport=${plan.transport}, s3_prefix=${plan.s3Prefix})`);
   return plan;
 }
 
 const isMain = process.argv[1] && fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url));
 if (isMain) {
-  try {
-    runCli();
-  } catch (err) {
+  runCli().catch((err) => {
     console.error(`ERROR: ${err instanceof Error ? err.message : String(err)}`);
     process.exit(1);
-  }
+  });
 }

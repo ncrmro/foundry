@@ -1,10 +1,67 @@
 name: Foundry Map-Reduce Plan
-description: Validate map items, select artifact transport, and enforce caller-scoped S3 prefix jailing.
+description: Validate static map items or run a planner agent to generate research/exploration areas, select artifact transport, and enforce caller-scoped S3 prefix jailing.
 
 inputs:
   items:
-    description: "Non-empty JSON array of cell identifiers"
-    required: true
+    description: "Optional non-empty JSON array of cell identifiers (leave blank with plan_prompt to let an agent generate areas)"
+    required: false
+    default: ""
+  plan_prompt:
+    description: "Optional planner prompt used when items is blank to generate distinct research/exploration areas"
+    required: false
+    default: ""
+  target:
+    description: "Optional target resource or brief passed to the planner agent"
+    required: false
+    default: ""
+  max_items:
+    description: "Maximum number of areas the planner agent may emit (default 6)"
+    required: false
+    default: "6"
+  model:
+    description: "Model ID for agentic planning"
+    required: false
+    default: "model-a"
+  pi_thinking:
+    description: "Pi reasoning effort"
+    required: false
+    default: "low"
+  pi_bin:
+    description: "Optional path to pi binary (default: pi)"
+    required: false
+    default: "pi"
+  priority_class:
+    description: "Queue priority header for agentic planning"
+    required: false
+    default: "actions-medium"
+  client_name:
+    description: "Optional Client-Name header for agentic planning"
+    required: false
+    default: ""
+  require_live:
+    description: "Fail closed if plan_prompt is set without a configured AI Gateway"
+    required: false
+    default: "false"
+  openai_base_url:
+    description: "OpenAI-compatible base URL for agentic planning"
+    required: false
+    default: ""
+  openai_api_key:
+    description: "Optional static OPENAI_API_KEY (omit to mint Forgejo OIDC JWT)"
+    required: false
+    default: ""
+  gateway_url:
+    description: "Alias for openai_base_url"
+    required: false
+    default: ""
+  gateway_token:
+    description: "Alias for openai_api_key"
+    required: false
+    default: ""
+  gateway_oidc_audience:
+    description: "Optional OIDC audience for AI Gateway"
+    required: false
+    default: ""
   use_case:
     description: "Caller use case label"
     required: false
@@ -55,6 +112,9 @@ outputs:
   s3_prefix:
     description: "Caller-scoped S3 prefix (never pages/)"
     value: ${{ steps.run.outputs.s3_prefix }}
+  planned_by:
+    description: "How items were produced (static | offline-dry-run | live-pi)"
+    value: ${{ steps.run.outputs.planned_by }}
 
 runs:
   using: composite
@@ -63,6 +123,20 @@ runs:
       shell: sh
       env:
         INPUT_ITEMS: ${{ inputs.items }}
+        INPUT_PLAN_PROMPT: ${{ inputs.plan_prompt }}
+        INPUT_TARGET: ${{ inputs.target }}
+        INPUT_MAX_ITEMS: ${{ inputs.max_items }}
+        INPUT_MODEL: ${{ inputs.model }}
+        INPUT_PI_THINKING: ${{ inputs.pi_thinking }}
+        INPUT_PI_BIN: ${{ inputs.pi_bin }}
+        INPUT_PRIORITY_CLASS: ${{ inputs.priority_class }}
+        INPUT_CLIENT_NAME: ${{ inputs.client_name }}
+        INPUT_REQUIRE_LIVE: ${{ inputs.require_live }}
+        INPUT_OPENAI_BASE_URL: ${{ inputs.openai_base_url }}
+        INPUT_OPENAI_API_KEY: ${{ inputs.openai_api_key }}
+        INPUT_GATEWAY_URL: ${{ inputs.gateway_url }}
+        INPUT_GATEWAY_TOKEN: ${{ inputs.gateway_token }}
+        INPUT_GATEWAY_OIDC_AUDIENCE: ${{ inputs.gateway_oidc_audience }}
         INPUT_USE_CASE: ${{ inputs.use_case }}
         INPUT_REPOSITORY: ${{ inputs.repository }}
         INPUT_RUN_ID: ${{ inputs.run_id }}
