@@ -1,5 +1,5 @@
 name: Foundry Agent Cell
-description: Execute one bounded agent cell with AI Gateway preemption retry, ATIF-compatible receipt output, and optional raw S3 upload.
+description: Execute one bounded tokenless Pi CLI agent cell with ATIF-v1.8 receipt output and optional OIDC/S3 upload.
 
 inputs:
   cell:
@@ -21,6 +21,22 @@ inputs:
     description: "Model ID requested from the AI Gateway"
     required: false
     default: "model-a"
+  pi_tools:
+    description: "Optional comma-separated Pi tool allowlist (blank or 'none' disables tools)"
+    required: false
+    default: ""
+  pi_thinking:
+    description: "Pi reasoning effort (off | minimal | low | medium | high)"
+    required: false
+    default: "low"
+  pi_workdir:
+    description: "Optional working directory for Pi CLI execution"
+    required: false
+    default: ""
+  pi_bin:
+    description: "Optional path to pi binary (default: pi)"
+    required: false
+    default: "pi"
   priority_class:
     description: "Queue priority header (interactive-high | actions-medium | batch-deferrable | evals-low)"
     required: false
@@ -117,16 +133,8 @@ inputs:
     description: "Mandatory S3 prefix jail for this cell receipt"
     required: false
     default: ""
-  max_retries:
-    description: "Max AI Gateway attempts on 429/503/X-Keystone-Preempted"
-    required: false
-    default: "4"
-  base_delay_ms:
-    description: "Base exponential backoff delay in milliseconds"
-    required: false
-    default: "15000"
   timeout_ms:
-    description: "Per-request timeout in milliseconds (timeouts are NOT retried to avoid double-spend)"
+    description: "Per-cell Pi CLI timeout in milliseconds"
     required: false
     default: "120000"
 
@@ -161,6 +169,10 @@ runs:
         INPUT_TARGET: ${{ inputs.target }}
         INPUT_PROMPT: ${{ inputs.prompt }}
         INPUT_MODEL: ${{ inputs.model }}
+        INPUT_PI_TOOLS: ${{ inputs.pi_tools }}
+        INPUT_PI_THINKING: ${{ inputs.pi_thinking }}
+        INPUT_PI_WORKDIR: ${{ inputs.pi_workdir }}
+        INPUT_PI_BIN: ${{ inputs.pi_bin }}
         INPUT_PRIORITY_CLASS: ${{ inputs.priority_class }}
         INPUT_CLIENT_NAME: ${{ inputs.client_name }}
         INPUT_REQUIRE_LIVE: ${{ inputs.require_live }}
@@ -185,8 +197,6 @@ runs:
         INPUT_S3_SECRET_KEY: ${{ inputs.s3_secret_key }}
         INPUT_S3_KEY: ${{ inputs.s3_key }}
         INPUT_S3_ALLOWED_PREFIX: ${{ inputs.s3_allowed_prefix }}
-        INPUT_MAX_RETRIES: ${{ inputs.max_retries }}
-        INPUT_BASE_DELAY_MS: ${{ inputs.base_delay_ms }}
         INPUT_TIMEOUT_MS: ${{ inputs.timeout_ms }}
       run: |
         set -eu
