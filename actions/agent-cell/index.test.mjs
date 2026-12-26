@@ -3,21 +3,31 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { buildPiArgs, buildPiEnv, parseCellJudgment, runAgentCell, runPiCell, searchDuckDuckGo } from "./index.mjs";
+import { validateAgentCellOutput } from "../../scripts/validate-agent-schemas.mjs";
+import { buildPiArgs, buildPiEnv, normalizeDataBoundary, parseCellJudgment, runAgentCell, runPiCell, searchDuckDuckGo } from "./index.mjs";
 
-test("runAgentCell writes explicit offline-dry-run receipt and fails closed on upload error", async () => {
+test("runAgentCell writes schema-valid offline-dry-run receipt (live=false, verdict=needs_review) and fails closed on upload error", async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "foundry-agent-cell-"));
   try {
-    const { receipt, receiptPath } = await runAgentCell({
+    const { cellOutput, receipt, receiptPath, outputPath } = await runAgentCell({
       cell: "skeptical-buyer",
       useCase: "persona-review",
       target: "wiki/preview/index.html",
+      dataBoundary: "internal",
       runId: "run-99",
       outDir: tmpDir,
     });
     assert.equal(receipt.mode, "offline-dry-run");
-    assert.equal(receipt.verdict, "DRY_RUN");
+    assert.equal(receipt.verdict, "needs_review");
+    assert.equal(receipt.live, false);
+    assert.equal(receipt.complete, true);
+    assert.equal(receipt.data_boundary, "internal");
     assert.equal(fs.existsSync(receiptPath), true);
+    assert.equal(fs.existsSync(outputPath), true);
+    assert.deepEqual(validateAgentCellOutput(cellOutput), []);
+    assert.deepEqual(validateAgentCellOutput(JSON.parse(fs.readFileSync(outputPath, "utf8"))), []);
+
+    assert.throws(() => normalizeDataBoundary("secret-tier"), /Invalid data_boundary/);
 
     await assert.rejects(
       () =>
@@ -37,7 +47,7 @@ test("runAgentCell writes explicit offline-dry-run receipt and fails closed on u
   }
 });
 
-test("runPiCell mints Forgejo OIDC JWT when no static OPENAI_API_KEY is set and strips OIDC env from pi", async () => {
+test("runPiCell mints Forgejo OIDC JWT, omits dead x-keystone-priority header, and strips OIDC env from pi", async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "foundry-pi-oidc-"));
   const mockPi = path.join(tmpDir, "mock-pi.mjs");
   const probeOut = path.join(tmpDir, "probe.json");
@@ -52,10 +62,11 @@ const token = fs.readFileSync(path.join(agentDir, "ai-gateway-token"), "utf8").t
 fs.writeFileSync(${JSON.stringify(probeOut)}, JSON.stringify({
   token,
   apiKey: models.providers["ai-gateway"].apiKey,
+  headers: models.providers["ai-gateway"].headers,
   hasOidcUrl: Boolean(process.env.ACTIONS_ID_TOKEN_REQUEST_URL),
   hasOidcTok: Boolean(process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN),
 }));
-process.stdout.write("APPROVE: oidc staged cleanly");
+process.stdout.write(JSON.stringify({ verdict: "approve", summary: "oidc staged cleanly", findings: [] }));
 `,
     { mode: 0o755 },
   );
@@ -69,6 +80,7 @@ process.stdout.write("APPROVE: oidc staged cleanly");
       gatewayUrl: "https://ai-gateway.example.com/v1",
       model: "model-a",
       prompt: "hi",
+      clientName: "evals",
       piBin: mockPi,
       fetchImpl: async (url) => {
         if (String(url).includes("/oidc")) {
@@ -79,10 +91,13 @@ process.stdout.write("APPROVE: oidc staged cleanly");
       },
     });
     assert.equal(mints, 1);
-    assert.match(res.content, /APPROVE/);
+    assert.match(res.content, /approve/);
     const probe = JSON.parse(fs.readFileSync(probeOut, "utf8"));
     assert.equal(probe.token, "jwt-oidc-pi");
     assert.match(probe.apiKey, /^!cat /);
+    assert.equal(probe.headers["x-ai-eg-model"], "model-a");
+    assert.equal(probe.headers["Client-Name"], "evals");
+    assert.equal("x-keystone-priority" in probe.headers, false, "dead x-keystone-priority header must never be sent");
     assert.equal(probe.hasOidcUrl, false);
     assert.equal(probe.hasOidcTok, false);
   } finally {
@@ -94,11 +109,27 @@ process.stdout.write("APPROVE: oidc staged cleanly");
   }
 });
 
-test("parseCellJudgment extracts structured score and runAgentCell records DuckDuckGo search in ATIF-v1.8", async () => {
-  const j = parseCellJudgment('```json\n{"score":0.91,"confidence":0.95,"verdict":"APPROVE","summary":"Solid","findings":[{"source_url":"https://example.com/a"}]}\n```');
+test("parseCellJudgment parses strict JSON verdicts and fails safe to needs_review on unstructured prose", async () => {
+  const j = parseCellJudgment(
+    '```json\n{"score":0.91,"confidence":0.95,"verdict":"APPROVE","summary":"Solid","findings":[{"severity":"info","message":"Verified","source_url":"https://example.com/a"}]}\n```',
+  );
   assert.equal(j.score, 0.91);
-  assert.equal(j.verdict, "APPROVE");
+  assert.equal(j.verdict, "approve");
+  assert.equal(j.schemaValid, true);
   assert.deepEqual(j.citations, ["https://example.com/a"]);
+  assert.equal(j.findings.length, 1);
+
+  // Unstructured prose without the word REJECT must NEVER auto-approve!
+  const prose = parseCellJudgment("Looks great to me, ship it whenever you are ready.");
+  assert.equal(prose.verdict, "needs_review");
+  assert.equal(prose.schemaValid, false);
+  assert.equal(prose.confidence, 0);
+  assert.equal(prose.findings[0].severity, "warning");
+
+  // JSON missing an explicit valid verdict must also fail safe to needs_review.
+  const noVerdict = parseCellJudgment(JSON.stringify({ score: 0.99, summary: "High score without verdict" }));
+  assert.equal(noVerdict.verdict, "needs_review");
+  assert.equal(noVerdict.schemaValid, false);
 
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "foundry-ddg-cell-"));
   try {
@@ -212,7 +243,7 @@ test("buildPiArgs configures offline mode, MCP toggle, and tool allowlist", () =
   assert.ok(withMcp.includes("read,write"));
 });
 
-test("runAgentCell runs isolated tokenless pi CLI, stages models.json, and emits ATIF-v1.8", async () => {
+test("runAgentCell runs isolated tokenless pi CLI, passes through native agent-session JSONL+HTML, and emits schema-valid output + ATIF-v1.8", async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "foundry-pi-cell-"));
   const mockPi = path.join(tmpDir, "mock-pi.mjs");
   const probeOut = path.join(tmpDir, "probe.json");
@@ -223,14 +254,26 @@ import fs from "node:fs";
 import path from "node:path";
 const agentDir = process.env.PI_CODING_AGENT_DIR;
 const models = JSON.parse(fs.readFileSync(path.join(agentDir, "models.json"), "utf8"));
+const sessIdx = process.argv.indexOf("--session-dir");
+if (sessIdx !== -1 && process.argv[sessIdx + 1]) {
+  fs.writeFileSync(path.join(process.argv[sessIdx + 1], "session.jsonl"), '{"type":"session"}\\n');
+  fs.writeFileSync(path.join(process.argv[sessIdx + 1], "session.html"), '<html><body>ok</body></html>\\n');
+}
 fs.writeFileSync(${JSON.stringify(probeOut)}, JSON.stringify({
   agentDir,
   hasForgejoToken: Boolean(process.env.FORGEJO_TOKEN),
   hasOidcToken: Boolean(process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN),
   providerBaseUrl: models.providers["ai-gateway"].baseUrl,
+  headers: models.providers["ai-gateway"].headers,
   args: process.argv.slice(2),
 }));
-process.stdout.write(JSON.stringify({ score: 0.91, confidence: 0.88, verdict: "APPROVE", summary: "Pi cell verified cleanly." }));
+process.stdout.write(JSON.stringify({
+  score: 0.91,
+  confidence: 0.88,
+  verdict: "approve",
+  summary: "Pi cell verified cleanly.",
+  findings: [{ severity: "info", message: "Visual hierarchy passes contrast and spacing checks." }],
+}));
 `,
     { mode: 0o755 },
   );
@@ -238,7 +281,7 @@ process.stdout.write(JSON.stringify({ score: 0.91, confidence: 0.88, verdict: "A
   const prevFj = process.env.FORGEJO_TOKEN;
   process.env.FORGEJO_TOKEN = "should-not-leak";
   try {
-    const { atif, receipt, receiptPath } = await runAgentCell({
+    const { atif, cellOutput, receipt, receiptPath, outputPath } = await runAgentCell({
       cell: "design-critic",
       useCase: "persona-review",
       target: "preview/index.html",
@@ -253,14 +296,21 @@ process.stdout.write(JSON.stringify({ score: 0.91, confidence: 0.88, verdict: "A
       outDir: tmpDir,
     });
     assert.equal(receipt.mode, "live-pi");
-    assert.equal(receipt.verdict, "APPROVE");
+    assert.equal(receipt.verdict, "approve");
+    assert.equal(receipt.live, true);
+    assert.equal(receipt.complete, true);
     assert.equal(receipt.score, 0.91);
     assert.equal(atif.schema_version, "ATIF-v1.8");
     assert.equal(fs.existsSync(receiptPath), true);
+    assert.equal(fs.existsSync(outputPath), true);
+    assert.match(cellOutput.agent_session?.jsonl_path || "", /session\.jsonl$/);
+    assert.match(cellOutput.agent_session?.html_path || "", /session\.html$/);
+    assert.deepEqual(validateAgentCellOutput(cellOutput), []);
 
     const probe = JSON.parse(fs.readFileSync(probeOut, "utf8"));
     assert.equal(probe.hasForgejoToken, false);
     assert.equal(probe.hasOidcToken, false);
+    assert.equal("x-keystone-priority" in probe.headers, false);
     assert.equal(probe.providerBaseUrl, "https://ai-gateway.example.com/v1");
     assert.equal(fs.existsSync(probe.agentDir), false, "temporary PI_CODING_AGENT_DIR must be cleaned up");
   } finally {

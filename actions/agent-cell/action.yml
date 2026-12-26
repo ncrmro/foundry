@@ -1,5 +1,5 @@
 name: Foundry Agent Cell
-description: Execute one bounded tokenless Pi CLI agent cell with ATIF-v1.8 receipt output and optional OIDC/S3 upload.
+description: Execute one bounded tokenless Pi CLI agent cell emitting strict JSON-schema output alongside ATIF-v1.8 (and optional native agent-session logs).
 
 inputs:
   cell:
@@ -37,14 +37,14 @@ inputs:
     description: "Optional path to pi binary (default: pi)"
     required: false
     default: "pi"
-  priority_class:
-    description: "Queue priority header (interactive-high | actions-medium | batch-deferrable | evals-low)"
-    required: false
-    default: "actions-medium"
   client_name:
     description: "Optional Client-Name header (e.g. evals for benchmark attribution)"
     required: false
     default: ""
+  data_boundary:
+    description: "Data classification boundary (public | internal | restricted)"
+    required: false
+    default: "public"
   require_live:
     description: "Fail closed when no AI Gateway URL is configured instead of running offline dry-run"
     required: false
@@ -147,10 +147,22 @@ outputs:
     description: "Cell execution status (ok | error)"
     value: ${{ steps.run.outputs.status }}
   verdict:
-    description: "Cell verdict (APPROVE | REJECT | DRY_RUN | ERROR)"
+    description: "Fail-safe cell verdict (approve | reject | needs_review | error)"
     value: ${{ steps.run.outputs.verdict }}
+  complete:
+    description: "Whether the cell produced a schema-valid non-error output (true | false)"
+    value: ${{ steps.run.outputs.complete }}
+  live:
+    description: "Whether the cell executed against a live AI Gateway (true | false)"
+    value: ${{ steps.run.outputs.live }}
+  data_boundary:
+    description: "Resolved data classification boundary (public | internal | restricted)"
+    value: ${{ steps.run.outputs.data_boundary }}
+  output_path:
+    description: "Local path to the written schema-validated cell output JSON"
+    value: ${{ steps.run.outputs.output_path }}
   receipt_path:
-    description: "Local path to the written cell receipt JSON"
+    description: "Local path to the written ATIF-v1.8 cell trajectory JSON"
     value: ${{ steps.run.outputs.receipt_path }}
   attempts:
     description: "Total AI Gateway attempts"
@@ -159,7 +171,7 @@ outputs:
     description: "Number of preemption/rate-limit retries"
     value: ${{ steps.run.outputs.retries }}
   preempted:
-    description: "Whether X-Keystone-Preempted was observed"
+    description: "Whether preemption was observed"
     value: ${{ steps.run.outputs.preempted }}
 
 runs:
@@ -177,8 +189,8 @@ runs:
         INPUT_PI_THINKING: ${{ inputs.pi_thinking }}
         INPUT_PI_WORKDIR: ${{ inputs.pi_workdir }}
         INPUT_PI_BIN: ${{ inputs.pi_bin }}
-        INPUT_PRIORITY_CLASS: ${{ inputs.priority_class }}
         INPUT_CLIENT_NAME: ${{ inputs.client_name }}
+        INPUT_DATA_BOUNDARY: ${{ inputs.data_boundary }}
         INPUT_REQUIRE_LIVE: ${{ inputs.require_live }}
         INPUT_DRY_RUN: ${{ inputs.dry_run }}
         INPUT_ENABLE_SEARCH: ${{ inputs.enable_search }}

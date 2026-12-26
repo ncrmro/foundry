@@ -1,7 +1,7 @@
 // @ts-check
 import fs from "node:fs";
 import { fileURLToPath } from "node:url";
-import { runPiCell, sanitizeCellId } from "../../agent-cell/index.mjs";
+import { normalizeDataBoundary, runPiCell, sanitizeCellId } from "../../agent-cell/index.mjs";
 import { validateScopedKey } from "../../s3-raw-artifact/index.mjs";
 
 const VALID_TRANSPORTS = new Set(["auto", "oidc-http", "oidc-pages", "s3-raw", "shared-disk"]);
@@ -63,8 +63,23 @@ export function parsePlannedItems(raw, maxItems = 6) {
 }
 
 /**
+ * Clamp and validate max_parallel concurrency cap for matrix execution.
+ * @param {number | string | undefined} raw
+ * @returns {number}
+ */
+export function normalizeMaxParallel(raw) {
+  const str = String(raw ?? "").trim();
+  if (!str) return 4;
+  const n = Number(str);
+  if (!Number.isInteger(n) || n < 1 || n > 16) {
+    throw new Error(`max_parallel must be an integer between 1 and 16 (got "${raw}").`);
+  }
+  return n;
+}
+
+/**
  * Validate map-reduce inputs and compute caller-scoped transport & artifact prefix.
- * @param {{ itemsRaw: string, repository?: string, runId?: string, transport?: string, s3PrefixOverride?: string, artifactUrl?: string, hasS3Creds?: boolean }} opts
+ * @param {{ itemsRaw: string, repository?: string, runId?: string, transport?: string, s3PrefixOverride?: string, artifactUrl?: string, hasS3Creds?: boolean, maxParallel?: number | string, dataBoundary?: string }} opts
  */
 export function planMapReduce(opts) {
   /** @type {unknown} */
@@ -88,6 +103,9 @@ export function planMapReduce(opts) {
     seen.add(safe);
     items.push(val);
   }
+
+  const maxParallel = normalizeMaxParallel(opts.maxParallel);
+  const dataBoundary = normalizeDataBoundary(opts.dataBoundary);
 
   const requested = String(opts.transport || "auto").toLowerCase();
   if (!VALID_TRANSPORTS.has(requested)) {
@@ -126,13 +144,15 @@ export function planMapReduce(opts) {
     runId,
     transport,
     s3Prefix,
+    maxParallel,
+    dataBoundary,
   };
 }
 
 /**
  * Resolve map items either from an explicit `itemsRaw` JSON array or by running a planner agent
  * via `pi` CLI when `planPrompt` is provided with empty `itemsRaw`.
- * @param {{ itemsRaw?: string, planPrompt?: string, useCase?: string, target?: string, maxItems?: number, model?: string, piThinking?: string, piBin?: string, priorityClass?: string, clientName?: string, requireLive?: boolean, gatewayUrl?: string, gatewayToken?: string, gatewayOidcAudience?: string, repository?: string, runId?: string, transport?: string, s3PrefixOverride?: string, artifactUrl?: string, hasS3Creds?: boolean, fetchImpl?: typeof fetch }} opts
+ * @param {{ itemsRaw?: string, planPrompt?: string, useCase?: string, target?: string, maxItems?: number, maxParallel?: number | string, dataBoundary?: string, model?: string, piThinking?: string, piBin?: string, clientName?: string, requireLive?: boolean, gatewayUrl?: string, gatewayToken?: string, gatewayOidcAudience?: string, repository?: string, runId?: string, transport?: string, s3PrefixOverride?: string, artifactUrl?: string, hasS3Creds?: boolean, fetchImpl?: typeof fetch }} opts
  */
 export async function resolveMapReducePlan(opts) {
   let itemsRaw = String(opts.itemsRaw ?? "").trim();
@@ -165,7 +185,6 @@ export async function resolveMapReducePlan(opts) {
         oidcAudience: opts.gatewayOidcAudience,
         model,
         prompt: fullPrompt,
-        priorityClass: opts.priorityClass,
         clientName: opts.clientName,
         piTools: "none",
         piThinking: opts.piThinking || "low",
@@ -185,6 +204,8 @@ export async function resolveMapReducePlan(opts) {
     s3PrefixOverride: opts.s3PrefixOverride,
     artifactUrl: opts.artifactUrl,
     hasS3Creds: opts.hasS3Creds,
+    maxParallel: opts.maxParallel,
+    dataBoundary: opts.dataBoundary,
   });
   return { ...plan, plannedBy };
 }
@@ -208,10 +229,11 @@ export async function runCli(env = process.env) {
     useCase: env.INPUT_USE_CASE || "map-reduce",
     target: env.INPUT_TARGET || "",
     maxItems: Number(env.INPUT_MAX_ITEMS) || 6,
+    maxParallel: env.INPUT_MAX_PARALLEL || "4",
+    dataBoundary: env.INPUT_DATA_BOUNDARY || "public",
     model: env.INPUT_MODEL || "model-a",
     piThinking: env.INPUT_PI_THINKING || "low",
     piBin: env.INPUT_PI_BIN || "pi",
-    priorityClass: env.INPUT_PRIORITY_CLASS || "actions-medium",
     clientName: env.INPUT_CLIENT_NAME || "",
     requireLive: !dryRun && String(env.INPUT_REQUIRE_LIVE ?? "false").toLowerCase() === "true",
     gatewayUrl: baseUrl,
@@ -231,11 +253,13 @@ export async function runCli(env = process.env) {
       `run_id=${plan.runId}`,
       `transport=${plan.transport}`,
       `s3_prefix=${plan.s3Prefix}`,
+      `max_parallel=${plan.maxParallel}`,
+      `data_boundary=${plan.dataBoundary}`,
       `planned_by=${plan.plannedBy}`,
     ].join("\n");
     fs.appendFileSync(env.GITHUB_OUTPUT, `${out}\n`);
   }
-  console.log(`OK: Planned ${plan.items.length} cells (planned_by=${plan.plannedBy}, run_id=${plan.runId}, transport=${plan.transport}, s3_prefix=${plan.s3Prefix})`);
+  console.log(`OK: Planned ${plan.items.length} cells (planned_by=${plan.plannedBy}, max_parallel=${plan.maxParallel}, data_boundary=${plan.dataBoundary}, run_id=${plan.runId}, transport=${plan.transport}, s3_prefix=${plan.s3Prefix})`);
   return plan;
 }
 

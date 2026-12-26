@@ -55,7 +55,12 @@ Never copy a human's long-lived master GPG/SSH key into CI—that destroys human
 - **Integrity verified on fetch:** Downstream CI checks `sha256sum` against the pinned digest before publishing; mismatched or missing assets fail closed.
 - **No binary duplication:** Downstream repos commit only text references (`sources.yaml` / `release.md`).
 
+## Release Channels (`alpha`, `nightly`, `beta`, `rc`, `latest`) & Immutable Pins
+
+Foundry pairs five moving release channels (`alpha`, `nightly`, `beta`, `rc`, `latest`) for discovery and progressive promotion with immutable `sha256` / 40-hex commit SHA pins for execution across Flux `OCIRepository` manifests, Forgejo Releases (`LFS → Release → Product`), and downstream Actions (`pinned_workflows`). See [`docs/release-channels.md`](../release-channels.md) for the full channel stability matrix, `crane tag` single-digest promotion commands, and Flux/Actions pinning examples.
+
 ## Reference Implementation & Verification
 
+- **Release Channel & Pinning Guide:** [`docs/release-channels.md`](../release-channels.md) (`alpha`, `nightly`, `beta`, `rc`, `latest` + immutable `sha256` / SHA pins).
 - **Use-Case Example:** [`examples/usecases/product-asset-pin-sync/`](../../examples/usecases/product-asset-pin-sync/README.md) (`workflow.yaml` + `sources.yaml`).
 - **E2E Verification:** Validated offline by `pnpm validate:usecases` ([`scripts/validate-usecases.mjs`](../../scripts/validate-usecases.mjs)) and live on Forgejo by [`e2e/tests/repo-governance.spec.ts`](../../e2e/tests/repo-governance.spec.ts).

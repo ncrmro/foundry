@@ -1,5 +1,10 @@
 name: Foundry Agent Cell
 
+# Bounded, 100% write-credential-free single-cell agent workflow.
+# Emits strict JSON-schema output (`schemas/agent-cell-output.schema.json`) alongside ATIF-v1.8
+# (plus optional native `agent-session` JSONL+HTML logs).
+# Spark/DGX inference priority is derived server-side at the AI Gateway from verified OIDC claims
+# (`event_name`, `workflow_ref`) rather than a client-supplied priority header.
 on:
   workflow_call:
     inputs:
@@ -38,17 +43,32 @@ on:
         type: string
         default: "low"
       priority_class:
-        description: "Queue priority header"
+        description: "Deprecated no-op: inference priority is derived server-side at the AI Gateway from verified OIDC claims (event_name, workflow_ref)"
         required: false
         type: string
-        default: "actions-medium"
+        default: ""
       client_name:
         description: "Optional Client-Name header (e.g. evals)"
         required: false
         type: string
         default: ""
+      data_boundary:
+        description: "Data classification boundary (public | internal | restricted)"
+        required: false
+        type: string
+        default: "public"
       require_live:
         description: "Fail closed if no AI Gateway URL is configured"
+        required: false
+        type: boolean
+        default: false
+      dry_run:
+        description: "Force deterministic offline dry-run (live=false, verdict=needs_review)"
+        required: false
+        type: boolean
+        default: false
+      enable_search:
+        description: "Enable grounded DuckDuckGo MCP search"
         required: false
         type: boolean
         default: false
@@ -67,6 +87,11 @@ on:
         required: false
         type: string
         default: ""
+      run_id:
+        description: "Optional correlation run ID override"
+        required: false
+        type: string
+        default: ""
       runner:
         description: "Runner label"
         required: false
@@ -79,11 +104,26 @@ on:
         default: ""
     outputs:
       verdict:
-        description: "Cell verdict"
+        description: "Fail-safe cell verdict (approve | reject | needs_review | error)"
         value: ${{ jobs.agent.outputs.verdict }}
       status:
-        description: "Cell status"
+        description: "Cell status (ok | error)"
         value: ${{ jobs.agent.outputs.status }}
+      complete:
+        description: "Whether the cell produced schema-valid non-error output (true | false)"
+        value: ${{ jobs.agent.outputs.complete }}
+      live:
+        description: "Whether the cell executed against a live model (true | false)"
+        value: ${{ jobs.agent.outputs.live }}
+      data_boundary:
+        description: "Validated data classification boundary (public | internal | restricted)"
+        value: ${{ jobs.agent.outputs.data_boundary }}
+      output_path:
+        description: "Local path to emitted agent-cell output JSON"
+        value: ${{ jobs.agent.outputs.output_path }}
+      receipt_path:
+        description: "Local path to emitted ATIF-v1.8 receipt JSON"
+        value: ${{ jobs.agent.outputs.receipt_path }}
   workflow_dispatch:
     inputs:
       cell:
@@ -102,6 +142,15 @@ on:
         description: "Model ID"
         required: false
         default: "model-a"
+      data_boundary:
+        description: "Data classification boundary (public | internal | restricted)"
+        required: false
+        default: "public"
+      dry_run:
+        description: "Force deterministic offline dry-run"
+        required: false
+        type: boolean
+        default: false
       runner:
         description: "Runner label override"
         required: false
@@ -114,6 +163,11 @@ jobs:
     outputs:
       verdict: ${{ steps.cell.outputs.verdict }}
       status: ${{ steps.cell.outputs.status }}
+      complete: ${{ steps.cell.outputs.complete }}
+      live: ${{ steps.cell.outputs.live }}
+      data_boundary: ${{ steps.cell.outputs.data_boundary }}
+      output_path: ${{ steps.cell.outputs.output_path }}
+      receipt_path: ${{ steps.cell.outputs.receipt_path }}
     steps:
       - id: cell
         uses: ncrmro/foundry/actions/agent-cell@main
@@ -125,12 +179,15 @@ jobs:
           model: ${{ inputs.model || 'model-a' }}
           pi_tools: ${{ inputs.pi_tools || '' }}
           pi_thinking: ${{ inputs.pi_thinking || 'low' }}
-          priority_class: ${{ inputs.priority_class || 'actions-medium' }}
           client_name: ${{ inputs.client_name || '' }}
-          require_live: ${{ inputs.require_live == true && 'true' || 'false' }}
+          data_boundary: ${{ inputs.data_boundary || 'public' }}
+          require_live: ${{ (inputs.require_live == true || inputs.require_live == 'true') && 'true' || 'false' }}
+          dry_run: ${{ (inputs.dry_run == true || inputs.dry_run == 'true') && 'true' || 'false' }}
+          enable_search: ${{ (inputs.enable_search == true || inputs.enable_search == 'true') && 'true' || 'false' }}
+          ddg_mcp_url: ${{ vars.DUCKDUCKGO_MCP_URL || '' }}
           gateway_url: ${{ inputs.gateway_url || vars.AI_GATEWAY_URL || '' }}
           artifact_transport: ${{ inputs.artifact_transport || 'shared-disk' }}
           artifact_url: ${{ inputs.artifact_url || vars.FOUNDRY_ARTIFACT_URL || '' }}
-          run_id: ${{ github.run_id || 'local-agent' }}
+          run_id: ${{ inputs.run_id || github.run_id || 'local-agent' }}
           s3_key: ${{ inputs.s3_key || '' }}
           s3_allowed_prefix: ${{ inputs.s3_key || '' }}

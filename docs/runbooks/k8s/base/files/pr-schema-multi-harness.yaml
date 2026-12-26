@@ -1,0 +1,121 @@
+name: Read-Only PR JSON-Schema Output & Multi-Harness PR Demo
+
+# Demonstrates the strict trust boundary between:
+#   1. `evaluate_read_only`: 100% write-credential-free multi-harness (`pi` + `codex-subscription`)
+#      evaluation calling `map-reduce.yaml` and emitting schema-validated `conclusion.json`.
+#   2. `pr_submission_gate`: validates `conclusion.json` (`schemas/map-reduce-conclusion.schema.json`),
+#      renders & validates a typed PR payload (`schemas/forgejo/pull-request.schema.json`), and gates
+#      Forgejo/GitHub PR submission strictly on `complete == true && live == true && verdict == approve`.
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: "Target repository file or diff under evaluation"
+        required: false
+        type: string
+        default: "README.md"
+      harnesses:
+        description: "JSON array of multi-harness evaluation cells (e.g. pi + codex-subscription)"
+        required: false
+        type: string
+        default: '["pi-model-a","codex-subscription-model-b"]'
+      model:
+        description: "Default model ID (or codex-subscription/<model> for OpenAI Responses API routing)"
+        required: false
+        type: string
+        default: "codex-subscription/model-a"
+      data_boundary:
+        description: "Data classification boundary (public | internal | restricted)"
+        required: false
+        type: string
+        default: "public"
+      dry_run:
+        description: "Run deterministic offline dry-run (live=false, verdict=needs_review; PR submission stays gated)"
+        required: false
+        type: boolean
+        default: true
+      submit_pr:
+        description: "Explicitly opt in to PR submission when live, complete, and approved"
+        required: false
+        type: boolean
+        default: false
+      runner:
+        description: "Runner label override"
+        required: false
+        type: string
+        default: ""
+
+jobs:
+  evaluate_read_only:
+    uses: ncrmro/foundry/.forgejo/workflows/map-reduce.yaml@main
+    with:
+      use_case: pr-schema-multi-harness
+      target: ${{ inputs.target || 'README.md' }}
+      items: ${{ inputs.harnesses || '["pi-model-a","codex-subscription-model-b"]' }}
+      max_parallel: "2"
+      prompt: "Review target=${{ inputs.target || 'README.md' }} in read-only mode across pi and codex-subscription harnesses. Emit strict JSON matching schemas/agent-cell-output.schema.json."
+      reduce_prompt: "Synthesize multi-harness findings into a fail-safe PR readiness verdict."
+      model: ${{ inputs.model || 'codex-subscription/model-a' }}
+      data_boundary: ${{ inputs.data_boundary || 'public' }}
+      dry_run: ${{ inputs.dry_run != false && inputs.dry_run != 'false' }}
+      run_id: "${{ github.run_id || 'local' }}-pr-demo"
+      runner: ${{ inputs.runner || vars.CI_RUNNER || 'self-hosted' }}
+
+  pr_submission_gate:
+    needs: [evaluate_read_only]
+    runs-on: ${{ inputs.runner || vars.CI_RUNNER || 'self-hosted' }}
+    steps:
+      - name: Validate conclusion.json and build schema-valid PR payload
+        id: build_pr
+        shell: sh
+        env:
+          OUT_DIR: ${{ env.ACT_OUT_DIR || '.foundry-out' }}
+          RUN_ID: ${{ needs.evaluate_read_only.outputs.run_id }}
+          VERDICT: ${{ needs.evaluate_read_only.outputs.verdict }}
+          COMPLETE: ${{ needs.evaluate_read_only.outputs.complete }}
+          LIVE: ${{ needs.evaluate_read_only.outputs.live }}
+          DATA_BOUNDARY: ${{ needs.evaluate_read_only.outputs.data_boundary }}
+          CONCLUSION_ARTIFACT: ${{ needs.evaluate_read_only.outputs.conclusion_artifact_name }}
+          CONCLUSION_SHA256: ${{ needs.evaluate_read_only.outputs.conclusion_sha256 }}
+          TARGET: ${{ inputs.target || 'README.md' }}
+        run: |
+          set -eu
+          REPO_ROOT="${FOUNDRY_REPO_ROOT:-.}"
+          CONCLUSION_PATH="${OUT_DIR}/${RUN_ID}/conclusion.json"
+          test -s "$CONCLUSION_PATH"
+          node "${REPO_ROOT}/scripts/validate-agent-schemas.mjs" "$CONCLUSION_PATH"
+
+          PR_DIR="${OUT_DIR}/pr-schema-multi-harness"
+          mkdir -p "$PR_DIR"
+          PR_JSON="${PR_DIR}/pull-request.json"
+          CONCLUSION_PATH="$CONCLUSION_PATH" PR_JSON="$PR_JSON" node -e '
+            const fs = require("node:fs");
+            const conclusion = JSON.parse(fs.readFileSync(process.env.CONCLUSION_PATH, "utf8"));
+            const prPayload = {
+              $schema: "https://foundry.example.com/schemas/forgejo/pull-request.schema.json",
+              schema_version: 1,
+              goal: `Multi-harness read-only evaluation of ${process.env.TARGET} (verdict=${process.env.VERDICT}, live=${process.env.LIVE}, data_boundary=${process.env.DATA_BOUNDARY}).`,
+              changes: conclusion.cells.map((c) => `Evaluated cell ${c.cell} (${c.mode}): verdict=${c.verdict}`),
+              verification: [
+                {
+                  check: `map-reduce conclusion (${process.env.CONCLUSION_ARTIFACT})`,
+                  result: process.env.VERDICT === "approve" ? "pass" : process.env.VERDICT === "needs_review" ? "warn" : "fail",
+                  notes: `sha256=${process.env.CONCLUSION_SHA256} complete=${process.env.COMPLETE} live=${process.env.LIVE}`,
+                },
+              ],
+              risks_and_rollback: "Read-only agent jobs hold zero write credentials; PR submission requires complete=true, live=true, and verdict=approve.",
+            };
+            fs.writeFileSync(process.env.PR_JSON, JSON.stringify(prPayload, null, 2) + "\n");
+          '
+          node "${REPO_ROOT}/scripts/validate-agent-schemas.mjs" "$PR_JSON"
+          echo "pr_json_path=${PR_JSON}" >> "$GITHUB_OUTPUT"
+          echo "OK: Validated conclusion.json and pull-request.json (verdict=${VERDICT}, live=${LIVE}, complete=${COMPLETE})"
+
+      - name: Submit PR via Forgejo or GitHub API (fail-closed gate)
+        if: ${{ needs.evaluate_read_only.outputs.complete == 'true' && needs.evaluate_read_only.outputs.live == 'true' && needs.evaluate_read_only.outputs.verdict == 'approve' && inputs.submit_pr == true }}
+        shell: sh
+        env:
+          PR_JSON: ${{ steps.build_pr.outputs.pr_json_path }}
+        run: |
+          set -eu
+          echo "Gate open (complete=true, live=true, verdict=approve): ready to submit ${PR_JSON} using a scoped Forgejo/GitHub PR token from OpenBao OIDC."

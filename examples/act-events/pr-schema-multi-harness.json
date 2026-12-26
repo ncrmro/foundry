@@ -1,0 +1,10 @@
+{
+  "inputs": {
+    "target": "README.md",
+    "harnesses": "[\"pi-model-a\",\"codex-subscription-model-b\"]",
+    "model": "codex-subscription/model-a",
+    "data_boundary": "public",
+    "dry_run": true,
+    "submit_pr": false
+  }
+}

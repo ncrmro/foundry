@@ -1,5 +1,5 @@
 name: Foundry Map-Reduce Plan
-description: Validate static map items or run a planner agent to generate research/exploration areas, select artifact transport, and enforce caller-scoped S3 prefix jailing.
+description: Validate static map items or run a planner agent to generate research/exploration areas, enforce max_parallel and data_boundary, select artifact transport, and enforce caller-scoped S3 prefix jailing.
 
 inputs:
   items:
@@ -18,6 +18,14 @@ inputs:
     description: "Maximum number of areas the planner agent may emit (default 6)"
     required: false
     default: "6"
+  max_parallel:
+    description: "Maximum concurrent matrix cells (integer 1-16, default 4)"
+    required: false
+    default: "4"
+  data_boundary:
+    description: "Data classification boundary (public | internal | restricted)"
+    required: false
+    default: "public"
   model:
     description: "Model ID for agentic planning"
     required: false
@@ -30,10 +38,6 @@ inputs:
     description: "Optional path to pi binary (default: pi)"
     required: false
     default: "pi"
-  priority_class:
-    description: "Queue priority header for agentic planning"
-    required: false
-    default: "actions-medium"
   client_name:
     description: "Optional Client-Name header for agentic planning"
     required: false
@@ -111,11 +115,17 @@ outputs:
     description: "Sanitized correlation run ID"
     value: ${{ steps.run.outputs.run_id }}
   transport:
-    description: "Resolved transport (s3-raw or shared-disk)"
+    description: "Resolved transport (oidc-pages, oidc-http, s3-raw, or shared-disk)"
     value: ${{ steps.run.outputs.transport }}
   s3_prefix:
     description: "Caller-scoped S3 prefix (never pages/)"
     value: ${{ steps.run.outputs.s3_prefix }}
+  max_parallel:
+    description: "Validated integer max-parallel cap (1-16)"
+    value: ${{ steps.run.outputs.max_parallel }}
+  data_boundary:
+    description: "Validated data classification boundary (public | internal | restricted)"
+    value: ${{ steps.run.outputs.data_boundary }}
   planned_by:
     description: "How items were produced (static | offline-dry-run | live-pi)"
     value: ${{ steps.run.outputs.planned_by }}
@@ -130,10 +140,11 @@ runs:
         INPUT_PLAN_PROMPT: ${{ inputs.plan_prompt }}
         INPUT_TARGET: ${{ inputs.target }}
         INPUT_MAX_ITEMS: ${{ inputs.max_items }}
+        INPUT_MAX_PARALLEL: ${{ inputs.max_parallel }}
+        INPUT_DATA_BOUNDARY: ${{ inputs.data_boundary }}
         INPUT_MODEL: ${{ inputs.model }}
         INPUT_PI_THINKING: ${{ inputs.pi_thinking }}
         INPUT_PI_BIN: ${{ inputs.pi_bin }}
-        INPUT_PRIORITY_CLASS: ${{ inputs.priority_class }}
         INPUT_CLIENT_NAME: ${{ inputs.client_name }}
         INPUT_REQUIRE_LIVE: ${{ inputs.require_live }}
         INPUT_DRY_RUN: ${{ inputs.dry_run }}

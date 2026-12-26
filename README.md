@@ -215,6 +215,7 @@ These visuals are planned for `docs/assets/readme/` (and the Foundry lab page) s
 - [docs/runbook.md](docs/runbook.md) — Telemetry, AI gateway, and measurement operations
 - [docs/runbooks/openbao-github-integration.md](docs/runbooks/openbao-github-integration.md) — OpenBao-backed Foundry ↔ GitHub mirroring (`auth/jwt-forgejo`), unified PAT/GitHub App secret contract, outbound GitHub Releases & OCI mirroring from private Foundry (zero GitHub Actions), and inbound webhook verification
 - [docs/runbooks/k8s/reconciler/README.md](docs/runbooks/k8s/reconciler/README.md) — Declarative Forgejo repository reconciler (`reconcile-repos.mjs`), concurrency enforcement, and `pinned_workflows` SHA pinning for reusable workflows and composite actions
+- [docs/release-channels.md](docs/release-channels.md) — Moving release channels (`alpha`, `nightly`, `beta`, `rc`, `latest`) paired with immutable `sha256` and 40-hex commit SHA pins across Flux OCI manifests, Forgejo Releases, and downstream Actions
 - [docs/ci-limits.md](docs/ci-limits.md) — Runner sizing and CI resource budgets
 - [docs/changelog/](docs/changelog/) — Engineering notes and benchmark results
 

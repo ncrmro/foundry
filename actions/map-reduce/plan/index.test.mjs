@@ -3,11 +3,14 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { parsePlannedItems, planMapReduce, resolveMapReducePlan } from "./index.mjs";
+import { normalizeMaxParallel, parsePlannedItems, planMapReduce, resolveMapReducePlan } from "./index.mjs";
 
-test("planMapReduce rejects empty arrays, duplicates, missing s3 creds, and prefix escapes", () => {
+test("planMapReduce rejects empty arrays, duplicates, invalid max_parallel/data_boundary, missing s3 creds, and prefix escapes", () => {
   assert.throws(() => planMapReduce({ itemsRaw: "[]" }), /non-empty/);
   assert.throws(() => planMapReduce({ itemsRaw: '["a","a"]' }), /Duplicate/);
+  assert.throws(() => normalizeMaxParallel(0), /between 1 and 16/);
+  assert.throws(() => normalizeMaxParallel(99), /between 1 and 16/);
+  assert.throws(() => planMapReduce({ itemsRaw: '["a"]', dataBoundary: "top-secret" }), /Invalid data_boundary/);
   assert.throws(
     () => planMapReduce({ itemsRaw: '["a"]', transport: "s3-raw", hasS3Creds: false }),
     /requires s3_endpoint/,
@@ -22,16 +25,19 @@ test("planMapReduce rejects empty arrays, duplicates, missing s3 creds, and pref
   );
 });
 
-test("planMapReduce scopes prefix to caller repository and selects transport cleanly", () => {
+test("planMapReduce scopes prefix, defaults max_parallel=4, and selects transport cleanly", () => {
   const res = planMapReduce({
     itemsRaw: '["skeptical-buyer","design-critic"]',
     repository: "example-org/marketing",
     runId: "42",
     transport: "auto",
     hasS3Creds: true,
+    dataBoundary: "internal",
   });
   assert.equal(res.transport, "s3-raw");
   assert.equal(res.s3Prefix, "runs/example-org/marketing/42");
+  assert.equal(res.maxParallel, 4);
+  assert.equal(res.dataBoundary, "internal");
   assert.deepEqual(res.items, ["skeptical-buyer", "design-critic"]);
 });
 
@@ -52,10 +58,12 @@ test("resolveMapReducePlan runs agentic planner when items is blank and planProm
     planPrompt: "Break down the architecture review into areas",
     useCase: "deep-research",
     maxItems: 3,
+    maxParallel: 2,
     repository: "example-org/research",
     runId: "plan-1",
   });
   assert.equal(dry.plannedBy, "offline-dry-run");
+  assert.equal(dry.maxParallel, 2);
   assert.deepEqual(dry.items, ["area-1", "area-2", "area-3"]);
 
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "foundry-plan-pi-"));

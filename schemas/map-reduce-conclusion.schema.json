@@ -1,0 +1,330 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://foundry.example.com/schemas/map-reduce-conclusion.schema.json",
+  "title": "Foundry Map-Reduce Conclusion Contract",
+  "description": "Strict JSON Schema (Draft 2020-12) for the reduced conclusion.json artifact emitted by Foundry map-reduce workflows and verified by downstream gates.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "run_id",
+    "use_case",
+    "transport",
+    "verdict",
+    "summary",
+    "findings",
+    "complete",
+    "live",
+    "data_boundary",
+    "cell_count",
+    "stats",
+    "cells",
+    "timestamp"
+  ],
+  "properties": {
+    "$schema": {
+      "type": "string",
+      "format": "uri",
+      "title": "Schema URI",
+      "description": "Canonical Foundry JSON Schema URL."
+    },
+    "schema_version": {
+      "const": "foundry-map-reduce-conclusion-v1",
+      "type": "string",
+      "title": "Schema Version",
+      "description": "Canonical contract version identifier (foundry-map-reduce-conclusion-v1)."
+    },
+    "run_id": {
+      "type": "string",
+      "minLength": 1,
+      "title": "Run ID",
+      "description": "Sanitized correlation identifier for the map-reduce run."
+    },
+    "use_case": {
+      "type": "string",
+      "minLength": 1,
+      "title": "Use Case",
+      "description": "Caller-defined workflow use case label."
+    },
+    "target": {
+      "type": "string",
+      "title": "Target",
+      "description": "Target file, image, URL, or resource evaluated."
+    },
+    "transport": {
+      "type": "string",
+      "enum": [
+        "oidc-http",
+        "oidc-pages",
+        "s3-raw",
+        "shared-disk"
+      ],
+      "title": "Transport",
+      "description": "Resolved artifact transport used between map and reduce jobs."
+    },
+    "verdict": {
+      "type": "string",
+      "enum": [
+        "approve",
+        "reject",
+        "needs_review",
+        "error"
+      ],
+      "title": "Aggregate Verdict",
+      "description": "Fail-closed aggregate verdict across all cells. Offline dry-runs, high spread, schema-invalid cells, or ungrounded citations resolve to needs_review."
+    },
+    "summary": {
+      "type": "string",
+      "minLength": 1,
+      "title": "Summary",
+      "description": "Human-readable aggregate summary or synthesis executive summary."
+    },
+    "findings": {
+      "type": "array",
+      "title": "Aggregated Findings",
+      "description": "Flattened, cell-attributed findings across all map cells and optional synthesis.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "severity",
+          "message"
+        ],
+        "properties": {
+          "cell": {
+            "type": "string",
+            "title": "Cell ID",
+            "description": "Source cell identifier (or 'synthesis')."
+          },
+          "severity": {
+            "type": "string",
+            "enum": [
+              "info",
+              "warning",
+              "error"
+            ],
+            "title": "Severity",
+            "description": "Finding severity level."
+          },
+          "message": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Message",
+            "description": "Actionable finding text."
+          },
+          "file": {
+            "type": "string",
+            "title": "File",
+            "description": "Optional repository-relative file path."
+          },
+          "line": {
+            "type": "integer",
+            "minimum": 1,
+            "title": "Line",
+            "description": "Optional 1-based line number."
+          },
+          "source_url": {
+            "type": "string",
+            "format": "uri",
+            "title": "Source URL",
+            "description": "Optional grounded HTTP(S) citation URL."
+          }
+        }
+      }
+    },
+    "complete": {
+      "type": "boolean",
+      "title": "Complete",
+      "description": "True iff every planned cell succeeded with schema-valid output and zero cells errored."
+    },
+    "live": {
+      "type": "boolean",
+      "title": "Live",
+      "description": "True iff every cell ran against a live model via AI Gateway; false for deterministic offline dry-runs."
+    },
+    "data_boundary": {
+      "type": "string",
+      "enum": [
+        "public",
+        "internal",
+        "restricted"
+      ],
+      "title": "Data Boundary",
+      "description": "Data classification boundary governing storage and downstream publication."
+    },
+    "cell_count": {
+      "type": "integer",
+      "minimum": 1,
+      "title": "Cell Count",
+      "description": "Number of collected and validated map cells."
+    },
+    "stats": {
+      "type": "object",
+      "additionalProperties": false,
+      "title": "Statistical Consensus",
+      "description": "Confidence-weighted statistical aggregation across cell scores.",
+      "required": [
+        "verdict",
+        "mean_score",
+        "min_score",
+        "max_score",
+        "spread",
+        "approve_threshold",
+        "max_spread",
+        "ungrounded_citations",
+        "schema_invalid_cells"
+      ],
+      "properties": {
+        "verdict": {
+          "type": "string",
+          "enum": [
+            "approve",
+            "reject",
+            "needs_review",
+            "error"
+          ],
+          "title": "Statistical Verdict",
+          "description": "Verdict computed from cell verdicts, score thresholds, spread, and grounding checks."
+        },
+        "mean_score": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1,
+          "title": "Mean Score",
+          "description": "Confidence-weighted mean cell score."
+        },
+        "min_score": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1,
+          "title": "Minimum Score",
+          "description": "Lowest cell score."
+        },
+        "max_score": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1,
+          "title": "Maximum Score",
+          "description": "Highest cell score."
+        },
+        "spread": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1,
+          "title": "Score Spread",
+          "description": "Difference between maximum and minimum cell scores."
+        },
+        "approve_threshold": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1,
+          "title": "Approve Threshold",
+          "description": "Configured minimum weighted mean score for approve."
+        },
+        "max_spread": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1,
+          "title": "Maximum Spread",
+          "description": "Configured maximum spread before escalating to needs_review."
+        },
+        "ungrounded_citations": {
+          "type": "integer",
+          "minimum": 0,
+          "title": "Ungrounded Citations",
+          "description": "Count of cited URLs not observed in grounded MCP search results."
+        },
+        "schema_invalid_cells": {
+          "type": "integer",
+          "minimum": 0,
+          "title": "Schema-Invalid Cells",
+          "description": "Count of cells whose output failed strict JSON verdict parsing."
+        }
+      }
+    },
+    "cells": {
+      "type": "array",
+      "minItems": 1,
+      "title": "Cell Summaries",
+      "description": "Validated per-cell records collected during reduce.",
+      "items": {
+        "type": "object"
+      }
+    },
+    "synthesis": {
+      "type": "object",
+      "additionalProperties": false,
+      "title": "Agentic Synthesis",
+      "description": "Optional synthesis stage output when reduce_prompt is supplied.",
+      "required": [
+        "mode",
+        "verdict",
+        "summary",
+        "findings",
+        "citations",
+        "schema_valid"
+      ],
+      "properties": {
+        "mode": {
+          "type": "string",
+          "enum": [
+            "live-pi",
+            "offline-dry-run"
+          ],
+          "title": "Synthesis Mode",
+          "description": "Execution mode for the synthesis pass."
+        },
+        "verdict": {
+          "type": "string",
+          "enum": [
+            "approve",
+            "reject",
+            "needs_review",
+            "error"
+          ],
+          "title": "Synthesis Verdict",
+          "description": "Fail-safe verdict from the synthesis pass."
+        },
+        "summary": {
+          "type": "string",
+          "minLength": 1,
+          "title": "Synthesis Summary",
+          "description": "Synthesized executive summary across all cells."
+        },
+        "findings": {
+          "type": "array",
+          "title": "Synthesis Findings",
+          "description": "Structured findings produced by the synthesis pass.",
+          "items": {
+            "type": "object"
+          }
+        },
+        "output": {
+          "type": "object",
+          "title": "Raw Synthesis Output",
+          "description": "Structured JSON payload emitted by the synthesis agent."
+        },
+        "citations": {
+          "type": "array",
+          "title": "Synthesis Citations",
+          "description": "Grounded HTTP(S) URLs cited in synthesis.",
+          "items": {
+            "type": "string",
+            "format": "uri"
+          }
+        },
+        "schema_valid": {
+          "type": "boolean",
+          "title": "Synthesis Schema Valid",
+          "description": "True when the synthesis agent returned a valid JSON verdict payload."
+        }
+      }
+    },
+    "timestamp": {
+      "type": "string",
+      "format": "date-time",
+      "title": "Timestamp",
+      "description": "UTC ISO-8601 completion timestamp."
+    }
+  }
+}

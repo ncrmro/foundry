@@ -48,11 +48,12 @@ jobs:
       use_case: persona-review
       target: ${{ inputs.target || (github.event.pull_request.number && format('PR-{0}', github.event.pull_request.number) || 'README.md') }}
       items: ${{ inputs.items || '["skeptical-buyer","design-critic","principal-engineer"]' }}
-      prompt: "Conduct an independent persona review of the target documentation. Return structured JSON with score, confidence, verdict, summary, and findings."
+      prompt: "Conduct an independent persona review of the target documentation. Return strict JSON matching schemas/agent-cell-output.schema.json with verdict (approve|reject|needs_review|error), summary, findings, score, and confidence."
       reduce_prompt: "Synthesize the persona panel feedback into prioritized actionable findings and an overall approval recommendation."
       model: ${{ inputs.model || vars.AI_GATEWAY_MODEL || 'model-a' }}
+      max_parallel: "3"
+      data_boundary: public
       runner: ${{ vars.CI_RUNNER || vars.AGENT_RUNNER }}
-      priority_class: evals-low
       require_live: ${{ github.event_name == 'workflow_dispatch' && !inputs.dry_run || (github.event_name != 'workflow_dispatch' && vars.FOUNDRY_PERSONA_REVIEW_LIVE == 'true') }}
       dry_run: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run || (github.event_name != 'workflow_dispatch' && vars.FOUNDRY_PERSONA_REVIEW_LIVE != 'true') }}
       gateway_url: ${{ vars.AI_GATEWAY_URL || '' }}
