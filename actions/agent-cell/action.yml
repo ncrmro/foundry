@@ -49,6 +49,10 @@ inputs:
     description: "Fail closed when no AI Gateway URL is configured instead of running offline dry-run"
     required: false
     default: "false"
+  dry_run:
+    description: "Force deterministic offline dry-run (ignores gateway_url and require_live)"
+    required: false
+    default: "false"
   enable_search:
     description: "Enable grounded DuckDuckGo search (MCP) recorded as ATIF-v1.8 tool_calls + observation"
     required: false
@@ -176,6 +180,7 @@ runs:
         INPUT_PRIORITY_CLASS: ${{ inputs.priority_class }}
         INPUT_CLIENT_NAME: ${{ inputs.client_name }}
         INPUT_REQUIRE_LIVE: ${{ inputs.require_live }}
+        INPUT_DRY_RUN: ${{ inputs.dry_run }}
         INPUT_ENABLE_SEARCH: ${{ inputs.enable_search }}
         INPUT_SEARCH_QUERY: ${{ inputs.search_query }}
         INPUT_DDG_MCP_URL: ${{ inputs.ddg_mcp_url }}

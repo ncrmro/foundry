@@ -67,6 +67,11 @@ on:
         required: false
         type: boolean
         default: false
+      dry_run:
+        description: "Force deterministic offline dry-run across plan, map, and reduce (overrides gateway_url and require_live)"
+        required: false
+        type: boolean
+        default: false
       enable_search:
         description: "Enable DuckDuckGo grounded search recorded in each cell's ATIF-v1.8 trajectory"
         required: false
@@ -152,6 +157,11 @@ on:
         description: "Runner label override"
         required: false
         default: ""
+      dry_run:
+        description: "Force offline dry-run across plan, map, and reduce"
+        required: false
+        type: boolean
+        default: false
 
 jobs:
   plan:
@@ -175,6 +185,7 @@ jobs:
           priority_class: ${{ inputs.priority_class || 'actions-medium' }}
           client_name: ${{ inputs.client_name || '' }}
           require_live: ${{ inputs.require_live == true && 'true' || 'false' }}
+          dry_run: ${{ inputs.dry_run == true && 'true' || 'false' }}
           gateway_url: ${{ inputs.gateway_url || vars.AI_GATEWAY_URL || '' }}
           use_case: ${{ inputs.use_case || 'persona-review' }}
           repository: ${{ github.repository || 'local/foundry' }}
@@ -205,6 +216,7 @@ jobs:
           priority_class: ${{ inputs.priority_class || 'actions-medium' }}
           client_name: ${{ inputs.client_name || '' }}
           require_live: ${{ inputs.require_live == true && 'true' || 'false' }}
+          dry_run: ${{ inputs.dry_run == true && 'true' || 'false' }}
           enable_search: ${{ inputs.enable_search == true && 'true' || 'false' }}
           ddg_mcp_url: ${{ vars.DUCKDUCKGO_MCP_URL || '' }}
           gateway_url: ${{ inputs.gateway_url || vars.AI_GATEWAY_URL || '' }}
@@ -230,6 +242,7 @@ jobs:
           run_id: ${{ needs.plan.outputs.run_id }}
           transport: ${{ needs.plan.outputs.transport }}
           require_live: ${{ inputs.require_live == true && 'true' || 'false' }}
+          dry_run: ${{ inputs.dry_run == true && 'true' || 'false' }}
           reduce_prompt: ${{ inputs.reduce_prompt || '' }}
           model: ${{ inputs.model || 'model-a' }}
           pi_thinking: ${{ inputs.pi_thinking || 'low' }}

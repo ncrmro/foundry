@@ -380,15 +380,17 @@ export async function runCli(env = process.env) {
   const items = JSON.parse(env.INPUT_ITEMS_JSON || "[]");
   const transport = String(env.INPUT_TRANSPORT || "shared-disk").toLowerCase();
   const artifactBaseUrl = env.INPUT_ARTIFACT_URL || env.FOUNDRY_ARTIFACT_URL || "";
+  const dryRun = String(env.INPUT_DRY_RUN ?? "false").toLowerCase() === "true";
   const isOidc = transport === "oidc-http" || transport === "oidc-pages";
   const actOutFile = env.ACT_OUT_DIR ? path.join(env.ACT_OUT_DIR, "map-reduce", "atif.json") : undefined;
-  const apiKey = env.INPUT_OPENAI_API_KEY || env.INPUT_GATEWAY_TOKEN || env.OPENAI_API_KEY || "";
-  const baseUrl =
-    env.INPUT_OPENAI_BASE_URL ||
-    env.INPUT_GATEWAY_URL ||
-    env.OPENAI_BASE_URL ||
-    env.AI_GATEWAY_URL ||
-    (apiKey ? "https://api.openai.com/v1" : "");
+  const apiKey = dryRun ? "" : env.INPUT_OPENAI_API_KEY || env.INPUT_GATEWAY_TOKEN || env.OPENAI_API_KEY || "";
+  const baseUrl = dryRun
+    ? ""
+    : env.INPUT_OPENAI_BASE_URL ||
+      env.INPUT_GATEWAY_URL ||
+      env.OPENAI_BASE_URL ||
+      env.AI_GATEWAY_URL ||
+      (apiKey ? "https://api.openai.com/v1" : "");
 
   const res = await reduceMapReduce({
     items,
@@ -396,7 +398,7 @@ export async function runCli(env = process.env) {
     target: env.INPUT_TARGET || "",
     runId: env.INPUT_RUN_ID || env.GITHUB_RUN_ID || "local-run",
     transport,
-    requireLive: String(env.INPUT_REQUIRE_LIVE ?? "false").toLowerCase() === "true",
+    requireLive: !dryRun && String(env.INPUT_REQUIRE_LIVE ?? "false").toLowerCase() === "true",
     approveThreshold: env.INPUT_APPROVE_THRESHOLD ? Number(env.INPUT_APPROVE_THRESHOLD) : undefined,
     maxSpread: env.INPUT_MAX_SPREAD ? Number(env.INPUT_MAX_SPREAD) : undefined,
     reducePrompt: env.INPUT_REDUCE_PROMPT || "",

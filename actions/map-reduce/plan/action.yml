@@ -42,6 +42,10 @@ inputs:
     description: "Fail closed if plan_prompt is set without a configured AI Gateway"
     required: false
     default: "false"
+  dry_run:
+    description: "Force deterministic offline dry-run planning (ignores gateway_url and require_live)"
+    required: false
+    default: "false"
   openai_base_url:
     description: "OpenAI-compatible base URL for agentic planning"
     required: false
@@ -132,6 +136,7 @@ runs:
         INPUT_PRIORITY_CLASS: ${{ inputs.priority_class }}
         INPUT_CLIENT_NAME: ${{ inputs.client_name }}
         INPUT_REQUIRE_LIVE: ${{ inputs.require_live }}
+        INPUT_DRY_RUN: ${{ inputs.dry_run }}
         INPUT_OPENAI_BASE_URL: ${{ inputs.openai_base_url }}
         INPUT_OPENAI_API_KEY: ${{ inputs.openai_api_key }}
         INPUT_GATEWAY_URL: ${{ inputs.gateway_url }}

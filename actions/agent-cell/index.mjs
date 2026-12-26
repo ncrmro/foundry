@@ -482,13 +482,15 @@ export async function runCli(env = process.env) {
   const transport = String(env.INPUT_ARTIFACT_TRANSPORT ?? "").toLowerCase();
   const artifactBaseUrl = env.INPUT_ARTIFACT_URL || env.FOUNDRY_ARTIFACT_URL || "";
   const isOidcArtifact = (transport === "oidc-http" || transport === "oidc-pages") && Boolean(artifactBaseUrl);
-  const apiKey = env.INPUT_OPENAI_API_KEY || env.INPUT_GATEWAY_TOKEN || env.OPENAI_API_KEY || "";
-  const baseUrl =
-    env.INPUT_OPENAI_BASE_URL ||
-    env.INPUT_GATEWAY_URL ||
-    env.OPENAI_BASE_URL ||
-    env.AI_GATEWAY_URL ||
-    (apiKey ? "https://api.openai.com/v1" : "");
+  const dryRun = String(env.INPUT_DRY_RUN ?? "false").toLowerCase() === "true";
+  const apiKey = dryRun ? "" : env.INPUT_OPENAI_API_KEY || env.INPUT_GATEWAY_TOKEN || env.OPENAI_API_KEY || "";
+  const baseUrl = dryRun
+    ? ""
+    : env.INPUT_OPENAI_BASE_URL ||
+      env.INPUT_GATEWAY_URL ||
+      env.OPENAI_BASE_URL ||
+      env.AI_GATEWAY_URL ||
+      (apiKey ? "https://api.openai.com/v1" : "");
 
   const { receipt, receiptPath } = await runAgentCell({
     cell: env.INPUT_CELL ?? "",
@@ -502,8 +504,8 @@ export async function runCli(env = process.env) {
     piBin: env.INPUT_PI_BIN || "pi",
     priorityClass: env.INPUT_PRIORITY_CLASS || "actions-medium",
     clientName: env.INPUT_CLIENT_NAME || "",
-    requireLive: String(env.INPUT_REQUIRE_LIVE ?? "false").toLowerCase() === "true",
-    enableSearch: String(env.INPUT_ENABLE_SEARCH ?? "false").toLowerCase() === "true",
+    requireLive: !dryRun && String(env.INPUT_REQUIRE_LIVE ?? "false").toLowerCase() === "true",
+    enableSearch: !dryRun && String(env.INPUT_ENABLE_SEARCH ?? "false").toLowerCase() === "true",
     searchQuery: env.INPUT_SEARCH_QUERY || "",
     ddgMcpUrl: env.INPUT_DDG_MCP_URL || env.DUCKDUCKGO_MCP_URL || "",
     gatewayUrl: baseUrl,

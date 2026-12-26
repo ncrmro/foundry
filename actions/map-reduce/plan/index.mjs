@@ -191,14 +191,16 @@ export async function resolveMapReducePlan(opts) {
 
 /** @param {NodeJS.ProcessEnv} [env] */
 export async function runCli(env = process.env) {
+  const dryRun = String(env.INPUT_DRY_RUN ?? "false").toLowerCase() === "true";
   const hasS3Creds = Boolean(env.INPUT_S3_ENDPOINT && env.INPUT_S3_ACCESS_KEY && env.INPUT_S3_SECRET_KEY);
-  const apiKey = env.INPUT_OPENAI_API_KEY || env.INPUT_GATEWAY_TOKEN || env.OPENAI_API_KEY || "";
-  const baseUrl =
-    env.INPUT_OPENAI_BASE_URL ||
-    env.INPUT_GATEWAY_URL ||
-    env.OPENAI_BASE_URL ||
-    env.AI_GATEWAY_URL ||
-    (apiKey ? "https://api.openai.com/v1" : "");
+  const apiKey = dryRun ? "" : env.INPUT_OPENAI_API_KEY || env.INPUT_GATEWAY_TOKEN || env.OPENAI_API_KEY || "";
+  const baseUrl = dryRun
+    ? ""
+    : env.INPUT_OPENAI_BASE_URL ||
+      env.INPUT_GATEWAY_URL ||
+      env.OPENAI_BASE_URL ||
+      env.AI_GATEWAY_URL ||
+      (apiKey ? "https://api.openai.com/v1" : "");
 
   const plan = await resolveMapReducePlan({
     itemsRaw: env.INPUT_ITEMS ?? "",
@@ -211,7 +213,7 @@ export async function runCli(env = process.env) {
     piBin: env.INPUT_PI_BIN || "pi",
     priorityClass: env.INPUT_PRIORITY_CLASS || "actions-medium",
     clientName: env.INPUT_CLIENT_NAME || "",
-    requireLive: String(env.INPUT_REQUIRE_LIVE ?? "false").toLowerCase() === "true",
+    requireLive: !dryRun && String(env.INPUT_REQUIRE_LIVE ?? "false").toLowerCase() === "true",
     gatewayUrl: baseUrl,
     gatewayToken: apiKey,
     gatewayOidcAudience: env.INPUT_GATEWAY_OIDC_AUDIENCE || "",
