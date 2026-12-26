@@ -132,6 +132,8 @@ sanitize_map_reduce_for_act() {
   # act rejects Forgejo-only `enable-openid-connect:`, expects a static integer for
   # `strategy.max-parallel`, and resolves remote `upload-artifact` even when skipped.
   sed \
+    -e '/^      - name: Fetch Foundry actions$/,/^        run: git clone /d' \
+    -e 's|uses: \./\.foundry/actions/\(.*\)$|uses: ncrmro/foundry/actions/\1@main|' \
     -e '/^[[:space:]]*enable-openid-connect:/d' \
     -e 's|max-parallel: \${{ fromJSON(needs\.plan\.outputs\.max_parallel) }}|max-parallel: 4|g' \
     -e '/^      - name: Upload conclusion artifact$/,/^          if-no-files-found: error$/d' \
@@ -161,6 +163,8 @@ elif grep -qE 'uses: https://github.com/|enable-openid-connect:' "$WORKFLOW_FILE
   mkdir -p ".act-out/.workflows"
   ACT_WORKFLOW_FILE=".act-out/.workflows/$(basename "$WORKFLOW_FILE")"
   sed \
+    -e '/^      - name: Fetch Foundry actions$/,/^        run: git clone /d' \
+    -e 's|uses: \./\.foundry/actions/\(.*\)$|uses: ncrmro/foundry/actions/\1@main|' \
     -e 's|uses: https://github.com/|uses: |g' \
     -e '/^[[:space:]]*enable-openid-connect:/d' \
     -e '/^      - name: Upload .* artifact$/,/^          if-no-files-found: error$/d' \

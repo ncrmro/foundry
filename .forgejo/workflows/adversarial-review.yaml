@@ -211,8 +211,12 @@ jobs:
       atif_path: ${{ steps.local_adj.outputs.atif_path }}
       dag_path: ${{ steps.local_adj.outputs.dag_path }}
     steps:
+      - name: Fetch Foundry actions
+        env:
+          SERVER_URL: ${{ github.server_url }}
+        run: git clone --depth 1 --branch main "$SERVER_URL/ncrmro/foundry.git" .foundry
       - id: prep
-        uses: https://github.com/ncrmro/foundry/actions/adversarial-review@main
+        uses: ./.foundry/actions/adversarial-review
         env:
           FOUNDRY_VAULT_KEY: ${{ secrets.FOUNDRY_VAULT_KEY }}
         with:
@@ -231,7 +235,7 @@ jobs:
       - id: local_propose
         name: "Stage 2a (Local-Only Inline): Propose"
         if: ${{ steps.prep.outputs.egress_allowed != 'true' }}
-        uses: https://github.com/ncrmro/foundry/actions/adversarial-review@main
+        uses: ./.foundry/actions/adversarial-review
         env:
           LOCAL_GATEWAY_ALLOWED_HOSTS: ${{ vars.LOCAL_GATEWAY_ALLOWED_HOSTS || '' }}
           LOCAL_GATEWAY_ALLOWED_MODELS: ${{ vars.LOCAL_GATEWAY_ALLOWED_MODELS || '' }}
@@ -249,7 +253,7 @@ jobs:
       - id: local_critique
         name: "Stage 2b (Local-Only Inline): Adversarial Critique"
         if: ${{ steps.prep.outputs.egress_allowed != 'true' }}
-        uses: https://github.com/ncrmro/foundry/actions/adversarial-review@main
+        uses: ./.foundry/actions/adversarial-review
         env:
           LOCAL_GATEWAY_ALLOWED_HOSTS: ${{ vars.LOCAL_GATEWAY_ALLOWED_HOSTS || '' }}
           LOCAL_GATEWAY_ALLOWED_MODELS: ${{ vars.LOCAL_GATEWAY_ALLOWED_MODELS || '' }}
@@ -267,7 +271,7 @@ jobs:
       - id: local_adj
         name: "Stage 3 (Local-Only Inline): Verify & Adjudicate"
         if: ${{ always() && steps.prep.outcome == 'success' && steps.prep.outputs.egress_allowed != 'true' }}
-        uses: https://github.com/ncrmro/foundry/actions/adversarial-review@main
+        uses: ./.foundry/actions/adversarial-review
         env:
           LOCAL_GATEWAY_ALLOWED_HOSTS: ${{ vars.LOCAL_GATEWAY_ALLOWED_HOSTS || '' }}
           LOCAL_GATEWAY_ALLOWED_MODELS: ${{ vars.LOCAL_GATEWAY_ALLOWED_MODELS || '' }}
@@ -313,6 +317,10 @@ jobs:
     if: ${{ needs.prepare.outputs.egress_allowed == 'true' }}
     runs-on: ${{ inputs.delegated_runner || inputs.local_runner || vars.CI_RUNNER || 'self-hosted' }}
     steps:
+      - name: Fetch Foundry actions
+        env:
+          SERVER_URL: ${{ github.server_url }}
+        run: git clone --depth 1 --branch main "$SERVER_URL/ncrmro/foundry.git" .foundry
       - name: Download scoped Stage 2 payload artifact
         if: ${{ env.ACT_OUT_DIR == '' && needs.prepare.outputs.egress_allowed == 'true' }}
         uses: https://data.forgejo.org/forgejo/download-artifact@d8d0a99033603453ad2255e58720b460a0555e1e
@@ -320,7 +328,7 @@ jobs:
           name: ${{ needs.prepare.outputs.payload_artifact_name }}
           path: ${{ runner.temp }}/adversarial-${{ needs.prepare.outputs.run_id }}/stage2-payload
       - id: propose
-        uses: https://github.com/ncrmro/foundry/actions/adversarial-review@main
+        uses: ./.foundry/actions/adversarial-review
         with:
           stage: propose
           run_id: ${{ needs.prepare.outputs.run_id }}
@@ -348,6 +356,10 @@ jobs:
     if: ${{ needs.prepare.outputs.egress_allowed == 'true' }}
     runs-on: ${{ inputs.delegated_runner || inputs.local_runner || vars.CI_RUNNER || 'self-hosted' }}
     steps:
+      - name: Fetch Foundry actions
+        env:
+          SERVER_URL: ${{ github.server_url }}
+        run: git clone --depth 1 --branch main "$SERVER_URL/ncrmro/foundry.git" .foundry
       - name: Download scoped Stage 2 payload artifact
         if: ${{ env.ACT_OUT_DIR == '' && needs.prepare.outputs.egress_allowed == 'true' }}
         uses: https://data.forgejo.org/forgejo/download-artifact@d8d0a99033603453ad2255e58720b460a0555e1e
@@ -361,7 +373,7 @@ jobs:
           name: ${{ needs.prepare.outputs.proposal_artifact_name }}
           path: ${{ runner.temp }}/adversarial-${{ needs.prepare.outputs.run_id }}/stage2-output
       - id: critique
-        uses: https://github.com/ncrmro/foundry/actions/adversarial-review@main
+        uses: ./.foundry/actions/adversarial-review
         with:
           stage: critique
           run_id: ${{ needs.prepare.outputs.run_id }}
@@ -398,6 +410,10 @@ jobs:
       atif_path: ${{ steps.adj.outputs.atif_path }}
       dag_path: ${{ steps.adj.outputs.dag_path }}
     steps:
+      - name: Fetch Foundry actions
+        env:
+          SERVER_URL: ${{ github.server_url }}
+        run: git clone --depth 1 --branch main "$SERVER_URL/ncrmro/foundry.git" .foundry
       - name: Download encrypted Stage 1 vault artifact
         if: ${{ env.ACT_OUT_DIR == '' && needs.prepare.outputs.egress_allowed == 'true' && needs.prepare.outputs.vault_encrypted == 'true' }}
         uses: https://data.forgejo.org/forgejo/download-artifact@d8d0a99033603453ad2255e58720b460a0555e1e
@@ -417,7 +433,7 @@ jobs:
           name: ${{ needs.prepare.outputs.critique_artifact_name }}
           path: ${{ runner.temp }}/adversarial-${{ needs.prepare.outputs.run_id }}/stage2-output
       - id: adj
-        uses: https://github.com/ncrmro/foundry/actions/adversarial-review@main
+        uses: ./.foundry/actions/adversarial-review
         env:
           LOCAL_GATEWAY_ALLOWED_HOSTS: ${{ vars.LOCAL_GATEWAY_ALLOWED_HOSTS || '' }}
           LOCAL_GATEWAY_ALLOWED_MODELS: ${{ vars.LOCAL_GATEWAY_ALLOWED_MODELS || '' }}

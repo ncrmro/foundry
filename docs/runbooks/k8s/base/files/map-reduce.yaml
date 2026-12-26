@@ -220,8 +220,12 @@ jobs:
       max_parallel: ${{ steps.plan.outputs.max_parallel }}
       data_boundary: ${{ steps.plan.outputs.data_boundary }}
     steps:
+      - name: Fetch Foundry actions
+        env:
+          SERVER_URL: ${{ github.server_url }}
+        run: git clone --depth 1 --branch main "$SERVER_URL/ncrmro/foundry.git" .foundry
       - id: plan
-        uses: ncrmro/foundry/actions/map-reduce/plan@main
+        uses: ./.foundry/actions/map-reduce/plan
         with:
           items: ${{ inputs.items }}
           plan_prompt: ${{ inputs.plan_prompt || '' }}
@@ -252,8 +256,12 @@ jobs:
       matrix:
         cell: ${{ fromJSON(needs.plan.outputs.items_json) }}
     steps:
+      - name: Fetch Foundry actions
+        env:
+          SERVER_URL: ${{ github.server_url }}
+        run: git clone --depth 1 --branch main "$SERVER_URL/ncrmro/foundry.git" .foundry
       - id: cell
-        uses: ncrmro/foundry/actions/agent-cell@main
+        uses: ./.foundry/actions/agent-cell
         with:
           cell: ${{ matrix.cell }}
           use_case: ${{ inputs.use_case || 'persona-review' }}
@@ -287,8 +295,12 @@ jobs:
       conclusion_artifact_name: ${{ steps.reduce.outputs.conclusion_artifact_name }}
       conclusion_sha256: ${{ steps.reduce.outputs.conclusion_sha256 }}
     steps:
+      - name: Fetch Foundry actions
+        env:
+          SERVER_URL: ${{ github.server_url }}
+        run: git clone --depth 1 --branch main "$SERVER_URL/ncrmro/foundry.git" .foundry
       - id: reduce
-        uses: ncrmro/foundry/actions/map-reduce/reduce@main
+        uses: ./.foundry/actions/map-reduce/reduce
         with:
           items_json: ${{ needs.plan.outputs.items_json }}
           use_case: ${{ inputs.use_case || 'persona-review' }}
