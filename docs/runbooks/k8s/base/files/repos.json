@@ -16,7 +16,7 @@
       },
       "branch_protection": {
         "apply_to_admins": true,
-        "protected_file_patterns": "CODEOWNERS;.forgejo/workflows/*;sources.yaml;releases/*",
+        "protected_file_patterns": "CODEOWNERS;docs/CODEOWNERS;.gitea/CODEOWNERS;.forgejo/CODEOWNERS;.forgejo/workflows/**;.gitea/workflows/**;.github/workflows/**;sources.yaml;releases/**",
         "enable_status_check": true,
         "status_check_contexts": [
           "PR Policy Gate / conventional-commits (pull_request)",
@@ -28,7 +28,7 @@
         {
           "rule_name": "release/*",
           "apply_to_admins": true,
-          "protected_file_patterns": "CODEOWNERS;.forgejo/workflows/*;sources.yaml;releases/*",
+          "protected_file_patterns": "CODEOWNERS;docs/CODEOWNERS;.gitea/CODEOWNERS;.forgejo/CODEOWNERS;.forgejo/workflows/**;.gitea/workflows/**;.github/workflows/**;sources.yaml;releases/**",
           "enable_status_check": true,
           "status_check_contexts": [
             "PR Policy Gate / conventional-commits (pull_request)",
@@ -39,7 +39,7 @@
         {
           "rule_name": "hotfix/*",
           "apply_to_admins": false,
-          "protected_file_patterns": "CODEOWNERS;.forgejo/workflows/*",
+          "protected_file_patterns": "CODEOWNERS;docs/CODEOWNERS;.gitea/CODEOWNERS;.forgejo/CODEOWNERS;.forgejo/workflows/**;.gitea/workflows/**;.github/workflows/**",
           "enable_status_check": true,
           "status_check_contexts": [
             "PR Policy Gate / conventional-commits (pull_request)",

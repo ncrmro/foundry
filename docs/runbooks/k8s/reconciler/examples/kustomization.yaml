@@ -1,0 +1,49 @@
+# Reference 3-layer Kustomize overlay composing:
+#   Layer 0: `00-profiles.spec.yaml` (from Foundry's `docs/runbooks/k8s/reconciler` base)
+#   Layer 1: `50-downstream-policy.spec.yaml` (org policy, seed_files, pinned_workflows, audit)
+#   Layer 2: `90-repos.spec.yaml` (explicit fleet repository enrollments)
+#
+# Copy this directory into your cluster Git repository and replace the remote
+# resource URL (or point it at a sibling local path such as `../../reconciler`).
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+resources:
+  - https://git.example.com/example-org/foundry.git//docs/runbooks/k8s/reconciler?ref=main
+
+configMapGenerator:
+  - name: foundry-repos-spec
+    behavior: merge
+    files:
+      - 50-downstream-policy.spec.yaml
+      - 90-repos.spec.yaml
+
+patches:
+  - patch: |-
+      apiVersion: batch/v1
+      kind: Job
+      metadata:
+        name: foundry-repo-reconcile
+      spec:
+        template:
+          spec:
+            containers:
+              - name: reconcile
+                env:
+                  - name: FORGEJO_URL
+                    value: "https://git.example.com"
+  - patch: |-
+      apiVersion: batch/v1
+      kind: CronJob
+      metadata:
+        name: foundry-repo-reconcile-scheduled
+      spec:
+        jobTemplate:
+          spec:
+            template:
+              spec:
+                containers:
+                  - name: reconcile
+                    env:
+                      - name: FORGEJO_URL
+                        value: "https://git.example.com"

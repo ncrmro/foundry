@@ -21,7 +21,7 @@ configMapGenerator:
   - name: foundry-repos-spec
     behavior: merge
     files:
-      - repos.json=files/repos.json
+      - 50-base.spec.json=files/repos.json
       - identities.json=files/identities.json
       - research-dag.yaml=files/research-dag.yaml
       - code-reaper.yaml=files/code-reaper.yaml

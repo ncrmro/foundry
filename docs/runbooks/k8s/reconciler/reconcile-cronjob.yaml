@@ -37,13 +37,12 @@ spec:
                 capabilities:
                   drop: ["ALL"]
               command:
-                - sh
-                - -c
-                - |
-                  set -eu
-                  SPEC="/config/repos.yaml"
-                  [ -f "$SPEC" ] || SPEC="/config/repos.json"
-                  exec node /scripts/reconcile-repos.mjs --spec "$SPEC" --mode reconcile
+                - node
+                - /scripts/reconcile-repos.mjs
+                - --spec
+                - /spec
+                - --mode
+                - reconcile
               env:
                 - name: FORGEJO_URL
                   value: "http://foundry-forgejo:3000"
@@ -60,14 +59,14 @@ spec:
                   cpu: 250m
                   memory: 128Mi
               volumeMounts:
-                - name: config
-                  mountPath: /config
+                - name: spec
+                  mountPath: /spec
                   readOnly: true
                 - name: scripts
                   mountPath: /scripts
                   readOnly: true
           volumes:
-            - name: config
+            - name: spec
               configMap:
                 name: foundry-repos-spec
             - name: scripts

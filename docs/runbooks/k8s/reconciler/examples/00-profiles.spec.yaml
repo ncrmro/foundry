@@ -1,0 +1,81 @@
+# Layer 0 (00-profiles.spec.yaml): Portable vendor-neutral Forgejo governance profiles.
+#
+# Uses explicit-only `settings:` passthrough (never defaults omitted repo fields)
+# and `gobwas/glob`-safe `**` patterns in `protected_file_patterns` so filenames
+# containing `.` (e.g. `agent.yaml`, `release.yml`) and shadow directories
+# (`.gitea/`, `.github/`, `docs/CODEOWNERS`) are actually enforced by Forgejo 17+.
+#
+# Compose downstream organization policy (`50-*.spec.yaml`) and concrete repository
+# enrollments (`90-*.spec.yaml`) in the same `--spec /spec` directory using
+# Kustomize `configMapGenerator` (`behavior: merge`).
+
+profiles:
+  open:
+    settings:
+      has_actions: true
+      allow_squash_merge: true
+      allow_merge_commits: true
+      allow_rebase: true
+      allow_rebase_explicit: true
+      default_delete_branch_after_merge: true
+    branch_protection:
+      branch_name: main
+      enable_push: true
+      apply_to_admins: false
+      required_approvals: 0
+      require_signed_commits: false
+      protected_file_patterns: "CODEOWNERS;docs/CODEOWNERS;.gitea/CODEOWNERS;.forgejo/CODEOWNERS"
+    audit:
+      require_globstar_workflow_protection: false
+      require_oidc_tlog_disabled: false
+
+  auto-merge:
+    settings:
+      has_actions: true
+      allow_squash_merge: true
+      allow_merge_commits: false
+      allow_rebase: false
+      allow_rebase_explicit: false
+      allow_rebase_update: true
+      default_merge_style: squash
+      default_delete_branch_after_merge: true
+    branch_protection:
+      branch_name: main
+      enable_push: true
+      apply_to_admins: false
+      required_approvals: 1
+      dismiss_stale_approvals: true
+      block_on_rejected_reviews: true
+      require_signed_commits: false
+      protected_file_patterns: "CODEOWNERS;docs/CODEOWNERS;.gitea/CODEOWNERS;.forgejo/CODEOWNERS;.forgejo/workflows/**;.gitea/workflows/**;.github/workflows/**"
+    audit:
+      require_globstar_workflow_protection: true
+      require_cron_concurrency: true
+      require_oidc_tlog_disabled: true
+
+  strict:
+    settings:
+      has_actions: true
+      allow_squash_merge: true
+      allow_merge_commits: false
+      allow_rebase: false
+      allow_rebase_explicit: false
+      allow_rebase_update: true
+      default_merge_style: squash
+      default_delete_branch_after_merge: true
+    branch_protection:
+      branch_name: main
+      enable_push: true
+      apply_to_admins: true
+      required_approvals: 1
+      dismiss_stale_approvals: true
+      block_on_rejected_reviews: true
+      block_on_outdated_branch: true
+      block_on_official_review_requests: true
+      require_signed_commits: true
+      protected_file_patterns: "CODEOWNERS;docs/CODEOWNERS;.gitea/CODEOWNERS;.forgejo/CODEOWNERS;.forgejo/workflows/**;.gitea/workflows/**;.github/workflows/**"
+    audit:
+      require_globstar_workflow_protection: true
+      require_cron_concurrency: true
+      require_oidc_tlog_disabled: true
+      require_server_signing_keys: true

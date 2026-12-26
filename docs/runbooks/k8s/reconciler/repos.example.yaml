@@ -1,24 +1,35 @@
 # Human-friendly declarative repository policy for Foundry (`reconcile-repos.mjs`).
-# Manages repo settings, branch/tag protections, and Actions variables (`CI_RUNNER`,
-# `FOUNDRY_S3_BUCKET`, `FOUNDRY_S3_REGION`). Consumer repos invoke reusable Foundry
-# workflows directly via `uses: <owner>/foundry/.forgejo/workflows/map-reduce.yaml@main`
-# instead of copying workflow YAMLs into every repo.
-# Downstream clusters override this file via a Kustomize `configMapGenerator`
-# (`behavior: replace`) so personal repo lists never leak into public `foundry`.
+# Manages explicit repository settings, branch/tag protections, and Actions variables
+# (`CI_RUNNER`, `FOUNDRY_S3_BUCKET`, `FOUNDRY_S3_REGION`).
+#
+# Note on Forgejo `protected_file_patterns`: Forgejo compiles globs with
+# `gobwas/glob` using `.` and `/` as separators (`*` does NOT cross `.`).
+# Always use `**` for workflow/release directories and protect all CODEOWNERS
+# and workflow shadow paths (`.forgejo/`, `.gitea/`, `.github/`, `docs/CODEOWNERS`).
+#
+# Downstream clusters compose layers via Kustomize `configMapGenerator`
+# (`behavior: merge`, `00-*.spec.yaml`, `50-*.spec.yaml`, `90-*.spec.yaml`)
+# so personal repo lists never leak into public `foundry`.
 
 profiles:
   knowledge:
     branch_protection:
       apply_to_admins: false
-      protected_file_patterns: CODEOWNERS
+      protected_file_patterns: "CODEOWNERS;docs/CODEOWNERS;.gitea/CODEOWNERS;.forgejo/CODEOWNERS"
       enable_status_check: false
       status_check_contexts: []
       require_signed_commits: false
 
   release:
+    settings:
+      allow_squash_merge: true
+      allow_merge_commits: false
+      allow_rebase: false
+      default_merge_style: squash
+      default_delete_branch_after_merge: true
     branch_protection:
       apply_to_admins: true
-      protected_file_patterns: "CODEOWNERS;.forgejo/workflows/*;sources.yaml;releases/*"
+      protected_file_patterns: "CODEOWNERS;docs/CODEOWNERS;.gitea/CODEOWNERS;.forgejo/CODEOWNERS;.forgejo/workflows/**;.gitea/workflows/**;.github/workflows/**;sources.yaml;releases/**"
       enable_status_check: true
       status_check_contexts:
         - "PR Policy Gate / conventional-commits (pull_request)"
@@ -27,7 +38,7 @@ profiles:
     branch_protections:
       - rule_name: "release/*"
         apply_to_admins: true
-        protected_file_patterns: "CODEOWNERS;.forgejo/workflows/*;sources.yaml;releases/*"
+        protected_file_patterns: "CODEOWNERS;docs/CODEOWNERS;.gitea/CODEOWNERS;.forgejo/CODEOWNERS;.forgejo/workflows/**;.gitea/workflows/**;.github/workflows/**;sources.yaml;releases/**"
         enable_status_check: true
         status_check_contexts:
           - "PR Policy Gate / conventional-commits (pull_request)"
@@ -35,7 +46,7 @@ profiles:
         require_signed_commits: true
       - rule_name: "hotfix/*"
         apply_to_admins: false
-        protected_file_patterns: "CODEOWNERS;.forgejo/workflows/*"
+        protected_file_patterns: "CODEOWNERS;docs/CODEOWNERS;.gitea/CODEOWNERS;.forgejo/CODEOWNERS;.forgejo/workflows/**;.gitea/workflows/**;.github/workflows/**"
         enable_status_check: true
         status_check_contexts:
           - "PR Policy Gate / conventional-commits (pull_request)"
@@ -45,27 +56,22 @@ profiles:
 defaults:
   profile: knowledge
   owner: foundry-admin
-  private: false
-  default_branch: main
-  has_actions: true
+  settings:
+    private: false
+    default_branch: main
+    has_actions: true
   actions_variables:
     CI_RUNNER: ubuntu-slim
     FOUNDRY_S3_BUCKET: foundry
     FOUNDRY_S3_REGION: us-east-1
-  # Optional declarative SHA pinning for reusable workflows/actions:
-  # `--mode audit` reports `workflow_pin_drifted:<file>:<ref>`;
-  # `--mode reconcile` opens/updates a PR (`chore/foundry-reconcile-workflow-pins`).
+  # Optional 40-hex (SHA-1) or 64-hex (SHA-256) declarative SHA pinning for reusable
+  # workflows (`jobs.<id>.uses`) and composite actions (`steps[].uses`).
   pinned_workflows:
     "example-org/foundry-actions/.forgejo/workflows/mirror-github.yaml": "0123456789abcdef0123456789abcdef01234567"
   allowed_workflows: [agent, validate, release, "cron-*"]
   prune_disallowed_workflows: false
   reconcile_workflow_files: false
   fail_on_drift_warnings: false
-  # Optional 40-hex SHA pinning for reusable workflows (`jobs.<id>.uses`) and composite actions (`steps[].uses`).
-  # trusted_workflow_hosts: ["git.example.com"]
-  # pinned_workflows:
-  #   <owner>/<actions-repo>/.forgejo/workflows/mirror-github.yaml: "0123456789abcdef0123456789abcdef01234567"
-  #   <owner>/<actions-repo>/cloudflare-oidc-deploy: "89abcdef0123456789abcdef0123456789abcdef"
   workflow_concurrency:
     validate:
       group: "validate-${{ forgejo.event.pull_request.number || forgejo.ref }}"
@@ -130,8 +136,10 @@ defaults:
 
 repositories:
   - name: wiki
-    description: Foundry knowledge base and operational wiki
+    settings:
+      description: Foundry knowledge base and operational wiki
     profile: knowledge
   - name: workshop
-    description: Hardware CAD & studio renders
+    settings:
+      description: Hardware CAD & studio renders
     profile: release

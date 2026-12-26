@@ -1,0 +1,44 @@
+# Layer 1 (50-downstream-policy.spec.yaml): Organization / platform policy overlay.
+#
+# Merged lexically AFTER `00-profiles.spec.yaml` via Kustomize `behavior: merge`.
+# Demonstrates `seed_files` (create-if-missing without clobbering existing files),
+# PR-based file delivery (`delivery: pr`), 40/64-hex `pinned_workflows`, and
+# reserved inert `audit:` parameters consumed by read-only auditors (`audit-example.mjs`).
+
+defaults:
+  owner: example-org
+  profile: auto-merge
+  delivery: pr
+  actions_variables:
+    CI_RUNNER: ubuntu-slim
+  seed_files:
+    ".forgejo/CODEOWNERS": |
+      # Default ownership seeded once when missing (never overwritten by reconciler)
+      * @example-org/maintainers
+  allowed_workflows: [agent, validate, release, "cron-*"]
+  prune_disallowed_workflows: false
+  reconcile_workflow_files: false
+  trusted_workflow_hosts: ["git.example.com"]
+  pinned_workflows:
+    "example-org/actions/.forgejo/workflows/release.yaml": "0123456789abcdef0123456789abcdef01234567"
+    "example-org/actions/oidc-deploy": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+  audit:
+    require_globstar_workflow_protection: true
+    require_cron_concurrency: true
+    require_cron_timeout: true
+    require_oidc_tlog_disabled: true
+    check_server_signing_keys: true
+
+profiles:
+  strict:
+    branch_protection:
+      enable_push_whitelist: true
+      push_whitelist_usernames: [release-bot]
+      enable_merge_whitelist: true
+      merge_whitelist_usernames: [release-bot]
+    tag_protections:
+      - name_pattern: "v*"
+        whitelist_usernames: [release-bot]
+        whitelist_teams: []
+    audit:
+      require_oidc_hashivault_key: true

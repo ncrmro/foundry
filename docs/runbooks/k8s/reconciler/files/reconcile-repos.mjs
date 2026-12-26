@@ -14,21 +14,196 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 
-function parseScalar(raw) {
+const BLOCK_SCALAR_HEADER_RE = /^[|>](?:[+-]\d*|\d+[+-]?)?$/;
+const FULL_COMMIT_SHA_RE = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+const LEGACY_SETTING_KEYS = ["description", "private", "default_branch", "has_actions"];
+const ALLOWED_TOP_LEVEL_KEYS = new Set(["profiles", "defaults", "repositories"]);
+const ALLOWED_LAYER_KEYS = new Set([
+  "name",
+  "owner",
+  "profile",
+  "object_format_name",
+  "auto_init",
+  "description",
+  "private",
+  "default_branch",
+  "has_actions",
+  "settings",
+  "files",
+  "file_refs",
+  "seed_files",
+  "seed_file_refs",
+  "delivery",
+  "labels",
+  "branch_protection",
+  "branch_protections",
+  "tag_protections",
+  "actions_variables",
+  "allowed_workflows",
+  "extra_allowed_workflows",
+  "prune_disallowed_workflows",
+  "reconcile_workflow_files",
+  "workflow_concurrency",
+  "pinned_workflows",
+  "trusted_workflow_hosts",
+  "fail_on_drift_warnings",
+  "allow_unconfigured_signing_key",
+  "audit",
+]);
+
+function isPlainObject(val) {
+  return val !== null && typeof val === "object" && !Array.isArray(val);
+}
+
+function deepMergePlain(base, layer) {
+  const out = isPlainObject(base) ? { ...base } : {};
+  if (!isPlainObject(layer)) return out;
+  for (const [k, v] of Object.entries(layer)) {
+    if (k === "__proto__" || k === "constructor" || k === "prototype") continue;
+    if (v === undefined) continue;
+    if (isPlainObject(v) && isPlainObject(out[k])) {
+      out[k] = deepMergePlain(out[k], v);
+    } else if (isPlainObject(v)) {
+      out[k] = deepMergePlain({}, v);
+    } else if (Array.isArray(v)) {
+      out[k] = [...v];
+    } else {
+      out[k] = v;
+    }
+  }
+  return out;
+}
+
+function splitFlowList(inner, lineNo) {
+  const items = [];
+  let current = "";
+  let inSingle = false;
+  let inDouble = false;
+  let bracketDepth = 0;
+  let braceDepth = 0;
+
+  for (let i = 0; i < inner.length; i++) {
+    const ch = inner[i];
+    if (inSingle) {
+      current += ch;
+      if (ch === "'") {
+        if (inner[i + 1] === "'") {
+          current += inner[i + 1];
+          i++;
+        } else {
+          inSingle = false;
+        }
+      }
+      continue;
+    }
+    if (inDouble) {
+      current += ch;
+      if (ch === "\\" && i + 1 < inner.length) {
+        current += inner[i + 1];
+        i++;
+      } else if (ch === '"') {
+        inDouble = false;
+      }
+      continue;
+    }
+
+    if (ch === "'") {
+      inSingle = true;
+      current += ch;
+    } else if (ch === '"') {
+      inDouble = true;
+      current += ch;
+    } else if (ch === "[") {
+      bracketDepth++;
+      current += ch;
+    } else if (ch === "]") {
+      if (bracketDepth === 0) {
+        throw new Error(`Unexpected "]" in YAML flow sequence at line ${lineNo}`);
+      }
+      bracketDepth--;
+      current += ch;
+    } else if (ch === "{") {
+      braceDepth++;
+      current += ch;
+    } else if (ch === "}") {
+      if (braceDepth === 0) {
+        throw new Error(`Unexpected "}" in YAML flow sequence at line ${lineNo}`);
+      }
+      braceDepth--;
+      current += ch;
+    } else if (ch === "," && bracketDepth === 0 && braceDepth === 0) {
+      const trimmed = current.trim();
+      if (trimmed === "") {
+        throw new Error(`Empty element in YAML flow sequence at line ${lineNo}`);
+      }
+      items.push(trimmed);
+      current = "";
+    } else {
+      current += ch;
+    }
+  }
+
+  if (inSingle || inDouble) {
+    throw new Error(`Unterminated quoted string in YAML flow sequence at line ${lineNo}`);
+  }
+  if (bracketDepth !== 0 || braceDepth !== 0) {
+    throw new Error(`Unclosed nested bracket in YAML flow sequence at line ${lineNo}`);
+  }
+  const tail = current.trim();
+  if (tail === "") {
+    throw new Error(`Trailing comma in YAML flow sequence at line ${lineNo}`);
+  }
+  items.push(tail);
+  return items;
+}
+
+function parseScalar(raw, lineNo = 0) {
   const s = raw.trim();
+  const at = lineNo > 0 ? ` at line ${lineNo}` : "";
   if (s === "" || s === "null" || s === "~") return null;
   if (s === "true") return true;
   if (s === "false") return false;
-  if (/^-?\d+$/.test(s)) return Number.parseInt(s, 10);
-  if (/^-?\d+\.\d+$/.test(s)) return Number.parseFloat(s);
-  if (s.startsWith('"') && s.endsWith('"')) return JSON.parse(s);
-  if (s.startsWith("'") && s.endsWith("'")) return s.slice(1, -1).replace(/''/g, "'");
-  if (s.startsWith("[") && s.endsWith("]")) {
+
+  if (s.startsWith('"')) {
+    if (!s.endsWith('"') || s.length < 2) {
+      throw new Error(`Unterminated double-quoted string${at}: ${s}`);
+    }
+    return JSON.parse(s);
+  }
+  if (s.startsWith("'")) {
+    if (!s.endsWith("'") || s.length < 2) {
+      throw new Error(`Unterminated single-quoted string${at}: ${s}`);
+    }
+    return s.slice(1, -1).replace(/''/g, "'");
+  }
+
+  if (s === "{}") return {};
+  if (s.startsWith("{")) {
+    throw new Error(`Unsupported YAML flow mapping${at}: ${s}; use block mappings or canonical JSON`);
+  }
+  if (s.startsWith("[")) {
+    if (!s.endsWith("]")) {
+      throw new Error(`Unclosed YAML flow sequence${at}: ${s}`);
+    }
     const inner = s.slice(1, -1).trim();
     if (!inner) return [];
-    return inner.split(",").map((item) => parseScalar(item));
+    return splitFlowList(inner, lineNo).map((item) => parseScalar(item, lineNo));
   }
-  if (s === "{}") return {};
+
+  if (s.startsWith("&") || s.startsWith("*")) {
+    throw new Error(`Unsupported YAML anchor or alias "${s}"${at}; expand values explicitly or use JSON`);
+  }
+  if (BLOCK_SCALAR_HEADER_RE.test(s) && s !== "|") {
+    throw new Error(`Unsupported YAML block scalar "${s}"${at}; use "|" or canonical JSON`);
+  }
+
+  if (/^-?\d+$/.test(s)) {
+    // Preserve 40/64-char all-digit commit SHAs, leading-zero identifiers, and unsafe integers as strings
+    if (s.length === 40 || s.length === 64 || /^-?0\d+$/.test(s)) return s;
+    const n = Number(s);
+    return Number.isSafeInteger(n) ? n : s;
+  }
+  if (/^-?\d+\.\d+$/.test(s)) return Number.parseFloat(s);
   return s;
 }
 
@@ -37,27 +212,49 @@ function stripComment(line) {
   let inDouble = false;
   for (let i = 0; i < line.length; i++) {
     const ch = line[i];
-    if (ch === "'" && !inDouble) inSingle = !inSingle;
-    else if (ch === '"' && !inSingle && line[i - 1] !== "\\") inDouble = !inDouble;
-    else if (ch === "#" && !inSingle && !inDouble && (i === 0 || /\s/.test(line[i - 1]))) {
+    if (ch === "'" && !inDouble) {
+      if (inSingle && line[i + 1] === "'") {
+        i++;
+        continue;
+      }
+      inSingle = !inSingle;
+    } else if (ch === '"' && !inSingle) {
+      if (inDouble && ch === '"' && line[i - 1] === "\\") {
+        let backslashes = 0;
+        for (let b = i - 1; b >= 0 && line[b] === "\\"; b--) backslashes++;
+        if (backslashes % 2 === 1) continue;
+      }
+      inDouble = !inDouble;
+    } else if (ch === "#" && !inSingle && !inDouble && (i === 0 || /\s/.test(line[i - 1]))) {
       return line.slice(0, i).trimEnd();
     }
   }
   return line.trimEnd();
 }
 
-function splitKeyVal(text) {
+function splitKeyVal(text, lineNo = 0) {
   let inSingle = false;
   let inDouble = false;
   for (let i = 0; i < text.length; i++) {
     const ch = text[i];
-    if (ch === "'" && !inDouble) inSingle = !inSingle;
-    else if (ch === '"' && !inSingle && text[i - 1] !== "\\") inDouble = !inDouble;
-    else if (ch === ":" && !inSingle && !inDouble && (i + 1 === text.length || text[i + 1] === " ")) {
+    if (ch === "'" && !inDouble) {
+      if (inSingle && text[i + 1] === "'") {
+        i++;
+        continue;
+      }
+      inSingle = !inSingle;
+    } else if (ch === '"' && !inSingle) {
+      if (inDouble && text[i - 1] === "\\") {
+        let backslashes = 0;
+        for (let b = i - 1; b >= 0 && text[b] === "\\"; b--) backslashes++;
+        if (backslashes % 2 === 1) continue;
+      }
+      inDouble = !inDouble;
+    } else if (ch === ":" && !inSingle && !inDouble && (i + 1 === text.length || text[i + 1] === " ")) {
       const rawKey = text.slice(0, i).trim();
       const key =
         (rawKey.startsWith('"') && rawKey.endsWith('"')) || (rawKey.startsWith("'") && rawKey.endsWith("'"))
-          ? parseScalar(rawKey)
+          ? parseScalar(rawKey, lineNo)
           : rawKey;
       return [String(key), text.slice(i + 1).trim()];
     }
@@ -65,22 +262,49 @@ function splitKeyVal(text) {
   return null;
 }
 
-/** Zero-dependency YAML subset parser for human-friendly `repos.yaml` specs. */
-function parseYaml(src) {
+/**
+ * Fail-closed zero-dependency YAML subset parser for declarative repo specs.
+ * Rejects unsupported YAML features (`|-`, `>-`, `&`, `*`, `<<:`, flow maps `{...}`,
+ * multi-document streams, tab indentation, and unparsed/mis-indented lines).
+ */
+export function parseYaml(src) {
   const lines = src.replace(/\r\n/g, "\n").split("\n");
   let idx = 0;
 
   function nextNonEmpty(start) {
     for (let i = start; i < lines.length; i++) {
-      const cleaned = stripComment(lines[i]);
-      if (cleaned.trim() !== "") return { i, indent: cleaned.search(/\S/), text: cleaned.trim() };
+      const rawLine = lines[i];
+      const cleaned = stripComment(rawLine);
+      if (cleaned.trim() !== "") {
+        const leading = cleaned.match(/^\s*/)?.[0] ?? "";
+        if (leading.includes("\t")) {
+          throw new Error(`Invalid tab indentation in YAML at line ${i + 1}`);
+        }
+        return { i, indent: leading.length, text: cleaned.trim() };
+      }
     }
     return null;
+  }
+
+  function assertSupportedValue(v, lineNo) {
+    if (v === "|") return;
+    if (BLOCK_SCALAR_HEADER_RE.test(v)) {
+      throw new Error(`Unsupported YAML block scalar "${v}" at line ${lineNo}; use "|" or canonical JSON`);
+    }
+    if (v.startsWith("&") || v.startsWith("*")) {
+      throw new Error(`Unsupported YAML anchor or alias "${v}" at line ${lineNo}; expand values explicitly or use JSON`);
+    }
+    if (v.startsWith("{") && v !== "{}") {
+      throw new Error(`Unsupported YAML flow mapping at line ${lineNo}: ${v}; use block mappings or canonical JSON`);
+    }
   }
 
   function parseBlock(minIndent) {
     const first = nextNonEmpty(idx);
     if (!first || first.indent < minIndent) return null;
+    if (first.text === "---" || first.text === "...") {
+      throw new Error(`Unsupported multi-document YAML marker "${first.text}" at line ${first.i + 1}`);
+    }
     const isSeq = first.text === "-" || first.text.startsWith("- ");
     return isSeq ? parseSeq(first.indent) : parseMap(first.indent);
   }
@@ -109,27 +333,62 @@ function parseYaml(src) {
     const arr = [];
     while (true) {
       const cur = nextNonEmpty(idx);
-      if (!cur || cur.indent !== seqIndent || !(cur.text === "-" || cur.text.startsWith("- "))) break;
+      if (!cur) break;
+      if (cur.indent > seqIndent) {
+        throw new Error(`Unexpected indentation at line ${cur.i + 1}: expected ${seqIndent}, got ${cur.indent}`);
+      }
+      if (cur.indent < seqIndent) break;
+      if (!(cur.text === "-" || cur.text.startsWith("- "))) break;
+
+      const lineNo = cur.i + 1;
       idx = cur.i + 1;
-      const rest = cur.text.slice(1).trim();
+      const afterDash = cur.text.slice(1);
+      const rest = afterDash.trim();
       if (!rest) {
         arr.push(parseBlock(seqIndent + 1));
       } else {
-        const kv = splitKeyVal(rest);
+        if (rest.startsWith("&") || rest.startsWith("*")) {
+          throw new Error(`Unsupported YAML anchor or alias "${rest}" at line ${lineNo}`);
+        }
+        const kv = splitKeyVal(rest, lineNo);
         if (kv) {
           const [k, v] = kv;
+          if (k === "<<") {
+            throw new Error(`Unsupported YAML merge key "<<" at line ${lineNo}`);
+          }
           const obj = {};
-          const itemIndent = seqIndent + 2;
+          const offsetInAfterDash = afterDash.search(/\S/);
+          const itemIndent = cur.indent + 1 + (offsetInAfterDash >= 0 ? offsetInAfterDash : 1);
+          assertSupportedValue(v, lineNo);
           if (v === "|") obj[k] = parseLiteral(itemIndent);
-          else if (v === "") obj[k] = parseBlock(itemIndent + 1);
-          else obj[k] = parseScalar(v);
+          else if (v === "") {
+            const peek = nextNonEmpty(idx);
+            if (peek && peek.indent === itemIndent && (peek.text === "-" || peek.text.startsWith("- "))) {
+              obj[k] = parseSeq(itemIndent);
+            } else {
+              obj[k] = parseBlock(itemIndent + 1) ?? {};
+            }
+          } else {
+            obj[k] = parseScalar(v, lineNo);
+          }
+
           const extra = nextNonEmpty(idx);
-          if (extra && extra.indent >= itemIndent && !(extra.indent === itemIndent && extra.text.startsWith("- "))) {
-            Object.assign(obj, parseMap(extra.indent));
+          if (extra && extra.indent > seqIndent) {
+            if (extra.indent !== itemIndent) {
+              throw new Error(
+                `Unexpected indentation in sequence mapping at line ${extra.i + 1}: expected ${itemIndent}, got ${extra.indent}`
+              );
+            }
+            if (extra.text === "-" || extra.text.startsWith("- ")) {
+              throw new Error(`Unexpected sequence item inside mapping at line ${extra.i + 1}`);
+            }
+            Object.assign(obj, parseMap(itemIndent));
           }
           arr.push(obj);
         } else {
-          arr.push(parseScalar(rest));
+          assertSupportedValue(rest, lineNo);
+          if (rest === "|") arr.push(parseLiteral(seqIndent));
+          else arr.push(parseScalar(rest, lineNo));
         }
       }
     }
@@ -140,43 +399,175 @@ function parseYaml(src) {
     const obj = {};
     while (true) {
       const cur = nextNonEmpty(idx);
-      if (!cur || cur.indent !== mapIndent) break;
-      if (cur.text === "-" || cur.text.startsWith("- ")) break;
-      const kv = splitKeyVal(cur.text);
-      if (!kv) throw new Error(`Invalid YAML mapping at line ${cur.i + 1}: ${cur.text}`);
+      if (!cur) break;
+      if (cur.indent > mapIndent) {
+        throw new Error(`Unexpected indentation at line ${cur.i + 1}: expected ${mapIndent}, got ${cur.indent}`);
+      }
+      if (cur.indent < mapIndent) break;
+      if (cur.text === "---" || cur.text === "...") {
+        throw new Error(`Unsupported multi-document YAML marker "${cur.text}" at line ${cur.i + 1}`);
+      }
+      if (cur.text === "-" || cur.text.startsWith("- ")) {
+        throw new Error(`Unexpected sequence item in mapping at line ${cur.i + 1}: ${cur.text}`);
+      }
+      const lineNo = cur.i + 1;
+      const kv = splitKeyVal(cur.text, lineNo);
+      if (!kv) throw new Error(`Invalid YAML mapping at line ${lineNo}: ${cur.text}`);
       const [k, v] = kv;
+      if (k === "<<") {
+        throw new Error(`Unsupported YAML merge key "<<" at line ${lineNo}`);
+      }
+      assertSupportedValue(v, lineNo);
       idx = cur.i + 1;
-      if (v === "|") obj[k] = parseLiteral(mapIndent);
-      else if (v === "") obj[k] = parseBlock(mapIndent + 1) ?? {};
-      else obj[k] = parseScalar(v);
+      if (v === "|") {
+        obj[k] = parseLiteral(mapIndent);
+      } else if (v === "") {
+        const peek = nextNonEmpty(idx);
+        if (peek && peek.indent === mapIndent && (peek.text === "-" || peek.text.startsWith("- "))) {
+          obj[k] = parseSeq(mapIndent);
+        } else {
+          obj[k] = parseBlock(mapIndent + 1) ?? {};
+        }
+      } else {
+        obj[k] = parseScalar(v, lineNo);
+      }
     }
     return obj;
   }
 
-  return parseBlock(0) ?? {};
+  // Allow a single optional leading `---` document start marker
+  const first = nextNonEmpty(idx);
+  if (first && first.indent === 0 && first.text === "---") {
+    idx = first.i + 1;
+  }
+
+  const result = parseBlock(0) ?? {};
+  const trailing = nextNonEmpty(idx);
+  if (trailing) {
+    throw new Error(`Unparsed or mis-indented YAML at line ${trailing.i + 1}: ${trailing.text}`);
+  }
+  return result;
+}
+
+function validateLayer(layer, context) {
+  if (!isPlainObject(layer)) {
+    throw new Error(`Expected an object for ${context}`);
+  }
+  for (const key of Object.keys(layer)) {
+    if (!ALLOWED_LAYER_KEYS.has(key)) {
+      throw new Error(`Unknown config key "${key}" in ${context}`);
+    }
+  }
+  if (layer.settings !== undefined && !isPlainObject(layer.settings)) {
+    throw new Error(`"settings" must be an object in ${context}`);
+  }
+  if (layer.audit !== undefined && !isPlainObject(layer.audit)) {
+    throw new Error(`"audit" must be an object in ${context}`);
+  }
+  if (layer.delivery !== undefined && layer.delivery !== "direct" && layer.delivery !== "pr") {
+    throw new Error(`Invalid "delivery" value "${layer.delivery}" in ${context} (expected "direct" or "pr")`);
+  }
+  if (
+    layer.object_format_name !== undefined &&
+    layer.object_format_name !== "sha1" &&
+    layer.object_format_name !== "sha256"
+  ) {
+    throw new Error(
+      `Invalid "object_format_name" value "${layer.object_format_name}" in ${context} (expected "sha1" or "sha256")`
+    );
+  }
+  for (const mapKey of [
+    "files",
+    "file_refs",
+    "seed_files",
+    "seed_file_refs",
+    "actions_variables",
+    "workflow_concurrency",
+    "branch_protection",
+    "pinned_workflows",
+  ]) {
+    if (layer[mapKey] !== undefined && !isPlainObject(layer[mapKey])) {
+      throw new Error(`"${mapKey}" must be an object in ${context}`);
+    }
+  }
+  for (const listKey of [
+    "labels",
+    "branch_protections",
+    "tag_protections",
+    "allowed_workflows",
+    "extra_allowed_workflows",
+    "trusted_workflow_hosts",
+  ]) {
+    if (layer[listKey] !== undefined && !Array.isArray(layer[listKey])) {
+      throw new Error(`"${listKey}" must be an array in ${context}`);
+    }
+  }
+  if (layer.pinned_workflows !== undefined) {
+    normalizePinnedWorkflows(layer.pinned_workflows);
+  }
+}
+
+/** Validate a parsed YAML or JSON spec document before any Forgejo API call or mutation. */
+export function validateSpecDoc(doc, sourceLabel = "<spec>") {
+  if (!isPlainObject(doc)) {
+    throw new Error(`Spec document ${sourceLabel} must be a top-level mapping/object`);
+  }
+  for (const key of Object.keys(doc)) {
+    if (!ALLOWED_TOP_LEVEL_KEYS.has(key)) {
+      throw new Error(`Unknown top-level spec key "${key}" in ${sourceLabel}`);
+    }
+  }
+  if (doc.defaults !== undefined) {
+    validateLayer(doc.defaults, `${sourceLabel}:defaults`);
+  }
+  if (doc.profiles !== undefined) {
+    if (!isPlainObject(doc.profiles)) {
+      throw new Error(`"profiles" must be an object in ${sourceLabel}`);
+    }
+    for (const [profileName, profileLayer] of Object.entries(doc.profiles)) {
+      validateLayer(profileLayer, `${sourceLabel}:profiles.${profileName}`);
+    }
+  }
+  if (doc.repositories !== undefined) {
+    if (!Array.isArray(doc.repositories)) {
+      throw new Error(`"repositories" must be an array in ${sourceLabel}`);
+    }
+    doc.repositories.forEach((repo, idx) => {
+      const label = `${sourceLabel}:repositories[${idx}]`;
+      validateLayer(repo, label);
+      if (typeof repo.name !== "string" || repo.name.trim() === "") {
+        throw new Error(`Missing non-empty "name" in ${label}`);
+      }
+    });
+  }
+  return doc;
 }
 
 function loadSpecDoc(specPath) {
   const raw = fs.readFileSync(specPath, "utf-8");
-  if (/\.ya?ml$/i.test(specPath)) return parseYaml(raw);
-  return JSON.parse(raw);
+  const doc = /\.ya?ml$/i.test(specPath) ? parseYaml(raw) : JSON.parse(raw);
+  return validateSpecDoc(doc, specPath);
 }
 
-async function api(baseUrl, token, method, apiPath, payload = null, allow404 = false) {
-  const url = `${baseUrl.replace(/\/+$/, "")}/api/v1${apiPath}`;
-  const headers = { Accept: "application/json", Authorization: `token ${token}` };
-  const init = { method, headers, signal: AbortSignal.timeout(15_000) };
-  if (payload !== null) {
-    headers["Content-Type"] = "application/json";
-    init.body = JSON.stringify(payload);
+function extractLayerSettings(layer) {
+  if (!layer) return null;
+  const out = {};
+  let hasAny = false;
+  for (const k of LEGACY_SETTING_KEYS) {
+    if (Object.prototype.hasOwnProperty.call(layer, k) && layer[k] !== undefined) {
+      out[k] = layer[k];
+      hasAny = true;
+    }
   }
-  const resp = await fetch(url, init);
-  if (allow404 && resp.status === 404) return null;
-  const raw = await resp.text();
-  if (!resp.ok) {
-    throw new Error(`Forgejo API ${method} ${apiPath} failed (${resp.status}): ${raw}`);
+  if (isPlainObject(layer.settings)) {
+    for (const [k, v] of Object.entries(layer.settings)) {
+      if (v !== undefined) {
+        out[k] = v;
+        hasAny = true;
+      }
+    }
   }
-  return raw ? JSON.parse(raw) : null;
+  return hasAny ? out : null;
 }
 
 function mergeByKey(defaultsList, repoList, keyFn) {
@@ -191,9 +582,18 @@ function mergeByKey(defaultsList, repoList, keyFn) {
   return [...byKey.values()];
 }
 
-function applyLayer(base, layer) {
+export function applyLayer(base, layer) {
   if (!layer) return base;
   const merged = { ...base, ...layer };
+
+  const baseSettings = extractLayerSettings(base);
+  const layerSettings = extractLayerSettings(layer);
+  if (baseSettings || layerSettings) {
+    merged.settings = { ...(baseSettings ?? {}), ...(layerSettings ?? {}) };
+  }
+  if (base.audit || layer.audit) {
+    merged.audit = deepMergePlain(base.audit ?? {}, layer.audit ?? {});
+  }
   if (base.files || layer.files) {
     merged.files = { ...(base.files ?? {}), ...(layer.files ?? {}) };
   }
@@ -224,9 +624,6 @@ function applyLayer(base, layer) {
   }
   if (base.actions_variables || layer.actions_variables) {
     merged.actions_variables = { ...(base.actions_variables ?? {}), ...(layer.actions_variables ?? {}) };
-  }
-  if (base.pinned_workflows || layer.pinned_workflows) {
-    merged.pinned_workflows = { ...(base.pinned_workflows ?? {}), ...(layer.pinned_workflows ?? {}) };
   }
   if (base.labels || layer.labels) {
     merged.labels = mergeByKey(base.labels, layer.labels, (l) => l.name);
@@ -278,8 +675,8 @@ function applyLayer(base, layer) {
   return merged;
 }
 
-function mergeSpec(defaults, repo, profiles = {}) {
-  const profileName = repo.profile ?? defaults.profile ?? null;
+export function resolveRepoSpec(defaults, repo, profiles = {}) {
+  const profileName = repo.profile ?? defaults?.profile ?? null;
   let profile = null;
   if (profileName) {
     profile = profiles[profileName];
@@ -287,10 +684,250 @@ function mergeSpec(defaults, repo, profiles = {}) {
       throw new Error(`Unknown profile "${profileName}" referenced by repo "${repo.name ?? "defaults"}"`);
     }
   }
-  let merged = applyLayer({}, defaults);
+  let merged = applyLayer({}, defaults ?? {});
   merged = applyLayer(merged, profile);
   merged = applyLayer(merged, repo);
   return merged;
+}
+
+export const mergeSpec = resolveRepoSpec;
+
+/**
+ * Load a single spec file (`.yaml`/`.yml`/`.json`) or a directory of lexically
+ * layered `*.spec.{yaml,yml,json}` files (with legacy `repos.{yaml,yml,json}` fallback).
+ *
+ * Resolves `specDir` via `fs.realpathSync` on the first layer file so Kubernetes
+ * ConfigMap `..data/` symlinks resolve cleanly inside `readContainedSpecFile`.
+ */
+export function loadSpecs(specPath) {
+  const stat = fs.statSync(specPath);
+  let layerFiles = [];
+  let specDir;
+
+  if (stat.isFile()) {
+    const realFile = fs.realpathSync(specPath);
+    layerFiles = [realFile];
+    specDir = path.dirname(realFile);
+  } else if (stat.isDirectory()) {
+    const entries = fs
+      .readdirSync(specPath)
+      .filter((name) => !name.startsWith("."))
+      .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+
+    const matched = entries.filter((name) => /\.spec\.(?:ya?ml|json)$/i.test(name));
+    if (matched.length > 0) {
+      layerFiles = matched.map((name) => path.join(specPath, name));
+    } else {
+      for (const fallback of ["repos.yaml", "repos.yml", "repos.json"]) {
+        if (entries.includes(fallback)) {
+          layerFiles = [path.join(specPath, fallback)];
+          break;
+        }
+      }
+    }
+    if (layerFiles.length === 0) {
+      throw new Error(`No *.spec.{yaml,yml,json} or repos.{yaml,yml,json} files found in ${specPath}`);
+    }
+    // Resolve realpath of the first layer file so K8s ConfigMap `..data/` symlinks
+    // resolve to the timestamped backing directory containing sibling ref files.
+    specDir = path.dirname(fs.realpathSync(layerFiles[0]));
+  } else {
+    throw new Error(`Spec path is neither a file nor a directory: ${specPath}`);
+  }
+
+  let defaults = {};
+  const profiles = {};
+  const repoOrder = [];
+  const reposByKey = new Map();
+
+  for (const filePath of layerFiles) {
+    const doc = loadSpecDoc(filePath);
+    if (doc.defaults) {
+      defaults = applyLayer(defaults, doc.defaults);
+    }
+    for (const [profileName, profileLayer] of Object.entries(doc.profiles ?? {})) {
+      profiles[profileName] = applyLayer(profiles[profileName] ?? {}, profileLayer);
+    }
+    for (const repo of doc.repositories ?? []) {
+      const ownerKey = repo.owner ?? defaults.owner ?? "";
+      const key = `${ownerKey}::${repo.name}`;
+      if (reposByKey.has(key)) {
+        reposByKey.set(key, applyLayer(reposByKey.get(key), repo));
+      } else {
+        // Also check if an earlier layer registered the repo without an explicit owner
+        const ownerlessKey = `::${repo.name}`;
+        if (ownerKey && reposByKey.has(ownerlessKey)) {
+          const prev = reposByKey.get(ownerlessKey);
+          reposByKey.delete(ownerlessKey);
+          const idx = repoOrder.indexOf(ownerlessKey);
+          if (idx !== -1) repoOrder[idx] = key;
+          reposByKey.set(key, applyLayer(prev, repo));
+        } else {
+          repoOrder.push(key);
+          reposByKey.set(key, applyLayer({}, repo));
+        }
+      }
+    }
+  }
+
+  const repositories = repoOrder.map((key) => resolveRepoSpec(defaults, reposByKey.get(key), profiles));
+  return {
+    specDir,
+    files: layerFiles,
+    defaults,
+    profiles,
+    repositories,
+  };
+}
+
+/**
+ * Create a lightweight Forgejo REST API client with request timeout, structured
+ * HTTP status errors, and automatic pagination for list endpoints.
+ *
+ * Accepts either `(baseUrl, token, options?)` or `({ baseUrl, token, fetchImpl?, timeoutMs? })`.
+ */
+export function createClient(urlOrOpts, tokenArg = "", extraOpts = {}) {
+  const opts =
+    typeof urlOrOpts === "string"
+      ? { baseUrl: urlOrOpts, token: tokenArg, ...extraOpts }
+      : { ...(urlOrOpts ?? {}) };
+  const baseUrl = String(opts.baseUrl ?? "").replace(/\/+$/, "");
+  if (!baseUrl) {
+    throw new Error("createClient requires a non-empty baseUrl");
+  }
+  const token = String(opts.token ?? "");
+  const fetchImpl = opts.fetchImpl ?? fetch;
+  const timeoutMs = Number.isFinite(opts.timeoutMs) ? opts.timeoutMs : 15_000;
+
+  async function request(method, apiPath, payload = null, reqOpts = {}) {
+    const allow404 = typeof reqOpts === "boolean" ? reqOpts : Boolean(reqOpts.allow404);
+    const rawText = typeof reqOpts === "object" && Boolean(reqOpts.rawText);
+    const allowErrorStatus = typeof reqOpts === "object" && Boolean(reqOpts.allowErrorStatus);
+    const url = `${baseUrl}/api/v1${apiPath}`;
+    const headers = { Accept: rawText ? "*/*" : "application/json" };
+    if (token) headers.Authorization = `token ${token}`;
+    const init = { method, headers, signal: AbortSignal.timeout(timeoutMs) };
+    if (payload !== null) {
+      headers["Content-Type"] = "application/json";
+      init.body = JSON.stringify(payload);
+    }
+    const resp = await fetchImpl(url, init);
+    if (allow404 && resp.status === 404) return null;
+    const raw = await resp.text();
+    if (allowErrorStatus) {
+      return { ok: resp.ok, status: resp.status, body: raw };
+    }
+    if (!resp.ok) {
+      const err = new Error(`Forgejo API ${method} ${apiPath} failed (${resp.status}): ${raw}`);
+      err.status = resp.status;
+      err.body = raw;
+      throw err;
+    }
+    if (rawText) return raw;
+    return raw ? JSON.parse(raw) : null;
+  }
+
+  async function paginate(apiPath, pageOpts = {}) {
+    const limit = Number.isInteger(pageOpts.limit) && pageOpts.limit > 0 ? pageOpts.limit : 50;
+    const maxPages = Number.isInteger(pageOpts.maxPages) && pageOpts.maxPages > 0 ? pageOpts.maxPages : 100;
+    const allow404 = Boolean(pageOpts.allow404);
+    const sep = apiPath.includes("?") ? "&" : "?";
+    const all = [];
+
+    for (let page = 1; page <= maxPages; page++) {
+      const data = await request("GET", `${apiPath}${sep}page=${page}&limit=${limit}`, null, { allow404 });
+      if (data === null) return [];
+      if (!Array.isArray(data)) {
+        throw new Error(`Expected array from paginated Forgejo API GET ${apiPath}, got ${typeof data}`);
+      }
+      all.push(...data);
+      if (data.length < limit) break;
+    }
+    return all;
+  }
+
+  return { baseUrl, request, paginate };
+}
+
+/**
+ * List `.forgejo/workflows/*.{yaml,yml}` files in a repository at `ref`.
+ * Returns sorted `{ name, path, stem, sha }` entries (or `[]` if missing/empty).
+ */
+export async function listWorkflowFiles(client, owner, repo, ref = "main") {
+  const rp = `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`;
+  const entries = await client.request(
+    "GET",
+    `${rp}/contents/.forgejo/workflows?ref=${encodeURIComponent(ref)}`,
+    null,
+    { allow404: true }
+  );
+  if (!Array.isArray(entries)) return [];
+  return entries
+    .filter((e) => e?.type === "file" && /\.(ya?ml)$/i.test(e.name ?? ""))
+    .map((e) => ({
+      name: e.name,
+      path: `.forgejo/workflows/${e.name}`,
+      stem: e.name.replace(/\.(ya?ml)$/i, ""),
+      sha: e.sha,
+    }))
+    .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+}
+
+const signingKeyCache = new WeakMap();
+
+/**
+ * Probe Forgejo's instance public signing keys (`/api/v1/signing-key.gpg` and
+ * `/api/v1/signing-key.ssh`), cached once per `client` instance.
+ */
+export async function probeServerSigningKeys(client) {
+  if (signingKeyCache.has(client)) {
+    return signingKeyCache.get(client);
+  }
+  const promise = (async () => {
+    const [gpgRes, sshRes] = await Promise.all([
+      client.request("GET", "/signing-key.gpg", null, { rawText: true, allowErrorStatus: true }),
+      client.request("GET", "/signing-key.ssh", null, { rawText: true, allowErrorStatus: true }),
+    ]);
+    const gpgBody = gpgRes?.ok ? String(gpgRes.body ?? "").trim() : "";
+    const sshBody = sshRes?.ok ? String(sshRes.body ?? "").trim() : "";
+    const hasGpg = gpgBody.includes("-----BEGIN PGP PUBLIC KEY BLOCK-----");
+    const hasSsh = /^(?:ssh-|ecdsa-sha2-|sk-ssh-|sk-ecdsa-)/m.test(sshBody);
+    return {
+      configured: hasGpg || hasSsh,
+      gpg: hasGpg ? gpgBody : null,
+      ssh: hasSsh ? sshBody : null,
+    };
+  })();
+  signingKeyCache.set(client, promise);
+  return promise;
+}
+
+/** Detect Forgejo protected-path / branch-protection write rejection errors (HTTP 403/422). */
+export function isProtectedPathError(err) {
+  const status = err?.status;
+  const text = `${err?.body ?? ""} ${err?.message ?? ""}`;
+  if (status !== 403 && status !== 422) {
+    return /ErrFilePathProtected|protected file|file path.*protected/i.test(text);
+  }
+  return /ErrFilePathProtected|protected|cannot be edited|cannot push|not allowed|forbidden/i.test(text);
+}
+
+/** Run async mapper over `items` with bounded concurrency, preserving input ordering. */
+export async function mapWithConcurrency(items, concurrency, fn) {
+  const limit = Math.max(1, Math.min(Number(concurrency) || 1, items.length || 1));
+  const results = new Array(items.length);
+  let nextIdx = 0;
+
+  async function worker() {
+    while (true) {
+      const idx = nextIdx++;
+      if (idx >= items.length) return;
+      results[idx] = await fn(items[idx], idx);
+    }
+  }
+
+  await Promise.all(Array.from({ length: limit }, () => worker()));
+  return results;
 }
 
 function normalizeList(val) {
@@ -330,7 +967,7 @@ export function readContainedSpecFile(specDir, refName) {
   }
   const realTarget = fs.realpathSync(candidate);
   const rel = path.relative(realBase, realTarget);
-  if (rel.startsWith("..") || path.isAbsolute(rel)) {
+  if (rel === ".." || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) {
     throw new Error(`Referenced file "${refName}" escapes spec directory ${specDir}`);
   }
   if (!fs.statSync(realTarget).isFile()) {
@@ -403,7 +1040,6 @@ export function reconcileWorkflowConcurrencyContent(yamlText, policy) {
             if (c.trim() !== "" && c.search(/\S/) === 0) break;
             j++;
           }
-          // Preserve trailing blank and comment-only lines belonging to the next section
           let end = j;
           while (end > concStart + 1 && stripComment(lines[end - 1]).trim() === "") end--;
           concEnd = end;
@@ -437,9 +1073,6 @@ export function reconcileWorkflowConcurrencyContent(yamlText, policy) {
   return { status: "missing", content: updated.join("\n") + "\n" };
 }
 
-const FULL_COMMIT_SHA_RE = /^[0-9a-f]{40}$/;
-const BLOCK_SCALAR_HEADER_RE = /^[|>](?:[+-]\d*|\d+[+-]?)?$/;
-
 function tryParseHttpUrl(raw) {
   if (!/^https?:\/\//i.test(raw)) return null;
   try {
@@ -461,8 +1094,8 @@ function normalizeTrustedHost(entry) {
 }
 
 /**
- * Filter active `pinned_workflows` entries and enforce strict 40-character
- * lowercase hex commit SHAs.
+ * Filter active `pinned_workflows` entries and enforce strict 40-character (SHA-1)
+ * or 64-character (SHA-256) lowercase hex commit SHAs.
  */
 export function normalizePinnedWorkflows(pinnedWorkflows = {}) {
   const entries = [];
@@ -472,7 +1105,7 @@ export function normalizePinnedWorkflows(pinnedWorkflows = {}) {
     if (pin === "") continue;
     if (!FULL_COMMIT_SHA_RE.test(pin)) {
       throw new Error(
-        `Invalid pinned_workflows SHA for "${rawTarget}": "${pin}" (expected a 40-character lowercase hex commit SHA)`
+        `Invalid pinned_workflows SHA for "${rawTarget}": "${pin}" (expected a 40- or 64-character lowercase hex commit SHA)`
       );
     }
     const target = rawTarget.trim().replace(/^\/+|\/+$/g, "");
@@ -484,10 +1117,6 @@ export function normalizePinnedWorkflows(pinnedWorkflows = {}) {
   return entries;
 }
 
-/**
- * Detect whether a YAML line opens a block scalar (`|`, `>`, `|-`, `>-`, etc.)
- * and return the parent indentation column whose children belong to the scalar.
- */
 function detectBlockScalarIndent(line) {
   const cleaned = stripComment(line);
   if (cleaned.trim() === "") return null;
@@ -509,11 +1138,6 @@ function detectBlockScalarIndent(line) {
  * Inspect and optionally update `uses: <target>@<ref>` references in a workflow
  * YAML for both reusable workflows (`jobs.<id>.uses`) and composite actions
  * (`steps[].uses`), preserving list markers, quoting, and inline comments.
- *
- * Skips YAML multiline block scalars (`run: |`, `run: >-`, etc.) so shell
- * scripts containing `uses:` strings are never rewritten. Bare `<owner>/<repo>`
- * pin keys match only bare local refs or explicitly trusted hostnames passed
- * via `options.trustedHosts`; arbitrary external hostnames are never rewritten.
  */
 export function reconcilePinnedWorkflowsContent(yamlText, pinnedWorkflows = {}, options = {}) {
   const activePins = normalizePinnedWorkflows(pinnedWorkflows);
@@ -626,13 +1250,82 @@ export function reconcilePinnedWorkflowsContent(yamlText, pinnedWorkflows = {}, 
   return { status: "drifted", content: updated.join("\n") + (hasTrailingNewline ? "\n" : ""), drifted };
 }
 
-async function reconcileRepo(baseUrl, token, spec, currentUser, mode, specDir) {
+async function deliverFileUpdatesViaPr(client, rp, defaultBranch, branchName, prTitle, prBody, updates) {
+  const existingBranch = await client.request(
+    "GET",
+    `${rp}/branches/${encodeURIComponent(branchName)}`,
+    null,
+    { allow404: true }
+  );
+  if (!existingBranch) {
+    await client.request("POST", `${rp}/branches`, {
+      new_branch_name: branchName,
+      old_branch_name: defaultBranch,
+    });
+  }
+
+  const written = [];
+  for (const u of updates) {
+    const encodedRel = u.path.split("/").map(encodeURIComponent).join("/");
+    const branchFile = await client.request(
+      "GET",
+      `${rp}/contents/${encodedRel}?ref=${encodeURIComponent(branchName)}`,
+      null,
+      { allow404: true }
+    );
+    const curBranchText = branchFile?.content
+      ? Buffer.from(branchFile.content.replace(/\s+/g, ""), "base64").toString("utf-8")
+      : null;
+    if (curBranchText === u.content) continue;
+
+    if (branchFile === null) {
+      await client.request("POST", `${rp}/contents/${encodedRel}`, {
+        branch: branchName,
+        content: Buffer.from(u.content, "utf-8").toString("base64"),
+        message: u.message,
+      });
+    } else {
+      await client.request("PUT", `${rp}/contents/${encodedRel}`, {
+        branch: branchName,
+        content: Buffer.from(u.content, "utf-8").toString("base64"),
+        sha: branchFile.sha,
+        message: u.message,
+      });
+    }
+    written.push(u.path);
+  }
+
+  const openPrs = await client.paginate(`${rp}/pulls?state=open`);
+  const existingPr = openPrs.find((p) => p?.head?.ref === branchName) ?? null;
+  let openedPr = null;
+  if (!existingPr) {
+    openedPr = await client.request("POST", `${rp}/pulls`, {
+      title: prTitle,
+      head: branchName,
+      base: defaultBranch,
+      body: prBody,
+    });
+  }
+  return { written, openedPr };
+}
+
+export async function reconcileRepo(client, spec, currentUser, mode, specDir, options = {}) {
   const { owner, name } = spec;
+  if (!owner || !name) {
+    throw new Error(`Repository spec must declare both "owner" and "name" (got owner=${owner}, name=${name})`);
+  }
   const rp = `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}`;
-  const defaultBranch = spec.default_branch ?? "main";
+  const desiredSettings = {};
+  for (const [k, v] of Object.entries(spec.settings ?? {})) {
+    if (v !== undefined && v !== null) desiredSettings[k] = v;
+  }
+  const delivery = spec.delivery ?? "direct";
+  const allowUnconfiguredSigningKey = Boolean(
+    options.allowUnconfiguredSigningKey || spec.allow_unconfigured_signing_key
+  );
   const result = { repo: `${owner}/${name}`, drift: [], warnings: [], actions: [], status: "in_sync" };
 
-  let repo = await api(baseUrl, token, "GET", rp, null, true);
+  let repo = await client.request("GET", rp, null, { allow404: true });
   if (repo === null) {
     result.drift.push("repo_missing");
     if (mode !== "reconcile") {
@@ -641,123 +1334,195 @@ async function reconcileRepo(baseUrl, token, spec, currentUser, mode, specDir) {
     }
     const createPath =
       owner === currentUser ? "/user/repos" : `/admin/users/${encodeURIComponent(owner)}/repos`;
-    repo = await api(baseUrl, token, "POST", createPath, {
+    const autoInit = spec.auto_init ?? true;
+    const createPayload = {
       name,
-      description: spec.description ?? "",
-      private: Boolean(spec.private ?? false),
-      auto_init: true,
-      default_branch: defaultBranch,
-      readme: "Default",
-    });
+      description: desiredSettings.description ?? "",
+      private: Boolean(desiredSettings.private ?? false),
+      auto_init: autoInit,
+      default_branch: desiredSettings.default_branch ?? "main",
+    };
+    if (autoInit) createPayload.readme = "Default";
+    if (spec.object_format_name) createPayload.object_format_name = spec.object_format_name;
+    repo = await client.request("POST", createPath, createPayload);
     result.actions.push("created_repo");
   }
 
-  // 1. Repository settings
-  const desiredSettings = {
-    description: spec.description ?? "",
-    private: Boolean(spec.private ?? false),
-    default_branch: defaultBranch,
-    has_actions: Boolean(spec.has_actions ?? true),
-  };
-  const patch = Object.fromEntries(
-    Object.entries(desiredSettings).filter(([k, v]) => repo[k] !== v)
-  );
+  // Skip archived, mirror, or empty repos cleanly without mutating them.
+  const skipReasons = [];
+  if (repo.archived) skipReasons.push("archived");
+  if (repo.mirror) skipReasons.push("mirror");
+  if (repo.empty) skipReasons.push("empty");
+  if (skipReasons.length > 0) {
+    result.status = "skipped";
+    result.skip_reason = skipReasons.join(",");
+    return result;
+  }
+
+  const defaultBranch = desiredSettings.default_branch ?? repo.default_branch ?? "main";
+
+  // 1. Explicit-only repository settings passthrough (never defaults omitted keys)
+  const patch = {};
+  for (const [k, v] of Object.entries(desiredSettings)) {
+    if (!Object.prototype.hasOwnProperty.call(repo, k)) {
+      throw new Error(`Unknown Forgejo repository setting "${k}" for ${owner}/${name}`);
+    }
+    if (repo[k] !== v) {
+      patch[k] = v;
+    }
+  }
   if (Object.keys(patch).length > 0) {
     const keys = Object.keys(patch).sort().join(",");
     result.drift.push(`repo_settings:${keys}`);
     if (mode === "reconcile") {
-      await api(baseUrl, token, "PATCH", rp, patch);
+      await client.request("PATCH", rp, patch);
       result.actions.push(`updated_repo_settings:${keys}`);
     }
   }
 
-  // 2. Managed files (inline `files` + relative `file_refs` strictly contained under specDir)
+  // 2. Managed files (`files` + `file_refs`) and seed-once files (`seed_files` + `seed_file_refs`)
   const managedFiles = { ...(spec.files ?? {}) };
   for (const [relPath, refName] of Object.entries(spec.file_refs ?? {})) {
     managedFiles[relPath] = readContainedSpecFile(specDir, refName);
   }
-
-  for (const [relPath, desired] of Object.entries(managedFiles)) {
-    const encodedRel = relPath.split("/").map(encodeURIComponent).join("/");
-    const ep = `${rp}/contents/${encodedRel}`;
-    const existing = await api(
-      baseUrl,
-      token,
-      "GET",
-      `${ep}?ref=${encodeURIComponent(defaultBranch)}`,
-      null,
-      true
-    );
-    if (existing === null) {
-      result.drift.push(`file:${relPath}_missing`);
-      if (mode === "reconcile") {
-        await api(baseUrl, token, "POST", ep, {
-          branch: defaultBranch,
-          content: Buffer.from(desired, "utf-8").toString("base64"),
-          message: `chore: seed ${relPath} via Foundry reconciler`,
-        });
-        result.actions.push(`created_file:${relPath}`);
-      }
-    } else {
-      const actual = Buffer.from(existing.content ?? "", "base64").toString("utf-8");
-      if (actual !== desired) {
-        result.drift.push(`file:${relPath}_drifted`);
-        if (mode === "reconcile") {
-          await api(baseUrl, token, "PUT", ep, {
-            branch: defaultBranch,
-            content: Buffer.from(desired, "utf-8").toString("base64"),
-            message: `chore: reconcile ${relPath} via Foundry reconciler`,
-            sha: existing.sha,
-          });
-          result.actions.push(`updated_file:${relPath}`);
-        }
-      }
-    }
-  }
-
-  // 2a. Seed-once files (inline `seed_files` + strictly contained `seed_file_refs`; create if missing, never overwrite)
   const seedFiles = { ...(spec.seed_files ?? {}) };
   for (const [relPath, refName] of Object.entries(spec.seed_file_refs ?? {})) {
     seedFiles[relPath] = readContainedSpecFile(specDir, refName);
   }
-  for (const [relPath, desired] of Object.entries(seedFiles)) {
+
+  const prFileUpdates = [];
+
+  for (const [relPath, rawDesired] of Object.entries(managedFiles)) {
+    const desired = String(rawDesired);
     const encodedRel = relPath.split("/").map(encodeURIComponent).join("/");
     const ep = `${rp}/contents/${encodedRel}`;
-    const existing = await api(
-      baseUrl,
-      token,
-      "GET",
-      `${ep}?ref=${encodeURIComponent(defaultBranch)}`,
-      null,
-      true
-    );
+    const existing = await client.request("GET", `${ep}?ref=${encodeURIComponent(defaultBranch)}`, null, {
+      allow404: true,
+    });
     if (existing === null) {
-      result.drift.push(`seed_file:${relPath}_missing`);
+      result.drift.push(`file:${relPath}_missing`);
       if (mode === "reconcile") {
-        try {
-          await api(baseUrl, token, "POST", ep, {
-            branch: defaultBranch,
-            content: Buffer.from(String(desired), "utf-8").toString("base64"),
+        if (delivery === "pr") {
+          prFileUpdates.push({
+            path: relPath,
+            content: desired,
             message: `chore: seed ${relPath} via Foundry reconciler`,
           });
-          result.actions.push(`seeded_file:${relPath}`);
-        } catch (err) {
-          result.warnings.push(`seed_file_blocked:${relPath} (${err.message})`);
+        } else {
+          try {
+            await client.request("POST", ep, {
+              branch: defaultBranch,
+              content: Buffer.from(desired, "utf-8").toString("base64"),
+              message: `chore: seed ${relPath} via Foundry reconciler`,
+            });
+            result.actions.push(`created_file:${relPath}`);
+          } catch (err) {
+            if (isProtectedPathError(err)) {
+              result.warnings.push(`file_write_blocked:${relPath} (${err.message})`);
+            } else {
+              throw err;
+            }
+          }
+        }
+      }
+    } else {
+      const actual = Buffer.from((existing.content ?? "").replace(/\s+/g, ""), "base64").toString("utf-8");
+      if (actual !== desired) {
+        result.drift.push(`file:${relPath}_drifted`);
+        if (mode === "reconcile") {
+          if (delivery === "pr") {
+            prFileUpdates.push({
+              path: relPath,
+              content: desired,
+              message: `chore: reconcile ${relPath} via Foundry reconciler`,
+            });
+          } else {
+            try {
+              await client.request("PUT", ep, {
+                branch: defaultBranch,
+                content: Buffer.from(desired, "utf-8").toString("base64"),
+                message: `chore: reconcile ${relPath} via Foundry reconciler`,
+                sha: existing.sha,
+              });
+              result.actions.push(`updated_file:${relPath}`);
+            } catch (err) {
+              if (isProtectedPathError(err)) {
+                result.warnings.push(`file_write_blocked:${relPath} (${err.message})`);
+              } else {
+                throw err;
+              }
+            }
+          }
         }
       }
     }
   }
 
-  // 2b. Repository labels (used by issue templates for DAG routing)
+  // 2a. Seed-once files: create only when missing, NEVER overwrite existing files
+  for (const [relPath, rawDesired] of Object.entries(seedFiles)) {
+    const desired = String(rawDesired);
+    const encodedRel = relPath.split("/").map(encodeURIComponent).join("/");
+    const ep = `${rp}/contents/${encodedRel}`;
+    const existing = await client.request("GET", `${ep}?ref=${encodeURIComponent(defaultBranch)}`, null, {
+      allow404: true,
+    });
+    if (existing === null) {
+      result.drift.push(`seed_file:${relPath}_missing`);
+      if (mode === "reconcile") {
+        if (delivery === "pr") {
+          prFileUpdates.push({
+            path: relPath,
+            content: desired,
+            message: `chore: seed ${relPath} via Foundry reconciler`,
+          });
+        } else {
+          try {
+            await client.request("POST", ep, {
+              branch: defaultBranch,
+              content: Buffer.from(desired, "utf-8").toString("base64"),
+              message: `chore: seed ${relPath} via Foundry reconciler`,
+            });
+            result.actions.push(`seeded_file:${relPath}`);
+          } catch (err) {
+            if (isProtectedPathError(err)) {
+              result.warnings.push(`seed_file_blocked:${relPath} (${err.message})`);
+            } else {
+              throw err;
+            }
+          }
+        }
+      }
+    }
+  }
+
+  if (mode === "reconcile" && delivery === "pr" && prFileUpdates.length > 0) {
+    const delivered = await deliverFileUpdatesViaPr(
+      client,
+      rp,
+      defaultBranch,
+      "chore/foundry-reconcile-files",
+      "chore: reconcile managed repository files",
+      "Automated repository file reconciliation by Foundry `reconcile-repos.mjs` (never auto-merged).",
+      prFileUpdates
+    );
+    for (const p of delivered.written) {
+      result.actions.push(`updated_pr_file:${p}`);
+    }
+    if (delivered.openedPr) {
+      result.actions.push(`opened_files_pr:#${delivered.openedPr.number ?? "?"}`);
+    }
+  }
+
+  // 2b. Repository labels (paginated)
   const desiredLabels = spec.labels ?? [];
   if (desiredLabels.length > 0) {
-    const existingList = (await api(baseUrl, token, "GET", `${rp}/labels`)) ?? [];
+    const existingList = await client.paginate(`${rp}/labels`);
     const existingNames = new Set(existingList.map((l) => l.name));
     for (const lbl of desiredLabels) {
       if (!existingNames.has(lbl.name)) {
         result.drift.push(`label:${lbl.name}_missing`);
         if (mode === "reconcile") {
-          await api(baseUrl, token, "POST", `${rp}/labels`, {
+          await client.request("POST", `${rp}/labels`, {
             name: lbl.name,
             color: lbl.color ?? "#1d76db",
             description: lbl.description ?? "",
@@ -768,31 +1533,47 @@ async function reconcileRepo(baseUrl, token, spec, currentUser, mode, specDir) {
     }
   }
 
-  // 3. Branch protections (single `branch_protection` + additional `branch_protections` rules)
+  // 3. Branch protections (paginated + /api/v1/signing-key.{gpg,ssh} preflight guard)
   const desiredBps = mergeByKey(
     spec.branch_protection ? [spec.branch_protection] : [],
     spec.branch_protections ?? [],
     (bp) => bp.rule_name ?? bp.branch_name ?? defaultBranch
   );
   if (desiredBps.length > 0) {
-    const existingBps = (await api(baseUrl, token, "GET", `${rp}/branch_protections`)) ?? [];
+    const existingBps = await client.paginate(`${rp}/branch_protections`);
     for (const bpSpec of desiredBps) {
       const ruleName = bpSpec.rule_name ?? bpSpec.branch_name ?? defaultBranch;
-      const bpPayload = {
-        ...bpSpec,
-        branch_name: bpSpec.branch_name ?? ruleName,
-        rule_name: ruleName,
-      };
       const existingBp =
         existingBps.find((bp) => bp.rule_name === ruleName || bp.branch_name === ruleName) ?? null;
+
+      let effectiveBpSpec = bpSpec;
+      const wantsEnableSigned =
+        bpSpec.require_signed_commits === true && existingBp?.require_signed_commits !== true;
+
+      if (wantsEnableSigned && !allowUnconfiguredSigningKey) {
+        const signing = await probeServerSigningKeys(client);
+        if (!signing.configured) {
+          result.warnings.push(
+            `signing_key_unconfigured:${ruleName} (refusing to flip require_signed_commits=true without Forgejo /api/v1/signing-key.gpg or .ssh)`
+          );
+          effectiveBpSpec = { ...bpSpec, require_signed_commits: false };
+        }
+      }
+
+      const bpPayload = {
+        ...effectiveBpSpec,
+        branch_name: effectiveBpSpec.branch_name ?? ruleName,
+        rule_name: ruleName,
+      };
+
       if (existingBp === null) {
         result.drift.push(`branch_protection_missing:${ruleName}`);
         if (mode === "reconcile") {
-          await api(baseUrl, token, "POST", `${rp}/branch_protections`, bpPayload);
+          await client.request("POST", `${rp}/branch_protections`, bpPayload);
           result.actions.push(`created_branch_protection:${ruleName}`);
         }
       } else {
-        const driftedKeys = Object.entries(bpSpec)
+        const driftedKeys = Object.entries(effectiveBpSpec)
           .filter(([k, want]) => {
             if (k === "branch_name" || k === "rule_name") return false;
             return Array.isArray(want) ? !listsEqual(existingBp[k], want) : existingBp[k] !== want;
@@ -804,7 +1585,7 @@ async function reconcileRepo(baseUrl, token, spec, currentUser, mode, specDir) {
           result.drift.push(`branch_protection_drifted:${ruleName}:${keys}`);
           if (mode === "reconcile") {
             const bpPath = `${rp}/branch_protections/${encodeURIComponent(ruleName)}`;
-            await api(baseUrl, token, "PATCH", bpPath, bpPayload);
+            await client.request("PATCH", bpPath, bpPayload);
             result.actions.push(`updated_branch_protection:${ruleName}:${keys}`);
           }
         }
@@ -812,10 +1593,10 @@ async function reconcileRepo(baseUrl, token, spec, currentUser, mode, specDir) {
     }
   }
 
-  // 4. Tag protections (enforce release, hotfix, and workshop revision tag immutability)
+  // 4. Tag protections (paginated)
   const desiredTps = spec.tag_protections ?? [];
   if (desiredTps.length > 0) {
-    const existingTps = (await api(baseUrl, token, "GET", `${rp}/tag_protections`)) ?? [];
+    const existingTps = await client.paginate(`${rp}/tag_protections`);
     for (const tpSpec of desiredTps) {
       const pattern = tpSpec.name_pattern;
       if (!pattern) continue;
@@ -828,7 +1609,7 @@ async function reconcileRepo(baseUrl, token, spec, currentUser, mode, specDir) {
       if (existingTp === null) {
         result.drift.push(`tag_protection_missing:${pattern}`);
         if (mode === "reconcile") {
-          await api(baseUrl, token, "POST", `${rp}/tag_protections`, tpPayload);
+          await client.request("POST", `${rp}/tag_protections`, tpPayload);
           result.actions.push(`created_tag_protection:${pattern}`);
         }
       } else {
@@ -839,7 +1620,7 @@ async function reconcileRepo(baseUrl, token, spec, currentUser, mode, specDir) {
           const keys = driftedKeys.join(",");
           result.drift.push(`tag_protection_drifted:${pattern}:${keys}`);
           if (mode === "reconcile") {
-            await api(baseUrl, token, "PATCH", `${rp}/tag_protections/${existingTp.id}`, tpPayload);
+            await client.request("PATCH", `${rp}/tag_protections/${existingTp.id}`, tpPayload);
             result.actions.push(`updated_tag_protection:${pattern}:${keys}`);
           }
         }
@@ -847,129 +1628,30 @@ async function reconcileRepo(baseUrl, token, spec, currentUser, mode, specDir) {
     }
   }
 
-  // 5. Actions variables (non-secret workflow defaults like CI_RUNNER, FOUNDRY_S3_BUCKET)
+  // 5. Actions variables
   const desiredVars = spec.actions_variables ?? {};
   for (const [varName, rawVal] of Object.entries(desiredVars)) {
     if (rawVal === undefined || rawVal === null) continue;
     const wantVal = String(rawVal);
     const vp = `${rp}/actions/variables/${encodeURIComponent(varName)}`;
-    const existingVar = await api(baseUrl, token, "GET", vp, null, true);
+    const existingVar = await client.request("GET", vp, null, { allow404: true });
     if (existingVar === null) {
       result.drift.push(`actions_var_missing:${varName}`);
       if (mode === "reconcile") {
-        await api(baseUrl, token, "POST", vp, { name: varName, value: wantVal });
+        await client.request("POST", vp, { name: varName, value: wantVal });
         result.actions.push(`created_actions_var:${varName}`);
       }
     } else if (String(existingVar.data ?? existingVar.value ?? "") !== wantVal) {
       result.drift.push(`actions_var_drifted:${varName}`);
       if (mode === "reconcile") {
-        await api(baseUrl, token, "PUT", vp, { name: varName, value: wantVal });
+        await client.request("PUT", vp, { name: varName, value: wantVal });
         result.actions.push(`updated_actions_var:${varName}`);
       }
     }
   }
 
-  // 6a. Pinned workflow SHAs (audit & open/update a single PR advancing stale or @main refs)
-  const pinnedWorkflows = spec.pinned_workflows ?? {};
-  const pinnedEntries = Object.entries(pinnedWorkflows).filter(([, sha]) => typeof sha === "string" && sha.trim());
-  if (pinnedEntries.length > 0) {
-    const wfEntries = await api(
-      baseUrl,
-      token,
-      "GET",
-      `${rp}/contents/.forgejo/workflows?ref=${encodeURIComponent(defaultBranch)}`,
-      null,
-      true
-    );
-    const pinWfFiles = Array.isArray(wfEntries)
-      ? wfEntries.filter((e) => e.type === "file" && /\.ya?ml$/i.test(e.name))
-      : [];
-    const pinBranch = "chore/foundry-reconcile-workflow-pins";
-    const updates = [];
-
-    for (const wf of pinWfFiles) {
-      const fileObj = await api(
-        baseUrl,
-        token,
-        "GET",
-        `${rp}/contents/.forgejo/workflows/${encodeURIComponent(wf.name)}?ref=${encodeURIComponent(defaultBranch)}`,
-        null,
-        true
-      );
-      if (!fileObj?.content) continue;
-      const original = Buffer.from(fileObj.content.replace(/\s+/g, ""), "base64").toString("utf8");
-      let updated = original;
-      for (const [wfRef, rawSha] of pinnedEntries) {
-        const wantSha = rawSha.trim();
-        const escapedRef = wfRef.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-        const re = new RegExp(`(uses:\\s*(?:https?:\\/\\/[^\\s/]+\\/)?${escapedRef}@)([^\\s#]+)`, "g");
-        let driftedThisRef = false;
-        updated = updated.replace(re, (match, prefix, curRef) => {
-          if (curRef === wantSha) return match;
-          driftedThisRef = true;
-          return `${prefix}${wantSha}`;
-        });
-        if (driftedThisRef) {
-          result.drift.push(`workflow_pin_drifted:${wf.name}:${wfRef}`);
-        }
-      }
-      if (updated !== original) {
-        updates.push({ name: wf.name, path: `.forgejo/workflows/${wf.name}`, content: updated });
-      }
-    }
-
-    if (mode === "reconcile" && updates.length > 0) {
-      const existingBranch = await api(
-        baseUrl,
-        token,
-        "GET",
-        `${rp}/branches/${encodeURIComponent(pinBranch)}`,
-        null,
-        true
-      );
-      if (!existingBranch) {
-        await api(baseUrl, token, "POST", `${rp}/branches`, {
-          new_branch_name: pinBranch,
-          old_branch_name: defaultBranch,
-        });
-      }
-      for (const u of updates) {
-        const branchFile = await api(
-          baseUrl,
-          token,
-          "GET",
-          `${rp}/contents/${u.path.split("/").map(encodeURIComponent).join("/")}?ref=${encodeURIComponent(pinBranch)}`,
-          null,
-          true
-        );
-        const curBranchText = branchFile?.content
-          ? Buffer.from(branchFile.content.replace(/\s+/g, ""), "base64").toString("utf8")
-          : "";
-        if (curBranchText !== u.content) {
-          await api(baseUrl, token, "PUT", `${rp}/contents/${u.path.split("/").map(encodeURIComponent).join("/")}`, {
-            branch: pinBranch,
-            content: Buffer.from(u.content, "utf8").toString("base64"),
-            sha: branchFile?.sha,
-            message: `chore(ci): update pinned workflow SHA in ${u.name}`,
-          });
-          result.actions.push(`updated_workflow_pin_branch:${u.name}`);
-        }
-      }
-      const openPrs = (await api(baseUrl, token, "GET", `${rp}/pulls?state=open&limit=50`)) ?? [];
-      const existingPr = openPrs.find((p) => p?.head?.ref === pinBranch) ?? null;
-      if (!existingPr) {
-        const pr = await api(baseUrl, token, "POST", `${rp}/pulls`, {
-          title: "chore(ci): update pinned workflow SHAs",
-          head: pinBranch,
-          base: defaultBranch,
-          body: "Automated workflow SHA pin update by Foundry `reconcile-repos.mjs`.",
-        });
-        result.actions.push(`opened_workflow_pin_pr:#${pr?.number ?? "?"}`);
-      }
-    }
-  }
-
-  // 6b. Workflow allowlist & concurrency policies (standard <agent,validate,release,cron-*> workflows)
+  // 6. Workflow allowlist, concurrency policies, and pinned workflow SHAs
+  //    Reuses a single `listWorkflowFiles()` directory listing (zero redundant 404 probes).
   const allowedPatterns = Array.isArray(spec.allowed_workflows)
     ? [
         ...new Set([
@@ -979,130 +1661,100 @@ async function reconcileRepo(baseUrl, token, spec, currentUser, mode, specDir) {
       ]
     : null;
   const desiredWc = spec.workflow_concurrency ?? {};
-  const hasWildcardWc = Object.keys(desiredWc).some((k) => k.includes("*"));
+  const hasWcPolicies = Object.keys(desiredWc).length > 0;
   const activePins = normalizePinnedWorkflows(spec.pinned_workflows);
   const hasPinnedWorkflows = activePins.length > 0;
-  const trustedWorkflowHosts = [baseUrl, ...(spec.trusted_workflow_hosts ?? [])];
+  const trustedWorkflowHosts = [client.baseUrl, ...(spec.trusted_workflow_hosts ?? [])];
 
   let wfFiles = [];
-  if (allowedPatterns !== null || hasWildcardWc || hasPinnedWorkflows) {
-    const wfDir = await api(
-      baseUrl,
-      token,
-      "GET",
-      `${rp}/contents/.forgejo/workflows?ref=${encodeURIComponent(defaultBranch)}`,
-      null,
-      true
-    );
-    if (Array.isArray(wfDir)) {
-      wfFiles = wfDir.filter((e) => e?.type === "file" && /\.(ya?ml)$/i.test(e.name ?? ""));
-    }
+  if (allowedPatterns !== null || hasWcPolicies || hasPinnedWorkflows) {
+    wfFiles = await listWorkflowFiles(client, owner, name, defaultBranch);
   }
 
   if (allowedPatterns !== null) {
     for (const entry of wfFiles) {
-      const stem = entry.name.replace(/\.(ya?ml)$/i, "");
-      if (!allowedPatterns.some((pat) => workflowMatchesPattern(stem, pat))) {
-        const relPath = `.forgejo/workflows/${entry.name}`;
-        result.drift.push(`workflow_disallowed:${relPath}`);
+      if (!allowedPatterns.some((pat) => workflowMatchesPattern(entry.stem, pat))) {
+        result.drift.push(`workflow_disallowed:${entry.path}`);
         if (mode === "reconcile" && Boolean(spec.prune_disallowed_workflows)) {
-          const encodedRel = relPath.split("/").map(encodeURIComponent).join("/");
+          const encodedRel = entry.path.split("/").map(encodeURIComponent).join("/");
           try {
-            await api(baseUrl, token, "DELETE", `${rp}/contents/${encodedRel}`, {
+            await client.request("DELETE", `${rp}/contents/${encodedRel}`, {
               branch: defaultBranch,
-              message: `chore: prune disallowed workflow ${relPath} via Foundry reconciler`,
+              message: `chore: prune disallowed workflow ${entry.path} via Foundry reconciler`,
               sha: entry.sha,
             });
-            result.actions.push(`deleted_workflow:${relPath}`);
+            result.actions.push(`deleted_workflow:${entry.path}`);
           } catch (err) {
-            result.warnings.push(`workflow_prune_blocked:${relPath} (${err.message})`);
+            if (isProtectedPathError(err)) {
+              result.warnings.push(`workflow_prune_blocked:${entry.path} (${err.message})`);
+            } else {
+              throw err;
+            }
           }
         } else {
           result.warnings.push(
-            `workflow_disallowed:${relPath} (for scheduled jobs rename to cron-${stem}.yaml, otherwise add "${stem}" to extra_allowed_workflows in repos.yaml)`
+            `workflow_disallowed:${entry.path} (for scheduled jobs rename to cron-${entry.stem}.yaml, otherwise add "${entry.stem}" to extra_allowed_workflows)`
           );
         }
       }
     }
   }
 
-  // Resolve exact + wildcard workflow_concurrency targets (exact match & false tombstones take precedence over glob)
+  // Resolve exact + wildcard workflow_concurrency targets directly against listed `wfFiles`
   const excludedStems = new Set(
     Object.entries(desiredWc)
       .filter(([k, v]) => !k.includes("*") && (v === false || v === null))
       .map(([k]) => k.replace(/\.(ya?ml)$/i, ""))
   );
+  const wfByName = new Map(wfFiles.map((e) => [e.name, e]));
+  const wfByStem = new Map();
+  for (const e of wfFiles) {
+    if (!wfByStem.has(e.stem)) wfByStem.set(e.stem, e);
+  }
+
   const wcTargets = new Map();
   for (const [wfKey, policy] of Object.entries(desiredWc)) {
     if (!policy || typeof policy !== "object" || !policy.group) continue;
     if (wfKey.includes("*")) {
       for (const entry of wfFiles) {
-        const stem = entry.name.replace(/\.(ya?ml)$/i, "");
-        if (excludedStems.has(stem)) continue;
-        if (workflowMatchesPattern(stem, wfKey)) {
-          const relPath = `.forgejo/workflows/${entry.name}`;
-          if (!wcTargets.has(relPath)) wcTargets.set(relPath, policy);
+        if (excludedStems.has(entry.stem)) continue;
+        if (workflowMatchesPattern(entry.stem, wfKey)) {
+          if (!wcTargets.has(entry.path)) wcTargets.set(entry.path, policy);
         }
       }
+    } else if (wfKey.includes("/")) {
+      wcTargets.set(wfKey, policy);
     } else {
-      const candidates = /\.(ya?ml)$/i.test(wfKey)
-        ? [wfKey.includes("/") ? wfKey : `.forgejo/workflows/${wfKey}`]
-        : [`.forgejo/workflows/${wfKey}.yaml`, `.forgejo/workflows/${wfKey}.yml`];
-      for (const relPath of candidates) {
-        const encodedRel = relPath.split("/").map(encodeURIComponent).join("/");
-        const ep = `${rp}/contents/${encodedRel}`;
-        const res = await api(
-          baseUrl,
-          token,
-          "GET",
-          `${ep}?ref=${encodeURIComponent(defaultBranch)}`,
-          null,
-          true
-        );
-        if (res !== null) {
-          wcTargets.set(relPath, { ...policy, _existing: res });
-          break;
-        }
+      const matched = /\.(ya?ml)$/i.test(wfKey) ? wfByName.get(wfKey) : wfByStem.get(wfKey);
+      if (matched) {
+        wcTargets.set(matched.path, policy);
       }
     }
   }
 
-  const canWriteWorkflows = Boolean(spec.reconcile_workflow_files);
-  const inspectedWorkflows = new Map();
-  for (const [foundPath, policy] of wcTargets.entries()) {
-    const encodedRel = foundPath.split("/").map(encodeURIComponent).join("/");
-    const ep = `${rp}/contents/${encodedRel}`;
-    const existing =
-      policy._existing ??
-      (await api(baseUrl, token, "GET", `${ep}?ref=${encodeURIComponent(defaultBranch)}`, null, true));
-    if (existing === null) continue;
-    inspectedWorkflows.set(foundPath, { existing, policy });
-  }
+  const targetPaths = new Set(wcTargets.keys());
   if (hasPinnedWorkflows) {
     for (const entry of wfFiles) {
-      const foundPath = `.forgejo/workflows/${entry.name}`;
-      if (inspectedWorkflows.has(foundPath)) continue;
-      const encodedRel = foundPath.split("/").map(encodeURIComponent).join("/");
-      const ep = `${rp}/contents/${encodedRel}`;
-      const existing = await api(
-        baseUrl,
-        token,
-        "GET",
-        `${ep}?ref=${encodeURIComponent(defaultBranch)}`,
-        null,
-        true
-      );
-      if (existing === null) continue;
-      inspectedWorkflows.set(foundPath, { existing, policy: null });
+      targetPaths.add(entry.path);
     }
   }
 
-  for (const [foundPath, { existing, policy }] of inspectedWorkflows.entries()) {
+  const canWriteDirectWorkflows = Boolean(spec.reconcile_workflow_files) && delivery !== "pr";
+  const canDeliverPrWorkflows = delivery === "pr";
+  const prWorkflowUpdates = [];
+
+  for (const foundPath of targetPaths) {
     const encodedRel = foundPath.split("/").map(encodeURIComponent).join("/");
     const ep = `${rp}/contents/${encodedRel}`;
-    let nextContent = Buffer.from(existing.content ?? "", "base64").toString("utf-8");
+    const existing = await client.request("GET", `${ep}?ref=${encodeURIComponent(defaultBranch)}`, null, {
+      allow404: true,
+    });
+    if (!existing?.content) continue;
+
+    let nextContent = Buffer.from(existing.content.replace(/\s+/g, ""), "base64").toString("utf-8");
     let changed = false;
     const reasons = [];
+    const policy = wcTargets.get(foundPath) ?? null;
 
     if (policy !== null) {
       const check = reconcileWorkflowConcurrencyContent(nextContent, policy);
@@ -1111,7 +1763,7 @@ async function reconcileRepo(baseUrl, token, spec, currentUser, mode, specDir) {
         nextContent = check.content;
         changed = true;
         reasons.push("concurrency policy");
-        if (!(mode === "reconcile" && canWriteWorkflows)) {
+        if (!(mode === "reconcile" && (canWriteDirectWorkflows || canDeliverPrWorkflows))) {
           result.warnings.push(`workflow_concurrency_${check.status}:${foundPath}`);
         }
       }
@@ -1124,7 +1776,7 @@ async function reconcileRepo(baseUrl, token, spec, currentUser, mode, specDir) {
       if (pinCheck.status !== "in_sync") {
         for (const item of pinCheck.drifted) {
           result.drift.push(`workflow_pin_drifted:${foundPath}:${item.ref}`);
-          if (!(mode === "reconcile" && canWriteWorkflows)) {
+          if (!(mode === "reconcile" && (canWriteDirectWorkflows || canDeliverPrWorkflows))) {
             result.warnings.push(
               `workflow_pin_drifted:${foundPath}:${item.ref} (${item.from} -> ${item.to})`
             );
@@ -1136,23 +1788,50 @@ async function reconcileRepo(baseUrl, token, spec, currentUser, mode, specDir) {
       }
     }
 
-    if (changed && mode === "reconcile" && canWriteWorkflows) {
-      try {
-        await api(baseUrl, token, "PUT", ep, {
-          branch: defaultBranch,
-          content: Buffer.from(nextContent, "utf-8").toString("base64"),
-          message: `chore: reconcile ${reasons.join(" and ")} in ${foundPath} via Foundry reconciler`,
-          sha: existing.sha,
-        });
-        if (reasons.includes("concurrency policy")) {
-          result.actions.push(`updated_workflow_concurrency:${foundPath}`);
+    if (changed && mode === "reconcile") {
+      const commitMsg = `chore(ci): reconcile ${reasons.join(" and ")} in ${foundPath} via Foundry reconciler`;
+      if (canDeliverPrWorkflows) {
+        prWorkflowUpdates.push({ path: foundPath, content: nextContent, message: commitMsg });
+      } else if (canWriteDirectWorkflows) {
+        try {
+          await client.request("PUT", ep, {
+            branch: defaultBranch,
+            content: Buffer.from(nextContent, "utf-8").toString("base64"),
+            message: commitMsg,
+            sha: existing.sha,
+          });
+          if (reasons.includes("concurrency policy")) {
+            result.actions.push(`updated_workflow_concurrency:${foundPath}`);
+          }
+          if (reasons.includes("pinned workflow refs")) {
+            result.actions.push(`updated_workflow_pins:${foundPath}`);
+          }
+        } catch (err) {
+          if (isProtectedPathError(err)) {
+            result.warnings.push(`workflow_update_blocked:${foundPath} (${err.message})`);
+          } else {
+            throw err;
+          }
         }
-        if (reasons.includes("pinned workflow refs")) {
-          result.actions.push(`updated_workflow_pins:${foundPath}`);
-        }
-      } catch (err) {
-        result.warnings.push(`workflow_update_blocked:${foundPath} (${err.message})`);
       }
+    }
+  }
+
+  if (mode === "reconcile" && canDeliverPrWorkflows && prWorkflowUpdates.length > 0) {
+    const delivered = await deliverFileUpdatesViaPr(
+      client,
+      rp,
+      defaultBranch,
+      "chore/foundry-reconcile-workflows",
+      "chore(ci): reconcile workflow policies and pinned SHAs",
+      "Automated workflow reconciliation by Foundry `reconcile-repos.mjs` (never auto-merged).",
+      prWorkflowUpdates
+    );
+    for (const p of delivered.written) {
+      result.actions.push(`updated_workflow_pr_branch:${p}`);
+    }
+    if (delivered.openedPr) {
+      result.actions.push(`opened_workflows_pr:#${delivered.openedPr.number ?? "?"}`);
     }
   }
 
@@ -1171,9 +1850,14 @@ async function main() {
       mode: { type: "string", default: process.env.RECONCILE_MODE ?? "reconcile" },
       url: { type: "string", default: process.env.FORGEJO_URL ?? "http://127.0.0.1:3000" },
       token: { type: "string", default: process.env.FORGEJO_TOKEN ?? "" },
+      concurrency: { type: "string", default: process.env.RECONCILE_CONCURRENCY ?? "4" },
       "fail-on-warnings": {
         type: "boolean",
         default: process.env.RECONCILE_FAIL_ON_WARNINGS === "true",
+      },
+      "allow-unconfigured-signing-key": {
+        type: "boolean",
+        default: process.env.RECONCILE_ALLOW_UNCONFIGURED_SIGNING_KEY === "true",
       },
     },
   });
@@ -1186,50 +1870,76 @@ async function main() {
     console.error("ERROR: FORGEJO_TOKEN (or --token) is required.");
     process.exit(1);
   }
+  const concurrency = Number.parseInt(values.concurrency, 10);
+  if (!Number.isInteger(concurrency) || concurrency < 1) {
+    console.error(`ERROR: --concurrency must be a positive integer, got "${values.concurrency}".`);
+    process.exit(1);
+  }
 
-  const realSpec = fs.realpathSync(values.spec);
-  const specDir = path.dirname(realSpec);
-  const doc = loadSpecDoc(realSpec);
-  const defaults = doc.defaults ?? {};
-  const profiles = doc.profiles ?? {};
-  const repos = (doc.repositories ?? []).map((r) => mergeSpec(defaults, r, profiles));
-  if (repos.length === 0) {
+  const loaded = loadSpecs(values.spec);
+  if (loaded.repositories.length === 0) {
     console.error(`ERROR: No repositories defined in ${values.spec}.`);
     process.exit(1);
   }
 
-  const me = await api(values.url, values.token, "GET", "/user");
+  const client = createClient({ baseUrl: values.url, token: values.token });
+  const me = await client.request("GET", "/user");
   const currentUser = me?.login ?? me?.username ?? "";
   if (!currentUser) {
     console.error("ERROR: Unable to determine authenticated Forgejo user.");
     process.exit(1);
   }
 
-  const results = [];
-  for (const r of repos) {
-    results.push(await reconcileRepo(values.url, values.token, r, currentUser, values.mode, specDir));
-  }
+  const runOpts = {
+    allowUnconfiguredSigningKey: values["allow-unconfigured-signing-key"],
+  };
 
+  const results = await mapWithConcurrency(loaded.repositories, concurrency, async (r) => {
+    try {
+      return await reconcileRepo(client, r, currentUser, values.mode, loaded.specDir, runOpts);
+    } catch (err) {
+      return {
+        repo: `${r.owner ?? "?"}/${r.name ?? "?"}`,
+        status: "error",
+        error: err?.message ?? String(err),
+        drift: [],
+        warnings: [],
+        actions: [],
+      };
+    }
+  });
+
+  const errorCount = results.filter((r) => r.status === "error").length;
+  const skippedCount = results.filter((r) => r.status === "skipped").length;
   const driftCount = results.filter((r) => r.drift.length > 0).length;
   const warningCount = results.reduce((n, r) => n + r.warnings.length, 0);
   const failOnWarnings =
-    values["fail-on-warnings"] || Boolean(defaults.fail_on_drift_warnings);
+    values["fail-on-warnings"] || Boolean(loaded.defaults.fail_on_drift_warnings);
   const isActions = Boolean(process.env.GITHUB_ACTIONS || process.env.FORGEJO_ACTIONS);
 
   console.log(
-    `[foundry-reconcile] mode=${values.mode} user=${currentUser} repos=${results.length} drift=${driftCount} warnings=${warningCount}`
+    `[foundry-reconcile] mode=${values.mode} user=${currentUser} repos=${results.length} ` +
+      `drift=${driftCount} warnings=${warningCount} skipped=${skippedCount} errors=${errorCount} concurrency=${concurrency}`
   );
   for (const r of results) {
+    const extra = r.skip_reason ? ` reason=${r.skip_reason}` : r.error ? ` error=${r.error}` : "";
     console.log(
-      `  - ${r.repo}: status=${r.status} ` +
+      `  - ${r.repo}: status=${r.status}${extra} ` +
         `drift=[${r.drift.join(", ") || "none"}] ` +
         `warnings=[${r.warnings.join(", ") || "none"}] ` +
         `actions=[${r.actions.join(", ") || "none"}]`
     );
+    if (r.error) {
+      if (isActions) console.log(`::error title=${r.repo}::${r.error}`);
+      else console.error(`ERROR [${r.repo}]: ${r.error}`);
+    }
     for (const w of r.warnings) {
       if (isActions) console.log(`::warning title=${r.repo}::${w}`);
       else console.warn(`WARN [${r.repo}]: ${w}`);
     }
+  }
+  if (errorCount > 0) {
+    process.exit(1);
   }
   if ((values.mode === "audit" && driftCount > 0) || (failOnWarnings && warningCount > 0)) {
     process.exit(2);
@@ -1237,10 +1947,10 @@ async function main() {
   process.exit(0);
 }
 
-export { applyLayer, mergeSpec, parseYaml };
-
 const isEntrypoint =
-  process.argv[1] && import.meta.url === pathToFileURL(fs.realpathSync(process.argv[1])).href;
+  process.argv[1] &&
+  fs.existsSync(process.argv[1]) &&
+  import.meta.url === pathToFileURL(fs.realpathSync(process.argv[1])).href;
 
 if (isEntrypoint) {
   main().catch((err) => {

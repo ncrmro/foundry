@@ -18,4 +18,4 @@ configMapGenerator:
       - reconcile-repos.mjs=files/reconcile-repos.mjs
   - name: foundry-repos-spec
     files:
-      - repos.yaml=repos.example.yaml
+      - 00-profiles.spec.yaml=examples/00-profiles.spec.yaml

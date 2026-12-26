@@ -1,0 +1,26 @@
+# Layer 2 (90-repos.spec.yaml): Explicit fleet repository enrollment list.
+#
+# Merged lexically AFTER `00-profiles.spec.yaml` and `50-downstream-policy.spec.yaml`.
+# Only explicitly declared `settings:` keys are reconciled; omitted fields are never clobbered.
+
+repositories:
+  - name: docs-site
+    profile: open
+    settings:
+      description: Public documentation site
+      private: false
+
+  - name: app-service
+    profile: auto-merge
+    settings:
+      description: Core application service
+      private: true
+    extra_allowed_workflows: [deploy-preview]
+
+  - name: release-platform
+    profile: strict
+    settings:
+      description: Release manifests and signed OCI delivery
+      private: true
+    audit:
+      require_oidc_signing: true

@@ -152,44 +152,147 @@ test.describe("Declarative Repository Governance, Workflow Catalog & Release Pos
       }
     }
 
-    // 4. Verify human-friendly `repos.yaml` + granular "release" posture + OpenBao-free SSH bot commit signing
+    // 4. Verify layered YAML specs, effect-based `gobwas/glob` `**` enforcement, signing-key preflight, and SSH bot signing
     const tmpRepoName = `release-posture-e2e-${Date.now()}`;
     const tmpWorkDir = fs.mkdtempSync(path.join(os.tmpdir(), "foundry-release-e2e-"));
-    const tmpSpecPath = path.join(tmpWorkDir, "repos.yaml");
-    const relGate = path.relative(
-      tmpWorkDir,
-      path.join(REPO_ROOT, "docs", "runbooks", "k8s", "reconciler", "files", "pr-policy-gate.yaml")
+    const tmpLayerDir = path.join(tmpWorkDir, "spec");
+    fs.mkdirSync(tmpLayerDir, { recursive: true });
+    fs.copyFileSync(
+      path.join(REPO_ROOT, "docs", "runbooks", "k8s", "reconciler", "examples", "00-profiles.spec.yaml"),
+      path.join(tmpLayerDir, "00-profiles.spec.yaml")
     );
+    fs.copyFileSync(
+      path.join(REPO_ROOT, "docs", "runbooks", "k8s", "base", "files", "pr-policy-gate.yaml"),
+      path.join(tmpLayerDir, "pr-policy-gate.yaml")
+    );
+    fs.writeFileSync(
+      path.join(tmpLayerDir, "90-probe.spec.yaml"),
+      [
+        "defaults:",
+        `  owner: ${auth.user}`,
+        "repositories:",
+        `  - name: ${tmpRepoName}`,
+        "    profile: auto-merge",
+        "    settings:",
+        "      description: Ephemeral E2E repo verifying gobwas/glob ** write-rejection effect",
+        "    seed_file_refs:",
+        "      .forgejo/workflows/pr-policy-gate.yaml: pr-policy-gate.yaml",
+        "",
+      ].join("\n"),
+      "utf-8"
+    );
+
+    const tmpSpecPath = path.join(tmpWorkDir, "repos.yaml");
     const exampleYaml = fs
       .readFileSync(path.join(REPO_ROOT, "docs", "runbooks", "k8s", "reconciler", "repos.example.yaml"), "utf-8")
-      .replace("pr-policy-gate.yaml: pr-policy-gate.yaml", `pr-policy-gate.yaml: ${relGate}`)
       .replace(
         /repositories:[\s\S]*$/,
-        `repositories:\n  - name: ${tmpRepoName}\n    description: Ephemeral E2E repo verifying YAML spec, release posture, and SSH bot signing\n    profile: release\n`
+        `repositories:\n  - name: ${tmpRepoName}\n    settings:\n      description: Ephemeral E2E repo verifying YAML spec, release posture, and SSH bot signing\n    profile: release\n`
       );
     fs.writeFileSync(tmpSpecPath, exampleYaml, "utf-8");
 
     let uploadedKeyId: number | null = null;
     try {
       const reconciler = path.join(REPO_ROOT, "scripts", "reconcile-repos.mjs");
+
+      // 4a. Reconcile layered `--spec <dir>` (`00-profiles.spec.yaml` + `90-probe.spec.yaml`) with `auto-merge` (`**` globstar patterns)
       execFileSync(
         "node",
-        [reconciler, "--spec", tmpSpecPath, "--mode", "reconcile", "--url", auth.url, "--token", auth.token],
+        [reconciler, "--spec", tmpLayerDir, "--mode", "reconcile", "--url", auth.url, "--token", auth.token],
         { encoding: "utf-8", stdio: "pipe" }
       );
-      const auditOut = execFileSync(
+      const layerAuditOut = execFileSync(
         "node",
-        [reconciler, "--spec", tmpSpecPath, "--mode", "audit", "--url", auth.url, "--token", auth.token],
+        [reconciler, "--spec", tmpLayerDir, "--mode", "audit", "--url", auth.url, "--token", auth.token],
         { encoding: "utf-8", stdio: "pipe" }
       );
-      expect(auditOut).toContain("drift=0");
+      expect(layerAuditOut).toContain("drift=0");
 
       const gateRes = await fetch(
         `${auth.url}/${auth.user}/${tmpRepoName}/raw/branch/main/.forgejo/workflows/pr-policy-gate.yaml`,
         { headers: adminHeaders }
       );
-      expect(gateRes.status, "release profile must seed pr-policy-gate.yaml").toBe(200);
+      expect(gateRes.status, "seed_file_refs must seed pr-policy-gate.yaml before branch protection").toBe(200);
       expect(await gateRes.text()).toContain("name: PR Policy Gate");
+
+      // 4b. Effect-based `gobwas/glob` `**` proof against Forgejo `/contents` API:
+      //     unprotected `docs/probe.md` MUST succeed (201), while protected `.forgejo/workflows/probe.yaml`
+      //     (containing a `.` separator!) and shadow paths MUST be rejected (>= 400).
+      const unprotectedProbeRes = await fetch(
+        `${auth.url}/api/v1/repos/${auth.user}/${tmpRepoName}/contents/docs/probe.md`,
+        {
+          method: "POST",
+          headers: { ...adminHeaders, "Content-Type": "application/json" },
+          body: JSON.stringify({
+            branch: "main",
+            content: Buffer.from("# Unprotected probe\n", "utf-8").toString("base64"),
+            message: "test: write unprotected docs/probe.md",
+          }),
+        }
+      );
+      expect(
+        unprotectedProbeRes.status,
+        "Writing unprotected docs/probe.md must succeed with 201"
+      ).toBe(201);
+
+      for (const protectedPath of [
+        ".forgejo/workflows/probe.yaml",
+        ".github/workflows/probe.yaml",
+        "docs/CODEOWNERS",
+      ]) {
+        const encoded = protectedPath.split("/").map(encodeURIComponent).join("/");
+        const protectedProbeRes = await fetch(
+          `${auth.url}/api/v1/repos/${auth.user}/${tmpRepoName}/contents/${encoded}`,
+          {
+            method: "POST",
+            headers: { ...adminHeaders, "Content-Type": "application/json" },
+            body: JSON.stringify({
+              branch: "main",
+              content: Buffer.from("name: Probe\n", "utf-8").toString("base64"),
+              message: `test: blocked write to ${protectedPath}`,
+            }),
+          }
+        );
+        expect(
+          protectedProbeRes.status,
+          `Writing protected path ${protectedPath} must be rejected (>=400) by gobwas/glob ** pattern`
+        ).toBeGreaterThanOrEqual(400);
+      }
+
+      // 4c. Apply strict `release` posture (with explicit signing-key preflight override for local dev Compose)
+      execFileSync(
+        "node",
+        [
+          reconciler,
+          "--spec",
+          tmpSpecPath,
+          "--mode",
+          "reconcile",
+          "--allow-unconfigured-signing-key",
+          "--url",
+          auth.url,
+          "--token",
+          auth.token,
+        ],
+        { encoding: "utf-8", stdio: "pipe" }
+      );
+      const auditOut = execFileSync(
+        "node",
+        [
+          reconciler,
+          "--spec",
+          tmpSpecPath,
+          "--mode",
+          "audit",
+          "--allow-unconfigured-signing-key",
+          "--url",
+          auth.url,
+          "--token",
+          auth.token,
+        ],
+        { encoding: "utf-8", stdio: "pipe" }
+      );
+      expect(auditOut).toContain("drift=0");
 
       const relBpRes = await fetch(
         `${auth.url}/api/v1/repos/${auth.user}/${tmpRepoName}/branch_protections`,
@@ -211,7 +314,7 @@ test.describe("Declarative Repository Governance, Workflow Catalog & Release Pos
       expect(relMain!.apply_to_admins).toBe(true);
       expect(relMain!.require_signed_commits).toBe(true);
       expect(relMain!.protected_file_patterns).toBe(
-        "CODEOWNERS;.forgejo/workflows/*;sources.yaml;releases/*"
+        "CODEOWNERS;docs/CODEOWNERS;.gitea/CODEOWNERS;.forgejo/CODEOWNERS;.forgejo/workflows/**;.gitea/workflows/**;.github/workflows/**;sources.yaml;releases/**"
       );
       expect(relMain!.enable_status_check).toBe(true);
       expect(relMain!.status_check_contexts).toEqual(
