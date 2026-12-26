@@ -4,8 +4,8 @@ on:
   pull_request:
     branches: [main]
     paths:
-      - 'README.md'
-      - 'docs/**'
+      - "README.md"
+      - "docs/**"
   workflow_dispatch:
     inputs:
       entity_ref:
@@ -13,27 +13,21 @@ on:
         required: false
         type: string
         default: DOC-1
-      artifact_path:
+      target:
         description: Target doc path(s) or changed-docs
         required: false
         type: string
-        default: changed-docs
-      mode:
-        description: Persona review mode
+        default: README.md
+      items:
+        description: JSON array of persona reviewers
         required: false
-        type: choice
-        default: critique
-        options:
-          - critique
-          - adversarial
-      visibility:
-        description: Disclosure visibility (public skips internal endpoints and redacts private hosts)
+        type: string
+        default: '["skeptical-buyer","design-critic","principal-engineer"]'
+      model:
+        description: Optional AI Gateway model ID
         required: false
-        type: choice
-        default: public
-        options:
-          - public
-          - internal
+        type: string
+        default: model-a
       dry_run:
         description: Run offline deterministic fixture check without calling AI Gateway
         required: false
@@ -47,11 +41,19 @@ concurrency:
 jobs:
   persona-review:
     if: ${{ github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && vars.FOUNDRY_PERSONA_REVIEW_ENABLED == 'true') }}
-    uses: https://git.ncrmro.com/ks/foundry-actions/.forgejo/workflows/persona-review.yml@c7d0c46de352c663fdf726bcecef8d975769cb1c
+    runs-on: ${{ vars.CI_RUNNER || vars.AGENT_RUNNER }}
+    enable-openid-connect: true
+    uses: ncrmro/foundry/.forgejo/workflows/map-reduce.yaml@main
     with:
-      entity_ref: ${{ inputs.entity_ref || (github.event.pull_request.number && format('PR-{0}', github.event.pull_request.number) || 'DOC-1') }}
-      artifact_path: ${{ inputs.artifact_path || 'changed-docs' }}
-      mode: ${{ inputs.mode || 'critique' }}
-      visibility: ${{ inputs.visibility || 'public' }}
-      runner: ${{ vars.CI_RUNNER }}
-      dry_run: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run || (github.event_name != 'workflow_dispatch' && vars.FOUNDRY_PERSONA_REVIEW_LIVE != 'true') }}
+      use_case: persona-review
+      target: ${{ inputs.target || (github.event.pull_request.number && format('PR-{0}', github.event.pull_request.number) || 'README.md') }}
+      items: ${{ inputs.items || '["skeptical-buyer","design-critic","principal-engineer"]' }}
+      prompt: "Conduct an independent persona review of the target documentation. Return structured JSON with score, confidence, verdict, summary, and findings."
+      reduce_prompt: "Synthesize the persona panel feedback into prioritized actionable findings and an overall approval recommendation."
+      model: ${{ inputs.model || vars.AI_GATEWAY_MODEL || 'model-a' }}
+      runner: ${{ vars.CI_RUNNER || vars.AGENT_RUNNER }}
+      priority_class: evals-low
+      require_live: ${{ github.event_name == 'workflow_dispatch' && !inputs.dry_run || (github.event_name != 'workflow_dispatch' && vars.FOUNDRY_PERSONA_REVIEW_LIVE == 'true') }}
+      gateway_url: ${{ (github.event_name == 'workflow_dispatch' && inputs.dry_run) && '' || (vars.AI_GATEWAY_URL || '') }}
+      artifact_transport: ${{ (github.event_name == 'workflow_dispatch' && inputs.dry_run) && 'shared-disk' || 'auto' }}
+      artifact_url: ${{ vars.FOUNDRY_ARTIFACT_URL || '' }}

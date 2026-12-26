@@ -50,31 +50,7 @@ jobs:
                 }
               fi
             fi
-            node <<'NODE'
-          const api = process.env.GITHUB_SERVER_URL + "/api/v1/repos/" + process.env.GITHUB_REPOSITORY;
-          const humans = (process.env.RELEASE_HUMANS || "").split(",").map(s => s.trim()).filter(Boolean);
-          const isPrerelease = process.env.IS_PRERELEASE === "true";
-          async function verify() {
-            const res = await fetch(api + "/pulls?state=closed&sort=recentupdate&limit=50", { signal: AbortSignal.timeout(20000) });
-            if (!res.ok) throw new Error("Cannot verify source PR");
-            const match = (await res.json()).find(p => p.merged && p.merge_commit_sha === process.env.TAG_SHA);
-            const verifiedReleasePr = Boolean(
-              match &&
-              match.head?.repo?.full_name === process.env.GITHUB_REPOSITORY &&
-              match.head?.ref === "release/next" &&
-              match.base?.ref === "main" &&
-              match.title === "chore(main): release " + process.env.RELEASE_TAG &&
-              humans.includes(match.merged_by?.login)
-            );
-            if (verifiedReleasePr) return;
-            if (isPrerelease && humans.includes(process.env.GITHUB_ACTOR || "")) {
-              console.log(`Verified human prerelease tag ${process.env.RELEASE_TAG} pushed by ${process.env.GITHUB_ACTOR}.`);
-              return;
-            }
-            throw new Error(`Unverified release tag ${process.env.RELEASE_TAG}`);
-          }
-          verify().catch(err => { console.error(err.message); process.exit(1); });
-          NODE
+            node scripts/ci/mirror-github.mjs verify-tag
           fi
           oidc_url="$(node -e 'const u = new URL(process.env.ACTIONS_ID_TOKEN_REQUEST_URL); u.searchParams.set("audience", "openbao-foundry-mirror"); process.stdout.write(u.toString());')"
           oidc_json="$(curl --fail --silent --show-error --max-time 20 \
@@ -93,47 +69,7 @@ jobs:
             --header "X-Vault-Token: ${bao_token}" \
             "${OPENBAO_ADDR}/v1/secret/data/apps/foundry/github-mirror")"
 
-          gh_token="$(SECRET_JSON="$secret_json" TARGET_REPO="$TARGET_REPO" node <<'NODE'
-          const crypto = require("node:crypto");
-          const data = JSON.parse(process.env.SECRET_JSON).data.data || {};
-          const mode = (data.auth_mode || "pat").trim();
-          async function main() {
-            if (mode === "pat") {
-              if (!data.pat) throw new Error("apps/foundry/github-mirror missing pat");
-              process.stdout.write(data.pat.trim());
-              return;
-            }
-            if (mode === "app") {
-              const { app_id, installation_id, private_key_pem } = data;
-              if (!app_id || !installation_id || !private_key_pem) {
-                throw new Error("apps/foundry/github-mirror missing app_id, installation_id, or private_key_pem");
-              }
-              const now = Math.floor(Date.now() / 1000);
-              const b64u = (obj) => Buffer.from(JSON.stringify(obj)).toString("base64url");
-              const signingInput = `${b64u({ alg: "RS256", typ: "JWT" })}.${b64u({ iat: now - 30, exp: now + 60, iss: String(app_id) })}`;
-              const sig = crypto.createSign("RSA-SHA256").update(signingInput).sign(private_key_pem, "base64url");
-              const repoName = process.env.TARGET_REPO.split("/")[1];
-              const resp = await fetch(`https://api.github.com/app/installations/${installation_id}/access_tokens`, {
-                method: "POST",
-                headers: {
-                  Authorization: `Bearer ${signingInput}.${sig}`,
-                  Accept: "application/vnd.github+json",
-                  "Content-Type": "application/json",
-                  "User-Agent": "foundry-github-mirror",
-                },
-                body: JSON.stringify({ repositories: [repoName] }),
-                signal: AbortSignal.timeout(20_000),
-              });
-              if (!resp.ok) throw new Error(`GitHub App token exchange failed: HTTP ${resp.status}`);
-              const body = await resp.json();
-              process.stdout.write(body.token);
-              return;
-            }
-            throw new Error(`Unsupported auth_mode: ${mode}`);
-          }
-          main().catch((err) => { console.error(err.message); process.exit(1); });
-          NODE
-          )"
+          gh_token="$(SECRET_JSON="$secret_json" TARGET_REPO="$TARGET_REPO" node scripts/ci/mirror-github.mjs github-token)"
           echo "::add-mask::${gh_token}"
           auth_header="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$gh_token" | base64 | tr -d '\n')"
           # Preserve exact ref (including annotated tag objects on refs/tags/v*).
@@ -143,38 +79,5 @@ jobs:
           # On v* tag mirror, publish the corresponding GitHub Release (marking SemVer prereleases accordingly).
           if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
             TAG="${GITHUB_REF#refs/tags/}"
-            GH_TOKEN="$gh_token" TARGET_REPO="$TARGET_REPO" TAG="$TAG" node <<'NODE'
-            async function main() {
-              const headers = {
-                Authorization: `Bearer ${process.env.GH_TOKEN}`,
-                Accept: "application/vnd.github+json",
-                "Content-Type": "application/json",
-                "User-Agent": "foundry-github-mirror",
-              };
-              const base = `https://api.github.com/repos/${process.env.TARGET_REPO}/releases`;
-              const check = await fetch(`${base}/tags/${encodeURIComponent(process.env.TAG)}`, {
-                headers,
-                signal: AbortSignal.timeout(20_000),
-              });
-              if (check.ok) {
-                console.log(`GitHub Release ${process.env.TAG} already exists.`);
-                return;
-              }
-              if (check.status !== 404) throw new Error("Cannot verify GitHub release state");
-              const create = await fetch(base, {
-                method: "POST",
-                headers,
-                body: JSON.stringify({
-                  tag_name: process.env.TAG,
-                  name: `Foundry ${process.env.TAG}`,
-                  prerelease: process.env.TAG.includes("-"),
-                  generate_release_notes: true,
-                }),
-                signal: AbortSignal.timeout(20_000),
-              });
-              if (!create.ok) throw new Error(`GitHub release create failed: HTTP ${create.status}`);
-              console.log(`Published GitHub Release ${process.env.TAG}.`);
-            }
-            main().catch((err) => { console.error(err.message); process.exit(1); });
-          NODE
+            GH_TOKEN="$gh_token" TARGET_REPO="$TARGET_REPO" TAG="$TAG" node scripts/ci/mirror-github.mjs publish-release
           fi
