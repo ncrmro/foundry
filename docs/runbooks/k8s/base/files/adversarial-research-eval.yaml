@@ -76,7 +76,7 @@ jobs:
       prior_brief: ${{ steps.extract.outputs.prior_brief }}
     steps:
       - name: Download deep_research conclusion artifact
-        if: ${{ env.ACT != 'true' }}
+        if: ${{ env.ACT_OUT_DIR == '' }}
         uses: https://data.forgejo.org/forgejo/download-artifact@d8d0a99033603453ad2255e58720b460a0555e1e
         with:
           name: ${{ needs.deep_research.outputs.conclusion_artifact_name }}
@@ -146,7 +146,7 @@ jobs:
       prior_brief: ${{ steps.extract.outputs.prior_brief }}
     steps:
       - name: Download adversarial_review conclusion artifact
-        if: ${{ env.ACT != 'true' }}
+        if: ${{ env.ACT_OUT_DIR == '' }}
         uses: https://data.forgejo.org/forgejo/download-artifact@d8d0a99033603453ad2255e58720b460a0555e1e
         with:
           name: ${{ needs.adversarial_review.outputs.conclusion_artifact_name }}

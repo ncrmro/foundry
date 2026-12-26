@@ -1,11 +1,15 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 import { validateAtifLeaf, validateDagV1 } from "../../scripts/validate-atif.mjs";
 import {
   assertGatewayHostAllowed,
+  decryptStage1Vault,
+  encryptStage1Vault,
   loadStage2Bundle,
   rehydrateText,
   runAdjudicateStage,
@@ -14,6 +18,9 @@ import {
   runProposeStage,
   validateAdversarialReviewRequest,
 } from "./index.mjs";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const REPO_ROOT = path.resolve(__dirname, "../..");
 
 test("exact same adversarial-review-v1 contract runs seamlessly in local-only AND n2k-delegated modes with disjoint vault/payload", async () => {
   const ws = fs.mkdtempSync(path.join(os.tmpdir(), "adv-ws-"));
@@ -79,8 +86,13 @@ test("exact same adversarial-review-v1 contract runs seamlessly in local-only AN
       vaultDir: prepLocal.vaultDir,
       stage2OutDir: prepLocal.stage2OutDir,
       outDir: path.join(rootLocal, "out"),
+      dryRun: true,
     });
-    assert.equal(adjLocal.result.verdict, "REVISE_APPLIED");
+    assert.equal(adjLocal.result.verdict, "NEEDS_REVIEW");
+    assert.equal(adjLocal.result.live, false);
+    assert.equal(adjLocal.result.dry_run, true);
+    assert.equal(adjLocal.result.oracle_passed, false);
+    assert.equal(adjLocal.atif.extra.oracle_passed, false);
     assert.equal(adjLocal.result.data_boundary, "local-only");
     assert.deepEqual(validateAtifLeaf(adjLocal.atif), []);
     assert.deepEqual(validateDagV1(adjLocal.dag), []);
@@ -145,9 +157,14 @@ test("exact same adversarial-review-v1 contract runs seamlessly in local-only AN
       stage2OutDir: prepN2k.stage2OutDir,
       outDir: path.join(rootN2k, "out"),
       verifierResult: { passed: true, score: 0.95, summary: "All 3D clearance and airflow checks passed." },
+      dryRun: true,
     });
 
-    assert.equal(adjN2k.result.verdict, "REVISE_APPLIED");
+    assert.equal(adjN2k.result.verdict, "NEEDS_REVIEW");
+    assert.equal(adjN2k.result.live, false);
+    assert.equal(adjN2k.result.dry_run, true);
+    assert.equal(adjN2k.result.oracle_passed, false);
+    assert.equal(adjN2k.atif.extra.oracle_passed, false);
     assert.equal(adjN2k.result.data_boundary, "local-only", "Re-hydrated Stage 3 artifacts must be labeled local-only");
     assert.equal(adjN2k.result.stage2_data_boundary, "sanitized-external-ok");
     assert.equal(adjN2k.result.n2k_audit.leaked_identifiers_count, 0);
@@ -517,13 +534,17 @@ test("strict live critic/judge contracts, string 'false' verifier rejection, off
     assert.equal(goodCrit.risk_count, 0);
     assert.deepEqual(goodCrit.findings, []);
 
-    // Offline dry-run with risk_count=0 MUST NEVER emit APPROVE
+    // Offline fallback with risk_count=0 MUST NEVER emit APPROVE or oracle_passed=true
     const offlineZeroRisk = await runAdjudicateStage({
       vaultDir: prep.vaultDir,
       stage2OutDir: prep.stage2OutDir,
       outDir: path.join(tmp, "out-offline-zero"),
     });
-    assert.equal(offlineZeroRisk.result.verdict, "INCOMPLETE");
+    assert.equal(offlineZeroRisk.result.verdict, "NEEDS_REVIEW");
+    assert.equal(offlineZeroRisk.result.live, false);
+    assert.equal(offlineZeroRisk.result.oracle_passed, false);
+    assert.equal(offlineZeroRisk.atif.extra.oracle_passed, false);
+    assert.equal(offlineZeroRisk.atif.extra.foundry.stages[3].status, "failed");
 
     // Stage 3 adjudicate MUST fail closed when local allowlists are unset
     await assert.rejects(
@@ -634,5 +655,356 @@ test("strict live critic/judge contracts, string 'false' verifier rejection, off
   } finally {
     fs.rmSync(ws, { recursive: true, force: true });
     fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("workflow YAML invariants: ACT_OUT_DIR transport gating, egress_allowed gating with retention-days: 1, single-pod local-only, and mirror parity", () => {
+  const advWorkflowPath = path.join(REPO_ROOT, ".forgejo/workflows/adversarial-review.yaml");
+  const advMirrorPath = path.join(REPO_ROOT, "docs/runbooks/k8s/base/files/adversarial-review.yaml");
+  const mrWorkflowPath = path.join(REPO_ROOT, ".forgejo/workflows/map-reduce.yaml");
+  const mrMirrorPath = path.join(REPO_ROOT, "docs/runbooks/k8s/base/files/map-reduce.yaml");
+  const prMultiPath = path.join(REPO_ROOT, "docs/runbooks/k8s/base/files/pr-schema-multi-harness.yaml");
+  const advEvalPath = path.join(REPO_ROOT, "docs/runbooks/k8s/base/files/adversarial-research-eval.yaml");
+
+  const advYaml = fs.readFileSync(advWorkflowPath, "utf-8");
+  const advMirror = fs.readFileSync(advMirrorPath, "utf-8");
+  const mrYaml = fs.readFileSync(mrWorkflowPath, "utf-8");
+  const mrMirror = fs.readFileSync(mrMirrorPath, "utf-8");
+  const prMultiYaml = fs.readFileSync(prMultiPath, "utf-8");
+  const advEvalYaml = fs.readFileSync(advEvalPath, "utf-8");
+
+  // 1. Byte-identical mirror parity
+  assert.equal(advYaml, advMirror, "adversarial-review.yaml mirror in docs/runbooks/k8s/base/files must stay byte-identical");
+  assert.equal(mrYaml, mrMirror, "map-reduce.yaml mirror in docs/runbooks/k8s/base/files must stay byte-identical");
+
+  // 2. Zero env.ACT checks in executable YAML (Forgejo runner sets ACT=true on live runs); must key on env.ACT_OUT_DIR
+  for (const [name, content] of [
+    ["adversarial-review.yaml", advYaml],
+    ["map-reduce.yaml", mrYaml],
+    ["pr-schema-multi-harness.yaml", prMultiYaml],
+    ["adversarial-research-eval.yaml", advEvalYaml],
+  ]) {
+    const nonCommentLines = content
+      .split(/\r?\n/)
+      .filter((line) => !line.trimStart().startsWith("#"))
+      .join("\n");
+    assert.equal(/\benv\.ACT\b/.test(nonCommentLines), false, `${name} must not use env.ACT (live forgejo-runner sets ACT=true)`);
+    assert.match(nonCommentLines, /env\.ACT_OUT_DIR == ''/, `${name} must gate artifact transport on env.ACT_OUT_DIR == ''`);
+  }
+
+  // 3. Every upload-artifact and download-artifact step in adversarial-review.yaml MUST be gated on
+  //    egress_allowed == 'true' and every upload-artifact MUST declare retention-days: 1
+  const uploadBlocks = advYaml.match(/- name: Upload [^\n]+ artifact[\s\S]*?if-no-files-found: error/g) ?? [];
+  assert.equal(uploadBlocks.length, 4, `Expected 4 upload-artifact steps in adversarial-review.yaml, found ${uploadBlocks.length}`);
+  for (const block of uploadBlocks) {
+    assert.match(block, /if: \$\{\{ env\.ACT_OUT_DIR == '' && .*egress_allowed == 'true'/, `Upload step must gate on ACT_OUT_DIR == '' and egress_allowed == 'true':\n${block}`);
+    assert.match(block, /retention-days: 1\n/, `Upload step must set retention-days: 1:\n${block}`);
+  }
+
+  const downloadBlocks = advYaml.match(/- name: Download [^\n]+ artifact[\s\S]*?path: [^\n]+/g) ?? [];
+  assert.equal(downloadBlocks.length, 6, `Expected 6 download-artifact steps in adversarial-review.yaml, found ${downloadBlocks.length}`);
+  for (const block of downloadBlocks) {
+    assert.match(block, /if: \$\{\{ env\.ACT_OUT_DIR == '' && needs\.prepare\.outputs\.egress_allowed == 'true'/, `Download step must gate on ACT_OUT_DIR == '' and egress_allowed == 'true':\n${block}`);
+  }
+
+  // 4. Local-only executes inline inside prepare; Stage 2 jobs (propose/critique) NEVER receive local secrets or vault keys
+  const proposeIdx = advYaml.indexOf("\n  propose:\n");
+  const critiqueIdx = advYaml.indexOf("\n  critique:\n");
+  const adjudicateIdx = advYaml.indexOf("\n  adjudicate:\n");
+  assert.ok(proposeIdx > 0 && critiqueIdx > proposeIdx && adjudicateIdx > critiqueIdx);
+
+  const prepareSection = advYaml.slice(0, proposeIdx);
+  const stage2Section = advYaml.slice(proposeIdx, adjudicateIdx);
+  assert.match(prepareSection, /id: local_propose/);
+  assert.match(prepareSection, /id: local_critique/);
+  assert.match(prepareSection, /id: local_adj/);
+  assert.match(prepareSection, /steps\.prep\.outputs\.egress_allowed != 'true'/);
+  assert.equal(/FOUNDRY_VAULT_KEY|LOCAL_OPENAI_API_KEY|LOCAL_AI_GATEWAY_URL/.test(stage2Section), false, "Stage 2 jobs must never reference FOUNDRY_VAULT_KEY or local gateway secrets/URLs");
+});
+
+test("ephemeral K8s Stage-1 AEAD vault handoff: encrypts with FOUNDRY_VAULT_KEY, decrypts across pods, and fails closed on missing/wrong/tampered key or vault", async () => {
+  const ws = fs.mkdtempSync(path.join(os.tmpdir(), "adv-vault-ws-"));
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "adv-vault-run-"));
+  const vaultKey = "foundry-test-vault-key-32-bytes-minimum!";
+
+  try {
+    fs.writeFileSync(path.join(ws, "spec.json"), JSON.stringify({ inner_mm: [88, 56, 46], keepouts: ["KEEP_001"] }));
+
+    const req = {
+      schema_version: "adversarial-review-v1",
+      run_id: "ephemeral-k8s-01",
+      use_case: "blind-enclosure-cad",
+      data_boundary: "sanitized-external-ok",
+      execution_mode: "n2k-delegated",
+      purpose: "usage",
+      subject: { prompt: "Build enclosure for TopSecretBoardX99." },
+      n2k: {
+        tier: "tier2-deidentified",
+        stage2_prompt: "Design enclosure for KEEP_001 matching spec.json.",
+        allowlisted_files: ["spec.json"],
+        allowlisted_env: [],
+        forbidden_terms: ["TopSecretBoardX99"],
+        token_map: { KEEP_001: "TopSecretBoardX99" },
+      },
+      models: { proposer: "model-b", critic: "model-c", judge: "model-a" },
+      verification: { require_live: false, min_score: 0.75, fail_closed_on_leak: true },
+    };
+
+    // Short vault key MUST fail closed
+    assert.throws(
+      () =>
+        runPrepareStage({
+          request: req,
+          workspaceRoot: ws,
+          vaultDir: path.join(tmp, "short-vault"),
+          payloadDir: path.join(tmp, "short-payload"),
+          vaultKey: "too-short",
+        }),
+      /at least 16 bytes/,
+    );
+
+    const prep = runPrepareStage({
+      request: req,
+      workspaceRoot: ws,
+      vaultDir: path.join(tmp, "pod1-vault"),
+      payloadDir: path.join(tmp, "pod1-payload"),
+      stage2OutDir: path.join(tmp, "pod2-stage2-out"),
+      vaultKey,
+    });
+    assert.equal(prep.vaultEncrypted, true);
+    assert.ok(prep.vaultEnvelopePath && fs.existsSync(prep.vaultEnvelopePath));
+    assert.match(prep.vaultEnvelopeSha256, /^[0-9a-f]{64}$/);
+    assert.equal(prep.vaultEnvelopePath.startsWith(prep.payloadDir), false, "Encrypted vault must stay disjoint from payloadDir");
+
+    // Verify ciphertext envelope contains ZERO plaintext private literals
+    const rawEnvelopeText = fs.readFileSync(prep.vaultEnvelopePath, "utf-8");
+    assert.equal(rawEnvelopeText.includes("TopSecretBoardX99"), false, "Ciphertext envelope must never expose plaintext private literals");
+
+    await runProposeStage({
+      payloadDir: prep.payloadDir,
+      stage2OutDir: prep.stage2OutDir,
+      expectedManifestSha256: prep.manifestSha256,
+    });
+    await runCritiqueStage({
+      payloadDir: prep.payloadDir,
+      stage2OutDir: prep.stage2OutDir,
+      expectedManifestSha256: prep.manifestSha256,
+    });
+
+    // Copy encrypted envelope to ephemeral pod 4 and wipe pod 1's local vault completely!
+    const pod4EnvelopePath = path.join(tmp, "pod4-envelope", "stage1-vault.enc.json");
+    fs.mkdirSync(path.dirname(pod4EnvelopePath), { recursive: true });
+    fs.copyFileSync(prep.vaultEnvelopePath, pod4EnvelopePath);
+    fs.rmSync(prep.vaultDir, { recursive: true, force: true });
+    const ephemeralVaultDir = path.join(tmp, "pod4-empty-vault");
+
+    // 1. Missing both local vault and encrypted envelope -> fails closed
+    await assert.rejects(
+      () =>
+        runAdjudicateStage({
+          vaultDir: ephemeralVaultDir,
+          stage2OutDir: prep.stage2OutDir,
+          outDir: path.join(tmp, "pod4-out-none"),
+          dryRun: true,
+        }),
+      /FOUNDRY_VAULT_KEY/,
+    );
+
+    // 2. Encrypted envelope present without FOUNDRY_VAULT_KEY -> fails closed
+    await assert.rejects(
+      () =>
+        runAdjudicateStage({
+          vaultDir: ephemeralVaultDir,
+          stage2OutDir: prep.stage2OutDir,
+          outDir: path.join(tmp, "pod4-out-nokey"),
+          vaultEnvelopePath: pod4EnvelopePath,
+          expectedVaultSha256: prep.vaultEnvelopeSha256,
+          expectedManifestSha256: prep.manifestSha256,
+          expectedRunId: prep.runId,
+          dryRun: true,
+        }),
+      /FOUNDRY_VAULT_KEY is missing/,
+    );
+
+    // 3. Wrong FOUNDRY_VAULT_KEY -> AEAD auth tag fails closed
+    await assert.rejects(
+      () =>
+        runAdjudicateStage({
+          vaultDir: ephemeralVaultDir,
+          stage2OutDir: prep.stage2OutDir,
+          outDir: path.join(tmp, "pod4-out-wrongkey"),
+          vaultEnvelopePath: pod4EnvelopePath,
+          vaultKey: "completely-different-wrong-vault-key!",
+          expectedVaultSha256: prep.vaultEnvelopeSha256,
+          expectedManifestSha256: prep.manifestSha256,
+          expectedRunId: prep.runId,
+          dryRun: true,
+        }),
+      /AEAD authentication\/decryption failed/,
+    );
+
+    // 4. Tampered expectedVaultSha256 -> fails closed before decryption
+    await assert.rejects(
+      () =>
+        runAdjudicateStage({
+          vaultDir: ephemeralVaultDir,
+          stage2OutDir: prep.stage2OutDir,
+          outDir: path.join(tmp, "pod4-out-badsha"),
+          vaultEnvelopePath: pod4EnvelopePath,
+          vaultKey,
+          expectedVaultSha256: "0".repeat(64),
+          expectedManifestSha256: prep.manifestSha256,
+          expectedRunId: prep.runId,
+          dryRun: true,
+        }),
+      /SHA-256 mismatch/,
+    );
+
+    // 5. Wrong expectedManifestSha256 -> AAD binding fails closed
+    await assert.rejects(
+      () =>
+        runAdjudicateStage({
+          vaultDir: ephemeralVaultDir,
+          stage2OutDir: prep.stage2OutDir,
+          outDir: path.join(tmp, "pod4-out-badmanifest"),
+          vaultEnvelopePath: pod4EnvelopePath,
+          vaultKey,
+          expectedVaultSha256: prep.vaultEnvelopeSha256,
+          expectedManifestSha256: "f".repeat(64),
+          expectedRunId: prep.runId,
+          dryRun: true,
+        }),
+      /manifest_sha256 mismatch/,
+    );
+
+    // 6. Valid FOUNDRY_VAULT_KEY + intact envelope -> decrypts in memory and re-hydrates with fidelity 1.0!
+    const adjEphemeral = await runAdjudicateStage({
+      vaultDir: ephemeralVaultDir,
+      stage2OutDir: prep.stage2OutDir,
+      outDir: path.join(tmp, "pod4-out-ok"),
+      vaultEnvelopePath: pod4EnvelopePath,
+      vaultKey,
+      expectedVaultSha256: prep.vaultEnvelopeSha256,
+      expectedManifestSha256: prep.manifestSha256,
+      expectedRunId: prep.runId,
+      gatewayUrl: "https://ai-gateway.local/v1",
+      env: {
+        LOCAL_GATEWAY_ALLOWED_HOSTS: "ai-gateway.local",
+        LOCAL_GATEWAY_ALLOWED_MODELS: "model-a",
+      },
+      fetchImpl: async () =>
+        new Response(
+          JSON.stringify({
+            choices: [
+              {
+                message: {
+                  content: JSON.stringify({
+                    verdict: "approve",
+                    score: 0.95,
+                    confidence: 0.93,
+                    summary: "Ephemeral K8s Stage 3 judge approved re-hydrated proposal.",
+                  }),
+                },
+              },
+            ],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        ),
+    });
+    assert.equal(adjEphemeral.result.verdict, "REVISE_APPLIED");
+    assert.equal(adjEphemeral.result.live, true);
+    assert.equal(adjEphemeral.result.oracle_passed, true);
+    assert.equal(adjEphemeral.result.n2k_audit.rehydration_fidelity, 1.0);
+    assert.ok(adjEphemeral.result.stages.proposal.includes("TopSecretBoardX99"));
+    assert.equal(fs.existsSync(path.join(ephemeralVaultDir, "stage1-vault.json")), false, "Decryption stays strictly in memory");
+
+    // 7. Direct round-trip unit check on encryptStage1Vault / decryptStage1Vault tamper rejection
+    const enc = encryptStage1Vault(
+      { schema_version: "adversarial-stage1-vault-v1", run_id: "r1", preflight: { manifest_sha256: "abc123" } },
+      vaultKey,
+    );
+    assert.equal(decryptStage1Vault(enc, vaultKey, { runId: "r1", manifestSha256: "abc123" }).run_id, "r1");
+    const tampered = { ...enc, ciphertext_b64: Buffer.from("tampered-bytes").toString("base64") };
+    assert.throws(() => decryptStage1Vault(tampered, vaultKey, { runId: "r1", manifestSha256: "abc123" }), /AEAD/);
+  } finally {
+    fs.rmSync(ws, { recursive: true, force: true });
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("offline oracle contract: live default CLI fails closed on NEEDS_REVIEW when offline (risk_count > 0), while explicit dry_run=true exits 0 with live=false and oracle_passed=false", () => {
+  const ws = fs.mkdtempSync(path.join(os.tmpdir(), "adv-cli-ws-"));
+  const outRoot = fs.mkdtempSync(path.join(os.tmpdir(), "adv-cli-out-"));
+  const scriptPath = path.join(__dirname, "index.mjs");
+
+  try {
+    fs.writeFileSync(path.join(ws, "spec.json"), JSON.stringify({ inner_mm: [88, 56, 46] }));
+    const reqPath = path.join(ws, "req.json");
+    fs.writeFileSync(
+      reqPath,
+      JSON.stringify({
+        schema_version: "adversarial-review-v1",
+        run_id: "cli-offline-01",
+        use_case: "blind-enclosure-cad",
+        data_boundary: "local-only",
+        execution_mode: "local-only",
+        purpose: "usage",
+        subject: { prompt: "Design reversible enclosure matching spec.json.", workspace_files: ["spec.json"] },
+        models: { proposer: "model-a", critic: "model-b", judge: "model-a" },
+        verification: { require_live: false, min_score: 0.75, fail_closed_on_leak: true },
+      }),
+    );
+
+    const baseEnv = {
+      ...process.env,
+      INPUT_REQUEST_FILE: reqPath,
+      INPUT_WORKSPACE_ROOT: ws,
+      INPUT_RUN_ID: "cli-offline-01",
+      INPUT_VAULT_DIR: path.join(outRoot, "vault"),
+      INPUT_PAYLOAD_DIR: path.join(outRoot, "payload"),
+      INPUT_STAGE2_OUT_DIR: path.join(outRoot, "s2out"),
+      INPUT_OUT_DIR: path.join(outRoot, "out"),
+      OPENAI_BASE_URL: "",
+      AI_GATEWAY_URL: "",
+      INPUT_OPENAI_BASE_URL: "",
+    };
+
+    // 1. Live default mode (INPUT_DRY_RUN=false) without gateway -> MUST fail closed (exit 1) with NEEDS_REVIEW + oracle_passed=false
+    const ghOutLive = path.join(outRoot, "gh-out-live.txt");
+    const liveRun = spawnSync(process.execPath, [scriptPath], {
+      env: { ...baseEnv, INPUT_STAGE: "all", INPUT_DRY_RUN: "false", GITHUB_OUTPUT: ghOutLive },
+      encoding: "utf-8",
+    });
+    assert.equal(liveRun.status, 1, `Expected live offline run to exit 1 (fail-closed), got ${liveRun.status}: ${liveRun.stdout}\n${liveRun.stderr}`);
+    const liveOutText = fs.readFileSync(ghOutLive, "utf-8");
+    assert.match(liveOutText, /^verdict=NEEDS_REVIEW$/m);
+    assert.match(liveOutText, /^live=false$/m);
+    assert.match(liveOutText, /^oracle_passed=false$/m);
+    const liveResult = JSON.parse(fs.readFileSync(path.join(outRoot, "out", "result.json"), "utf-8"));
+    assert.equal(liveResult.verdict, "NEEDS_REVIEW");
+    assert.equal(liveResult.live, false);
+    assert.equal(liveResult.dry_run, false);
+    assert.equal(liveResult.oracle_passed, false);
+    assert.ok(liveResult.stages.risk_count > 0);
+
+    // 2. Explicit dry_run=true -> exits 0 while STILL marking verdict=NEEDS_REVIEW, live=false, oracle_passed=false
+    const ghOutDry = path.join(outRoot, "gh-out-dry.txt");
+    const dryRun = spawnSync(process.execPath, [scriptPath], {
+      env: { ...baseEnv, INPUT_STAGE: "all", INPUT_DRY_RUN: "true", GITHUB_OUTPUT: ghOutDry },
+      encoding: "utf-8",
+    });
+    assert.equal(dryRun.status, 0, `Expected explicit dry_run=true to exit 0, got ${dryRun.status}: ${dryRun.stdout}\n${dryRun.stderr}`);
+    const dryOutText = fs.readFileSync(ghOutDry, "utf-8");
+    assert.match(dryOutText, /^verdict=NEEDS_REVIEW$/m);
+    assert.match(dryOutText, /^live=false$/m);
+    assert.match(dryOutText, /^oracle_passed=false$/m);
+    const dryResult = JSON.parse(fs.readFileSync(path.join(outRoot, "out", "result.json"), "utf-8"));
+    assert.equal(dryResult.verdict, "NEEDS_REVIEW");
+    assert.equal(dryResult.live, false);
+    assert.equal(dryResult.dry_run, true);
+    assert.equal(dryResult.oracle_passed, false);
+  } finally {
+    fs.rmSync(ws, { recursive: true, force: true });
+    fs.rmSync(outRoot, { recursive: true, force: true });
   }
 });

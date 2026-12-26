@@ -68,7 +68,7 @@ jobs:
     runs-on: ${{ inputs.runner || vars.CI_RUNNER || 'self-hosted' }}
     steps:
       - name: Download conclusion artifact
-        if: ${{ env.ACT != 'true' }}
+        if: ${{ env.ACT_OUT_DIR == '' }}
         uses: https://data.forgejo.org/forgejo/download-artifact@d8d0a99033603453ad2255e58720b460a0555e1e
         with:
           name: ${{ needs.evaluate_read_only.outputs.conclusion_artifact_name }}

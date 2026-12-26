@@ -306,7 +306,7 @@ jobs:
           artifact_url: ${{ inputs.artifact_url || vars.FOUNDRY_ARTIFACT_URL || '' }}
           s3_prefix: ${{ needs.plan.outputs.s3_prefix }}
       - name: Upload conclusion artifact
-        if: ${{ env.ACT != 'true' }}
+        if: ${{ env.ACT_OUT_DIR == '' }}
         uses: https://data.forgejo.org/forgejo/upload-artifact@16871d9e8cfcf27ff31822cac382bbb5450f1e1e
         with:
           name: ${{ steps.reduce.outputs.conclusion_artifact_name }}

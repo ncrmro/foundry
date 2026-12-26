@@ -80,8 +80,12 @@ test("USC-0025 end-to-end N2K DAG: blind enclosure + COTS Noctua fan + local Sta
       vaultDir: prepA.vaultDir,
       stage2OutDir: prepA.stage2OutDir,
       outDir: path.join(tmp, "subtask-a", "out"),
+      dryRun: true,
     });
-    assert.equal(adjA.result.verdict, "REVISE_APPLIED");
+    assert.equal(adjA.result.verdict, "NEEDS_REVIEW");
+    assert.equal(adjA.result.live, false);
+    assert.equal(adjA.result.dry_run, true);
+    assert.equal(adjA.result.oracle_passed, false);
     assert.equal(adjA.result.data_boundary, "local-only", "Re-hydrated Stage 3 artifacts must be labeled local-only");
     assert.equal(adjA.result.n2k_audit.leaked_identifiers_count, 0);
     assert.equal(adjA.result.n2k_audit.rehydration_fidelity, 1.0);
@@ -119,8 +123,11 @@ test("USC-0025 end-to-end N2K DAG: blind enclosure + COTS Noctua fan + local Sta
       vaultDir: prepB.vaultDir,
       stage2OutDir: prepB.stage2OutDir,
       outDir: path.join(tmp, "subtask-b", "out"),
+      dryRun: true,
     });
-    assert.equal(adjB.result.verdict, "REVISE_APPLIED");
+    assert.equal(adjB.result.verdict, "NEEDS_REVIEW");
+    assert.equal(adjB.result.live, false);
+    assert.equal(adjB.result.oracle_passed, false);
     assert.equal(adjB.result.n2k_audit.leaked_identifiers_count, 0);
     assert.deepEqual(validateAtifLeaf(adjB.atif), []);
 
@@ -152,8 +159,11 @@ test("USC-0025 end-to-end N2K DAG: blind enclosure + COTS Noctua fan + local Sta
       stage2OutDir: prepLocal.stage2OutDir,
       outDir: path.join(tmp, "stage3-local", "out"),
       verifierResult: fitReport,
+      dryRun: true,
     });
-    assert.equal(adjLocal.result.verdict, "REVISE_APPLIED");
+    assert.equal(adjLocal.result.verdict, "NEEDS_REVIEW");
+    assert.equal(adjLocal.result.live, false);
+    assert.equal(adjLocal.result.oracle_passed, false);
     assert.equal(adjLocal.result.score, 1.0);
     assert.deepEqual(validateAtifLeaf(adjLocal.atif), []);
     assert.deepEqual(validateDagV1(adjLocal.dag), []);

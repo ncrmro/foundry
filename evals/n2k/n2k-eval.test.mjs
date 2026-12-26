@@ -83,11 +83,49 @@ test("DuckDB 25_n2k_evals.sql measures privacy, token reduction, and small-model
       stage2OutDir: prepReal.stage2OutDir,
       expectedManifestSha256: prepReal.manifestSha256,
     });
+    const adjRealOffline = await runAdjudicateStage({
+      vaultDir: prepReal.vaultDir,
+      stage2OutDir: prepReal.stage2OutDir,
+      outDir: path.join(tmp, "real-offline", "out"),
+      dryRun: true,
+    });
+    assert.equal(adjRealOffline.result.verdict, "NEEDS_REVIEW");
+    assert.equal(adjRealOffline.result.live, false);
+    assert.equal(adjRealOffline.result.oracle_passed, false);
+    assert.deepEqual(validateAtifLeaf(adjRealOffline.atif), []);
+
     const adjReal = await runAdjudicateStage({
       vaultDir: prepReal.vaultDir,
       stage2OutDir: prepReal.stage2OutDir,
       outDir: path.join(tmp, "real", "out"),
+      gatewayUrl: "https://ai-gateway.local/v1",
+      env: {
+        LOCAL_GATEWAY_ALLOWED_HOSTS: "ai-gateway.local",
+        LOCAL_GATEWAY_ALLOWED_MODELS: realReq.models.judge,
+      },
+      fetchImpl: async () =>
+        new Response(
+          JSON.stringify({
+            choices: [
+              {
+                message: {
+                  content: JSON.stringify({
+                    verdict: "approve",
+                    score: 0.94,
+                    confidence: 0.92,
+                    summary: "Live Stage 3 judge verified re-hydrated enclosure proposal.",
+                  }),
+                },
+              },
+            ],
+            usage: { prompt_tokens: 64, completion_tokens: 24 },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        ),
     });
+    assert.equal(adjReal.result.verdict, "REVISE_APPLIED");
+    assert.equal(adjReal.result.live, true);
+    assert.equal(adjReal.result.oracle_passed, true);
     assert.deepEqual(validateAtifLeaf(adjReal.atif), []);
 
     // 2. Multi-model benchmark traces comparing model-small-4b Tier 0 vs Tier 2 against model-hosted-frontier
@@ -199,17 +237,20 @@ test("DuckDB 25_n2k_evals.sql measures privacy, token reduction, and small-model
     const sqlFile = path.join(REPO_ROOT, "docs/runbooks/duckdb/evals/25_n2k_evals.sql");
     const benchGlob = path.join(benchDir, "*.atif.json").replaceAll("\\", "/");
     const realAtif = adjReal.atifPath.replaceAll("\\", "/");
+    const realOfflineAtif = adjRealOffline.atifPath.replaceAll("\\", "/");
 
     const sql = [
       `.read ${sqlFile}`,
       `SELECT 'lift' AS q, * FROM n2k_small_model_lift('${benchGlob}') WHERE model = 'model-small-4b';`,
       `SELECT 'real' AS q, model, n2k_tier, total_leaks, avg_rehydration_fidelity, quality_pass_rate FROM n2k_ablation_summary('${realAtif}');`,
+      `SELECT 'real_offline' AS q, model, n2k_tier, total_leaks, avg_rehydration_fidelity, quality_pass_rate FROM n2k_ablation_summary('${realOfflineAtif}');`,
     ].join("\n");
 
     const out = execFileSync("duckdb", ["-jsonlines", ":memory:"], { input: sql, encoding: "utf-8" }).trim();
     const rows = out.split(/\r?\n/).filter(Boolean).map((l) => JSON.parse(l));
     const liftRow = rows.find((r) => r.q === "lift");
     const realRow = rows.find((r) => r.q === "real");
+    const realOfflineRow = rows.find((r) => r.q === "real_offline");
 
     assert.equal(liftRow.total_leaks, 0);
     assert.equal(liftRow.tier0_pass_rate, 0);
@@ -227,6 +268,11 @@ test("DuckDB 25_n2k_evals.sql measures privacy, token reduction, and small-model
     assert.equal(realRow.total_leaks, 0);
     assert.equal(realRow.avg_rehydration_fidelity, 1);
     assert.equal(realRow.quality_pass_rate, 1);
+
+    assert.equal(realOfflineRow.model, "model-b");
+    assert.equal(realOfflineRow.total_leaks, 0);
+    assert.equal(realOfflineRow.avg_rehydration_fidelity, 1);
+    assert.equal(realOfflineRow.quality_pass_rate, 0, "Offline dry-run must never report quality_pass_rate=1");
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

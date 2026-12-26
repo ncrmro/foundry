@@ -66,9 +66,24 @@
     },
     "verdict": {
       "type": "string",
-      "enum": ["APPROVE", "REVISE_APPLIED", "REJECT", "INCOMPLETE"],
+      "enum": ["APPROVE", "REVISE_APPLIED", "NEEDS_REVIEW", "REJECT", "INCOMPLETE"],
       "title": "Adjudicated Verdict",
-      "description": "Fail-closed Stage 3 verdict."
+      "description": "Fail-closed Stage 3 verdict (offline runs without a live judge never emit APPROVE or REVISE_APPLIED)."
+    },
+    "live": {
+      "type": "boolean",
+      "title": "Live Judge Executed",
+      "description": "True iff Stage 3 ran against a live self-hosted judge; false on offline dry-run or missing judge."
+    },
+    "dry_run": {
+      "type": "boolean",
+      "title": "Offline Dry-Run Flag",
+      "description": "True iff the run was explicitly invoked in deterministic offline dry-run mode."
+    },
+    "oracle_passed": {
+      "type": "boolean",
+      "title": "Live Oracle Passed",
+      "description": "True iff live=true and verdict is APPROVE or REVISE_APPLIED."
     },
     "score": {
       "type": "number",

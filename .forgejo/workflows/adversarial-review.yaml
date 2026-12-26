@@ -2,19 +2,25 @@ name: Foundry Adversarial Review (Dual-Mode Local & N2K)
 
 # Standardized, schema-validated 3-stage adversarial review DAG (USC-0025).
 # The exact same adversarial-review-v1 interface contract runs in two modes:
-#   1. local-only    -> prepare, propose, critique, and adjudicate stay on self-hosted runners (zero external egress)
+#   1. local-only    -> prepare, propose, critique, and adjudicate execute inline inside one trusted
+#                       self-hosted local job (zero external egress, zero tier0-full-context or
+#                       stage1-vault.json upload to Forgejo's artifact store).
 #   2. n2k-delegated -> Stage 1 (local) narrows prompt + rubric + allowlisted files + scrubbed env and enforces
 #                       four-surface fail-closed n2k-preflight; Stage 2 (propose -> critique) is tokenless and
 #                       receives ONLY the verified, isolated stage2-payload (verified by manifest_sha256, zero
-#                       parent repo checkout, zero access to local-vault); Stage 3 (local) re-hydrates Tier 2
-#                       tokens, enforces deterministic verifiers, and emits ATIF-v1.8 + eval-dag-v1.
+#                       parent repo checkout, zero access to local-vault or FOUNDRY_VAULT_KEY); Stage 3 (local)
+#                       decrypts stage1-vault.enc.json (on ephemeral K8s runners via FOUNDRY_VAULT_KEY) or reads
+#                       local stage1-vault.json, re-hydrates Tier 2 tokens, enforces deterministic verifiers, and
+#                       emits ATIF-v1.8 + eval-dag-v1.
 #
 # Security notes:
 #   - Gateway URLs come strictly from repo/org vars (LOCAL_AI_GATEWAY_URL / DELEGATED_AI_GATEWAY_URL) or trusted
 #     workflow_call inputs — NEVER from untrusted workflow_dispatch inputs (prevents SSRF & OIDC JWT exfiltration).
 #   - Forgejo 17 does not mint OIDC tokens inside multi-job workflow_call workflows (see docs/action-platforms.md);
-#     optional workflow_call secrets (LOCAL_OPENAI_API_KEY, DELEGATED_OPENAI_API_KEY) remain strictly separated
-#     between Stage 1/3 (local) and Stage 2 (delegated).
+#     optional workflow_call secrets (LOCAL_OPENAI_API_KEY, DELEGATED_OPENAI_API_KEY, FOUNDRY_VAULT_KEY) remain
+#     strictly separated between trusted local jobs (prepare/adjudicate) and isolated delegated Stage 2 jobs.
+#   - Transport gating keys strictly on `env.ACT_OUT_DIR == ''` (never `env.ACT != 'true'`, because live
+#     forgejo-runner sets ACT=true; see docs/action-platforms.md).
 
 on:
   workflow_call:
@@ -50,7 +56,7 @@ on:
         type: string
         default: ""
       local_gateway_url:
-        description: "Self-hosted OpenAI-compatible AI Gateway URL (Stage 1/3, and Stage 2 in local-only mode)"
+        description: "Self-hosted OpenAI-compatible AI Gateway URL (Stage 1/3, and inline local-only Stage 2)"
         required: false
         type: string
         default: ""
@@ -74,8 +80,13 @@ on:
         required: false
         type: string
         default: ""
+      dry_run:
+        description: "Force deterministic offline dry-run (live=false, oracle_passed=false, verdict=NEEDS_REVIEW)"
+        required: false
+        type: boolean
+        default: false
       local_runner:
-        description: "Self-hosted runner label for Stage 1 prepare and Stage 3 adjudicate"
+        description: "Self-hosted runner label for Stage 1 prepare, inline local-only review, and Stage 3 adjudicate"
         required: false
         type: string
         default: ""
@@ -86,10 +97,13 @@ on:
         default: ""
     secrets:
       LOCAL_OPENAI_API_KEY:
-        description: "Optional self-hosted AI Gateway API key (strictly scoped to local Stage 1/3 and local-only Stage 2)"
+        description: "Optional self-hosted AI Gateway API key (strictly scoped to trusted local prepare/adjudicate jobs)"
         required: false
       DELEGATED_OPENAI_API_KEY:
         description: "Optional isolated delegated gateway API key (used ONLY by Stage 2 when egress_allowed=true)"
+        required: false
+      FOUNDRY_VAULT_KEY:
+        description: "Optional AEAD encryption key (>=16 bytes) for ephemeral K8s Stage 1 -> Stage 3 vault handoff (NEVER passed to Stage 2)"
         required: false
     outputs:
       run_id:
@@ -108,11 +122,17 @@ on:
         description: "Audited Stage 2 payload manifest SHA-256"
         value: ${{ jobs.prepare.outputs.manifest_sha256 }}
       verdict:
-        description: "Adjudicated Stage 3 verdict (APPROVE | REVISE_APPLIED | REJECT | INCOMPLETE)"
-        value: ${{ jobs.adjudicate.outputs.verdict }}
+        description: "Adjudicated Stage 3 verdict (APPROVE | REVISE_APPLIED | NEEDS_REVIEW | REJECT | INCOMPLETE)"
+        value: ${{ jobs.adjudicate.outputs.verdict || jobs.prepare.outputs.verdict }}
       score:
         description: "Adjudicated Stage 3 score [0..1]"
-        value: ${{ jobs.adjudicate.outputs.score }}
+        value: ${{ jobs.adjudicate.outputs.score || jobs.prepare.outputs.score }}
+      live:
+        description: "True iff Stage 3 ran against a live self-hosted judge"
+        value: ${{ jobs.adjudicate.outputs.live || jobs.prepare.outputs.live }}
+      oracle_passed:
+        description: "True iff live=true and verdict is APPROVE or REVISE_APPLIED"
+        value: ${{ jobs.adjudicate.outputs.oracle_passed || jobs.prepare.outputs.oracle_passed }}
 
   workflow_dispatch:
     inputs:
@@ -152,6 +172,11 @@ on:
         description: "Optional Stage 3 deterministic verifier report JSON"
         required: false
         default: ""
+      dry_run:
+        description: "Force deterministic offline dry-run (live=false, oracle_passed=false, verdict=NEEDS_REVIEW)"
+        required: false
+        type: boolean
+        default: false
       local_runner:
         description: "Self-hosted runner label override"
         required: false
@@ -174,10 +199,22 @@ jobs:
       payload_artifact_name: adversarial-stage2-payload-${{ steps.prep.outputs.run_id }}
       proposal_artifact_name: adversarial-stage2-proposal-${{ steps.prep.outputs.run_id }}
       critique_artifact_name: adversarial-stage2-critique-${{ steps.prep.outputs.run_id }}
+      vault_artifact_name: adversarial-stage1-vault-${{ steps.prep.outputs.run_id }}
+      vault_encrypted: ${{ steps.prep.outputs.vault_encrypted }}
+      vault_envelope_sha256: ${{ steps.prep.outputs.vault_envelope_sha256 }}
       manifest_sha256: ${{ steps.prep.outputs.manifest_sha256 }}
+      verdict: ${{ steps.local_adj.outputs.verdict }}
+      score: ${{ steps.local_adj.outputs.score }}
+      live: ${{ steps.local_adj.outputs.live }}
+      oracle_passed: ${{ steps.local_adj.outputs.oracle_passed }}
+      result_path: ${{ steps.local_adj.outputs.result_path }}
+      atif_path: ${{ steps.local_adj.outputs.atif_path }}
+      dag_path: ${{ steps.local_adj.outputs.dag_path }}
     steps:
       - id: prep
         uses: https://github.com/ncrmro/foundry/actions/adversarial-review@main
+        env:
+          FOUNDRY_VAULT_KEY: ${{ secrets.FOUNDRY_VAULT_KEY }}
         with:
           stage: prepare
           request_file: ${{ inputs.request_file || 'examples/usecases/n2k-air-quality-enclosure/adversarial-review-n2k.json' }}
@@ -187,114 +224,194 @@ jobs:
           data_boundary: ${{ inputs.data_boundary || '' }}
           execution_mode: ${{ inputs.execution_mode || '' }}
           purpose: ${{ inputs.purpose || '' }}
-      # Transport ONLY the audited, isolated stage2-payload directory across jobs.
-      # Private local-vault (stage1-vault.json) MUST stay strictly on trusted local runner infrastructure.
-      - name: Upload scoped Stage 2 payload artifact
-        if: ${{ env.ACT != 'true' }}
-        uses: https://data.forgejo.org/forgejo/upload-artifact@16871d9e8cfcf27ff31822cac382bbb5450f1e1e
-        with:
-          name: adversarial-stage2-payload-${{ steps.prep.outputs.run_id }}
-          path: ${{ steps.prep.outputs.payload_dir }}
-          compression-level: 0
-          if-no-files-found: error
-
-  propose:
-    name: "Stage 2a: Isolated Tokenless Proposer"
-    needs: [prepare]
-    runs-on: ${{ needs.prepare.outputs.egress_allowed == 'true' && (inputs.delegated_runner || inputs.local_runner || vars.CI_RUNNER || 'self-hosted') || (inputs.local_runner || vars.CI_RUNNER || 'self-hosted') }}
-    steps:
-      - name: Download scoped Stage 2 payload artifact
-        if: ${{ env.ACT != 'true' }}
-        uses: https://data.forgejo.org/forgejo/download-artifact@d8d0a99033603453ad2255e58720b460a0555e1e
-        with:
-          name: ${{ needs.prepare.outputs.payload_artifact_name }}
-          path: ${{ runner.temp }}/adversarial-${{ needs.prepare.outputs.run_id }}/stage2-payload
-      - id: propose
+          dry_run: ${{ (inputs.dry_run == true || inputs.dry_run == 'true') && 'true' || 'false' }}
+      # Local-only mode (egress_allowed != 'true'): run propose -> critique -> adjudicate inline
+      # inside this single trusted local job so neither raw tier0-full-context nor stage1-vault.json
+      # ever leaves the pod or enters Forgejo's artifact store.
+      - id: local_propose
+        name: "Stage 2a (Local-Only Inline): Propose"
+        if: ${{ steps.prep.outputs.egress_allowed != 'true' }}
         uses: https://github.com/ncrmro/foundry/actions/adversarial-review@main
         env:
           LOCAL_GATEWAY_ALLOWED_HOSTS: ${{ vars.LOCAL_GATEWAY_ALLOWED_HOSTS || '' }}
           LOCAL_GATEWAY_ALLOWED_MODELS: ${{ vars.LOCAL_GATEWAY_ALLOWED_MODELS || '' }}
         with:
           stage: propose
-          run_id: ${{ needs.prepare.outputs.run_id }}
-          payload_dir: ${{ env.ACT != 'true' && format('{0}/adversarial-{1}/stage2-payload', runner.temp, needs.prepare.outputs.run_id) || '' }}
-          stage2_out_dir: ${{ env.ACT != 'true' && format('{0}/adversarial-{1}/stage2-output', runner.temp, needs.prepare.outputs.run_id) || '' }}
-          expected_manifest_sha256: ${{ needs.prepare.outputs.manifest_sha256 }}
-          openai_base_url: ${{ needs.prepare.outputs.egress_allowed == 'true' && (inputs.delegated_gateway_url || vars.DELEGATED_AI_GATEWAY_URL || '') || (needs.prepare.outputs.egress_allowed != 'true' && (inputs.local_gateway_url || vars.LOCAL_AI_GATEWAY_URL || vars.AI_GATEWAY_URL || '') || '') }}
-          openai_api_key: ${{ needs.prepare.outputs.egress_allowed == 'true' && secrets.DELEGATED_OPENAI_API_KEY || (needs.prepare.outputs.egress_allowed != 'true' && secrets.LOCAL_OPENAI_API_KEY || '') }}
+          run_id: ${{ steps.prep.outputs.run_id }}
+          payload_dir: ${{ steps.prep.outputs.payload_dir }}
+          stage2_out_dir: ${{ steps.prep.outputs.stage2_out_dir }}
+          expected_manifest_sha256: ${{ steps.prep.outputs.manifest_sha256 }}
+          openai_base_url: ${{ inputs.local_gateway_url || vars.LOCAL_AI_GATEWAY_URL || vars.AI_GATEWAY_URL || '' }}
+          openai_api_key: ${{ secrets.LOCAL_OPENAI_API_KEY }}
           client_name: ${{ inputs.client_name || '' }}
           priority_class: ${{ inputs.priority_class || 'actions-medium' }}
-      - name: Upload scoped Stage 2 proposal artifact
-        if: ${{ env.ACT != 'true' }}
-        uses: https://data.forgejo.org/forgejo/upload-artifact@16871d9e8cfcf27ff31822cac382bbb5450f1e1e
-        with:
-          name: ${{ needs.prepare.outputs.proposal_artifact_name }}
-          path: ${{ runner.temp }}/adversarial-${{ needs.prepare.outputs.run_id }}/stage2-output/stage2-proposal.json
-          compression-level: 0
-          if-no-files-found: error
-
-  critique:
-    name: "Stage 2b: Isolated Tokenless Adversarial Critic"
-    needs: [prepare, propose]
-    runs-on: ${{ needs.prepare.outputs.egress_allowed == 'true' && (inputs.delegated_runner || inputs.local_runner || vars.CI_RUNNER || 'self-hosted') || (inputs.local_runner || vars.CI_RUNNER || 'self-hosted') }}
-    steps:
-      - name: Download scoped Stage 2 payload artifact
-        if: ${{ env.ACT != 'true' }}
-        uses: https://data.forgejo.org/forgejo/download-artifact@d8d0a99033603453ad2255e58720b460a0555e1e
-        with:
-          name: ${{ needs.prepare.outputs.payload_artifact_name }}
-          path: ${{ runner.temp }}/adversarial-${{ needs.prepare.outputs.run_id }}/stage2-payload
-      - name: Download scoped Stage 2 proposal artifact
-        if: ${{ env.ACT != 'true' }}
-        uses: https://data.forgejo.org/forgejo/download-artifact@d8d0a99033603453ad2255e58720b460a0555e1e
-        with:
-          name: ${{ needs.prepare.outputs.proposal_artifact_name }}
-          path: ${{ runner.temp }}/adversarial-${{ needs.prepare.outputs.run_id }}/stage2-output
-      - id: critique
+          dry_run: ${{ (inputs.dry_run == true || inputs.dry_run == 'true') && 'true' || 'false' }}
+      - id: local_critique
+        name: "Stage 2b (Local-Only Inline): Adversarial Critique"
+        if: ${{ steps.prep.outputs.egress_allowed != 'true' }}
         uses: https://github.com/ncrmro/foundry/actions/adversarial-review@main
         env:
           LOCAL_GATEWAY_ALLOWED_HOSTS: ${{ vars.LOCAL_GATEWAY_ALLOWED_HOSTS || '' }}
           LOCAL_GATEWAY_ALLOWED_MODELS: ${{ vars.LOCAL_GATEWAY_ALLOWED_MODELS || '' }}
         with:
           stage: critique
-          run_id: ${{ needs.prepare.outputs.run_id }}
-          payload_dir: ${{ env.ACT != 'true' && format('{0}/adversarial-{1}/stage2-payload', runner.temp, needs.prepare.outputs.run_id) || '' }}
-          stage2_out_dir: ${{ env.ACT != 'true' && format('{0}/adversarial-{1}/stage2-output', runner.temp, needs.prepare.outputs.run_id) || '' }}
-          expected_manifest_sha256: ${{ needs.prepare.outputs.manifest_sha256 }}
-          openai_base_url: ${{ needs.prepare.outputs.egress_allowed == 'true' && (inputs.delegated_gateway_url || vars.DELEGATED_AI_GATEWAY_URL || '') || (needs.prepare.outputs.egress_allowed != 'true' && (inputs.local_gateway_url || vars.LOCAL_AI_GATEWAY_URL || vars.AI_GATEWAY_URL || '') || '') }}
-          openai_api_key: ${{ needs.prepare.outputs.egress_allowed == 'true' && secrets.DELEGATED_OPENAI_API_KEY || (needs.prepare.outputs.egress_allowed != 'true' && secrets.LOCAL_OPENAI_API_KEY || '') }}
+          run_id: ${{ steps.prep.outputs.run_id }}
+          payload_dir: ${{ steps.prep.outputs.payload_dir }}
+          stage2_out_dir: ${{ steps.prep.outputs.stage2_out_dir }}
+          expected_manifest_sha256: ${{ steps.prep.outputs.manifest_sha256 }}
+          openai_base_url: ${{ inputs.local_gateway_url || vars.LOCAL_AI_GATEWAY_URL || vars.AI_GATEWAY_URL || '' }}
+          openai_api_key: ${{ secrets.LOCAL_OPENAI_API_KEY }}
           client_name: ${{ inputs.client_name || '' }}
           priority_class: ${{ inputs.priority_class || 'actions-medium' }}
+          dry_run: ${{ (inputs.dry_run == true || inputs.dry_run == 'true') && 'true' || 'false' }}
+      - id: local_adj
+        name: "Stage 3 (Local-Only Inline): Verify & Adjudicate"
+        if: ${{ always() && steps.prep.outcome == 'success' && steps.prep.outputs.egress_allowed != 'true' }}
+        uses: https://github.com/ncrmro/foundry/actions/adversarial-review@main
+        env:
+          LOCAL_GATEWAY_ALLOWED_HOSTS: ${{ vars.LOCAL_GATEWAY_ALLOWED_HOSTS || '' }}
+          LOCAL_GATEWAY_ALLOWED_MODELS: ${{ vars.LOCAL_GATEWAY_ALLOWED_MODELS || '' }}
+        with:
+          stage: adjudicate
+          run_id: ${{ steps.prep.outputs.run_id }}
+          vault_dir: ${{ steps.prep.outputs.vault_dir }}
+          stage2_out_dir: ${{ steps.prep.outputs.stage2_out_dir }}
+          expected_manifest_sha256: ${{ steps.prep.outputs.manifest_sha256 }}
+          openai_base_url: ${{ inputs.local_gateway_url || vars.LOCAL_AI_GATEWAY_URL || vars.AI_GATEWAY_URL || '' }}
+          openai_api_key: ${{ secrets.LOCAL_OPENAI_API_KEY }}
+          client_name: ${{ inputs.client_name || '' }}
+          priority_class: ${{ inputs.priority_class || 'actions-medium' }}
+          verifier_result_file: ${{ inputs.verifier_result_file || '' }}
+          dry_run: ${{ (inputs.dry_run == true || inputs.dry_run == 'true') && 'true' || 'false' }}
+      # N2K-delegated mode ONLY (egress_allowed == 'true'):
+      # Transport ONLY the audited, isolated stage2-payload directory across jobs (never tier0-full-context).
+      - name: Upload scoped Stage 2 payload artifact
+        if: ${{ env.ACT_OUT_DIR == '' && steps.prep.outputs.egress_allowed == 'true' }}
+        uses: https://data.forgejo.org/forgejo/upload-artifact@16871d9e8cfcf27ff31822cac382bbb5450f1e1e
+        with:
+          name: adversarial-stage2-payload-${{ steps.prep.outputs.run_id }}
+          path: ${{ steps.prep.outputs.payload_dir }}
+          retention-days: 1
+          compression-level: 0
+          if-no-files-found: error
+      # Ephemeral K8s runner Stage 1 -> Stage 3 vault handoff:
+      # Uploads ONLY AES-256-GCM ciphertext (stage1-vault.enc.json) when FOUNDRY_VAULT_KEY is configured.
+      # Plaintext stage1-vault.json is NEVER uploaded; Stage 2 jobs never receive FOUNDRY_VAULT_KEY.
+      - name: Upload encrypted Stage 1 vault artifact
+        if: ${{ env.ACT_OUT_DIR == '' && steps.prep.outputs.egress_allowed == 'true' && steps.prep.outputs.vault_encrypted == 'true' }}
+        uses: https://data.forgejo.org/forgejo/upload-artifact@16871d9e8cfcf27ff31822cac382bbb5450f1e1e
+        with:
+          name: adversarial-stage1-vault-${{ steps.prep.outputs.run_id }}
+          path: ${{ steps.prep.outputs.vault_envelope_path }}
+          retention-days: 1
+          compression-level: 0
+          if-no-files-found: error
+
+  propose:
+    name: "Stage 2a: Isolated Tokenless Proposer"
+    needs: [prepare]
+    if: ${{ needs.prepare.outputs.egress_allowed == 'true' }}
+    runs-on: ${{ inputs.delegated_runner || inputs.local_runner || vars.CI_RUNNER || 'self-hosted' }}
+    steps:
+      - name: Download scoped Stage 2 payload artifact
+        if: ${{ env.ACT_OUT_DIR == '' && needs.prepare.outputs.egress_allowed == 'true' }}
+        uses: https://data.forgejo.org/forgejo/download-artifact@d8d0a99033603453ad2255e58720b460a0555e1e
+        with:
+          name: ${{ needs.prepare.outputs.payload_artifact_name }}
+          path: ${{ runner.temp }}/adversarial-${{ needs.prepare.outputs.run_id }}/stage2-payload
+      - id: propose
+        uses: https://github.com/ncrmro/foundry/actions/adversarial-review@main
+        with:
+          stage: propose
+          run_id: ${{ needs.prepare.outputs.run_id }}
+          payload_dir: ${{ env.ACT_OUT_DIR == '' && format('{0}/adversarial-{1}/stage2-payload', runner.temp, needs.prepare.outputs.run_id) || '' }}
+          stage2_out_dir: ${{ env.ACT_OUT_DIR == '' && format('{0}/adversarial-{1}/stage2-output', runner.temp, needs.prepare.outputs.run_id) || '' }}
+          expected_manifest_sha256: ${{ needs.prepare.outputs.manifest_sha256 }}
+          openai_base_url: ${{ inputs.delegated_gateway_url || vars.DELEGATED_AI_GATEWAY_URL || '' }}
+          openai_api_key: ${{ secrets.DELEGATED_OPENAI_API_KEY }}
+          client_name: ${{ inputs.client_name || '' }}
+          priority_class: ${{ inputs.priority_class || 'actions-medium' }}
+          dry_run: ${{ (inputs.dry_run == true || inputs.dry_run == 'true') && 'true' || 'false' }}
+      - name: Upload scoped Stage 2 proposal artifact
+        if: ${{ env.ACT_OUT_DIR == '' && needs.prepare.outputs.egress_allowed == 'true' }}
+        uses: https://data.forgejo.org/forgejo/upload-artifact@16871d9e8cfcf27ff31822cac382bbb5450f1e1e
+        with:
+          name: ${{ needs.prepare.outputs.proposal_artifact_name }}
+          path: ${{ runner.temp }}/adversarial-${{ needs.prepare.outputs.run_id }}/stage2-output/stage2-proposal.json
+          retention-days: 1
+          compression-level: 0
+          if-no-files-found: error
+
+  critique:
+    name: "Stage 2b: Isolated Tokenless Adversarial Critic"
+    needs: [prepare, propose]
+    if: ${{ needs.prepare.outputs.egress_allowed == 'true' }}
+    runs-on: ${{ inputs.delegated_runner || inputs.local_runner || vars.CI_RUNNER || 'self-hosted' }}
+    steps:
+      - name: Download scoped Stage 2 payload artifact
+        if: ${{ env.ACT_OUT_DIR == '' && needs.prepare.outputs.egress_allowed == 'true' }}
+        uses: https://data.forgejo.org/forgejo/download-artifact@d8d0a99033603453ad2255e58720b460a0555e1e
+        with:
+          name: ${{ needs.prepare.outputs.payload_artifact_name }}
+          path: ${{ runner.temp }}/adversarial-${{ needs.prepare.outputs.run_id }}/stage2-payload
+      - name: Download scoped Stage 2 proposal artifact
+        if: ${{ env.ACT_OUT_DIR == '' && needs.prepare.outputs.egress_allowed == 'true' }}
+        uses: https://data.forgejo.org/forgejo/download-artifact@d8d0a99033603453ad2255e58720b460a0555e1e
+        with:
+          name: ${{ needs.prepare.outputs.proposal_artifact_name }}
+          path: ${{ runner.temp }}/adversarial-${{ needs.prepare.outputs.run_id }}/stage2-output
+      - id: critique
+        uses: https://github.com/ncrmro/foundry/actions/adversarial-review@main
+        with:
+          stage: critique
+          run_id: ${{ needs.prepare.outputs.run_id }}
+          payload_dir: ${{ env.ACT_OUT_DIR == '' && format('{0}/adversarial-{1}/stage2-payload', runner.temp, needs.prepare.outputs.run_id) || '' }}
+          stage2_out_dir: ${{ env.ACT_OUT_DIR == '' && format('{0}/adversarial-{1}/stage2-output', runner.temp, needs.prepare.outputs.run_id) || '' }}
+          expected_manifest_sha256: ${{ needs.prepare.outputs.manifest_sha256 }}
+          openai_base_url: ${{ inputs.delegated_gateway_url || vars.DELEGATED_AI_GATEWAY_URL || '' }}
+          openai_api_key: ${{ secrets.DELEGATED_OPENAI_API_KEY }}
+          client_name: ${{ inputs.client_name || '' }}
+          priority_class: ${{ inputs.priority_class || 'actions-medium' }}
+          dry_run: ${{ (inputs.dry_run == true || inputs.dry_run == 'true') && 'true' || 'false' }}
       - name: Upload scoped Stage 2 critique artifact
-        if: ${{ env.ACT != 'true' }}
+        if: ${{ env.ACT_OUT_DIR == '' && needs.prepare.outputs.egress_allowed == 'true' }}
         uses: https://data.forgejo.org/forgejo/upload-artifact@16871d9e8cfcf27ff31822cac382bbb5450f1e1e
         with:
           name: ${{ needs.prepare.outputs.critique_artifact_name }}
           path: ${{ runner.temp }}/adversarial-${{ needs.prepare.outputs.run_id }}/stage2-output/stage2-critique.json
+          retention-days: 1
           compression-level: 0
           if-no-files-found: error
 
   adjudicate:
     name: "Stage 3: Local Re-hydrate, Verify & Adjudicate"
     needs: [prepare, propose, critique]
-    if: always() && needs.prepare.result == 'success'
+    if: ${{ always() && needs.prepare.result == 'success' && needs.prepare.outputs.egress_allowed == 'true' }}
     runs-on: ${{ inputs.local_runner || vars.CI_RUNNER || 'self-hosted' }}
     enable-openid-connect: true
     outputs:
       verdict: ${{ steps.adj.outputs.verdict }}
       score: ${{ steps.adj.outputs.score }}
+      live: ${{ steps.adj.outputs.live }}
+      oracle_passed: ${{ steps.adj.outputs.oracle_passed }}
       result_path: ${{ steps.adj.outputs.result_path }}
       atif_path: ${{ steps.adj.outputs.atif_path }}
       dag_path: ${{ steps.adj.outputs.dag_path }}
     steps:
+      - name: Download encrypted Stage 1 vault artifact
+        if: ${{ env.ACT_OUT_DIR == '' && needs.prepare.outputs.egress_allowed == 'true' && needs.prepare.outputs.vault_encrypted == 'true' }}
+        uses: https://data.forgejo.org/forgejo/download-artifact@d8d0a99033603453ad2255e58720b460a0555e1e
+        with:
+          name: ${{ needs.prepare.outputs.vault_artifact_name }}
+          path: ${{ runner.temp }}/adversarial-${{ needs.prepare.outputs.run_id }}/vault-envelope
       - name: Download scoped Stage 2 proposal artifact
-        if: ${{ env.ACT != 'true' && needs.propose.result == 'success' }}
+        if: ${{ env.ACT_OUT_DIR == '' && needs.prepare.outputs.egress_allowed == 'true' && needs.propose.result == 'success' }}
         uses: https://data.forgejo.org/forgejo/download-artifact@d8d0a99033603453ad2255e58720b460a0555e1e
         with:
           name: ${{ needs.prepare.outputs.proposal_artifact_name }}
           path: ${{ runner.temp }}/adversarial-${{ needs.prepare.outputs.run_id }}/stage2-output
       - name: Download scoped Stage 2 critique artifact
-        if: ${{ env.ACT != 'true' && needs.critique.result == 'success' }}
+        if: ${{ env.ACT_OUT_DIR == '' && needs.prepare.outputs.egress_allowed == 'true' && needs.critique.result == 'success' }}
         uses: https://data.forgejo.org/forgejo/download-artifact@d8d0a99033603453ad2255e58720b460a0555e1e
         with:
           name: ${{ needs.prepare.outputs.critique_artifact_name }}
@@ -304,12 +421,17 @@ jobs:
         env:
           LOCAL_GATEWAY_ALLOWED_HOSTS: ${{ vars.LOCAL_GATEWAY_ALLOWED_HOSTS || '' }}
           LOCAL_GATEWAY_ALLOWED_MODELS: ${{ vars.LOCAL_GATEWAY_ALLOWED_MODELS || '' }}
+          FOUNDRY_VAULT_KEY: ${{ secrets.FOUNDRY_VAULT_KEY }}
         with:
           stage: adjudicate
           run_id: ${{ needs.prepare.outputs.run_id }}
-          stage2_out_dir: ${{ env.ACT != 'true' && format('{0}/adversarial-{1}/stage2-output', runner.temp, needs.prepare.outputs.run_id) || '' }}
+          stage2_out_dir: ${{ env.ACT_OUT_DIR == '' && format('{0}/adversarial-{1}/stage2-output', runner.temp, needs.prepare.outputs.run_id) || '' }}
+          vault_envelope_path: ${{ env.ACT_OUT_DIR == '' && needs.prepare.outputs.vault_encrypted == 'true' && format('{0}/adversarial-{1}/vault-envelope/stage1-vault.enc.json', runner.temp, needs.prepare.outputs.run_id) || '' }}
+          expected_vault_sha256: ${{ needs.prepare.outputs.vault_envelope_sha256 }}
+          expected_manifest_sha256: ${{ needs.prepare.outputs.manifest_sha256 }}
           openai_base_url: ${{ inputs.local_gateway_url || vars.LOCAL_AI_GATEWAY_URL || vars.AI_GATEWAY_URL || '' }}
           openai_api_key: ${{ secrets.LOCAL_OPENAI_API_KEY }}
           client_name: ${{ inputs.client_name || '' }}
           priority_class: ${{ inputs.priority_class || 'actions-medium' }}
           verifier_result_file: ${{ inputs.verifier_result_file || '' }}
+          dry_run: ${{ (inputs.dry_run == true || inputs.dry_run == 'true') && 'true' || 'false' }}

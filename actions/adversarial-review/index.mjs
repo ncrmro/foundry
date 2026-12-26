@@ -62,6 +62,129 @@ const ALLOWED_MODEL_TIERS = new Set(["local-small", "local-medium", "local-large
 const ALLOWED_VERIFICATION_KEYS = new Set(["require_live", "min_score", "fail_closed_on_leak", "deterministic_verifier"]);
 const ALLOWED_N2K_TIERS = new Set(["tier1-narrowed", "tier2-deidentified"]);
 const ALLOWED_VERIFIERS = new Set(["none", "assembly-lint", "json-schema"]);
+const VAULT_ENVELOPE_SCHEMA = "adversarial-stage1-vault-aead-v1";
+const MIN_VAULT_KEY_BYTES = 16;
+
+/**
+ * Derive a 32-byte per-run AES-256-GCM key from FOUNDRY_VAULT_KEY via HKDF-SHA256.
+ * @param {string} vaultKey
+ * @param {Buffer} salt
+ * @param {string} runId
+ * @returns {Buffer}
+ */
+function deriveVaultKey(vaultKey, salt, runId) {
+  const keyStr = String(vaultKey ?? "");
+  if (Buffer.byteLength(keyStr, "utf-8") < MIN_VAULT_KEY_BYTES) {
+    throw new Error(
+      `FOUNDRY_VAULT_KEY must be at least ${MIN_VAULT_KEY_BYTES} bytes for AEAD Stage 1 vault encryption (fail-closed).`
+    );
+  }
+  const derived = crypto.hkdfSync(
+    "sha256",
+    Buffer.from(keyStr, "utf-8"),
+    salt,
+    Buffer.from(`foundry:adversarial-review:stage1-vault-v1:${runId}`, "utf-8"),
+    32
+  );
+  return Buffer.from(derived);
+}
+
+/**
+ * Encrypt stage1-vault.json into an authenticated AES-256-GCM envelope bound via AAD to
+ * (run_id, manifest_sha256) so ephemeral K8s Stage 3 runners can decrypt without exposing
+ * plaintext PII or token maps in Forgejo artifacts.
+ * @param {any} vault
+ * @param {string} vaultKey
+ */
+export function encryptStage1Vault(vault, vaultKey) {
+  const runId = String(vault?.run_id ?? "").trim();
+  const manifestSha256 = String(vault?.preflight?.manifest_sha256 ?? "").trim();
+  if (!runId || !manifestSha256) {
+    throw new Error("Cannot encrypt Stage 1 vault without run_id and preflight.manifest_sha256.");
+  }
+  const salt = crypto.randomBytes(16);
+  const iv = crypto.randomBytes(12);
+  const key = deriveVaultKey(vaultKey, salt, runId);
+  const aad = Buffer.from(`${VAULT_ENVELOPE_SCHEMA}:${runId}:${manifestSha256}`, "utf-8");
+  const cipher = crypto.createCipheriv("aes-256-gcm", key, iv);
+  cipher.setAAD(aad);
+  const plaintext = Buffer.from(JSON.stringify(vault), "utf-8");
+  const ciphertext = Buffer.concat([cipher.update(plaintext), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return {
+    schema_version: VAULT_ENVELOPE_SCHEMA,
+    alg: "aes-256-gcm",
+    kdf: "hkdf-sha256",
+    run_id: runId,
+    manifest_sha256: manifestSha256,
+    salt_b64: salt.toString("base64"),
+    iv_b64: iv.toString("base64"),
+    tag_b64: tag.toString("base64"),
+    ciphertext_b64: ciphertext.toString("base64"),
+  };
+}
+
+/**
+ * Decrypt and verify an authenticated AES-256-GCM Stage 1 vault envelope.
+ * Fails closed on missing/short key, auth-tag mismatch, or run_id/manifest_sha256 mismatch.
+ * @param {any} envelope
+ * @param {string} vaultKey
+ * @param {{ runId?: string, manifestSha256?: string }} [expected]
+ */
+export function decryptStage1Vault(envelope, vaultKey, expected = {}) {
+  if (!isPlainObject(envelope) || envelope.schema_version !== VAULT_ENVELOPE_SCHEMA) {
+    throw new Error("Invalid Stage 1 vault envelope schema_version (fail-closed).");
+  }
+  if (envelope.alg !== "aes-256-gcm" || envelope.kdf !== "hkdf-sha256") {
+    throw new Error(`Unsupported Stage 1 vault envelope cipher/kdf: ${envelope.alg}/${envelope.kdf} (fail-closed).`);
+  }
+  const runId = String(envelope.run_id ?? "").trim();
+  const manifestSha256 = String(envelope.manifest_sha256 ?? "").trim();
+  if (!runId || !manifestSha256) {
+    throw new Error("Stage 1 vault envelope missing run_id or manifest_sha256 (fail-closed).");
+  }
+  if (expected.runId && runId !== expected.runId) {
+    throw new Error(
+      `Stage 1 vault envelope run_id mismatch (expected=${expected.runId}, actual=${runId}); failing closed.`
+    );
+  }
+  if (expected.manifestSha256 && manifestSha256 !== expected.manifestSha256) {
+    throw new Error(
+      `Stage 1 vault envelope manifest_sha256 mismatch (expected=${expected.manifestSha256}, actual=${manifestSha256}); failing closed.`
+    );
+  }
+  if (!vaultKey) {
+    throw new Error("Encrypted Stage 1 vault envelope present but FOUNDRY_VAULT_KEY is missing (fail-closed).");
+  }
+  const salt = Buffer.from(String(envelope.salt_b64 ?? ""), "base64");
+  const iv = Buffer.from(String(envelope.iv_b64 ?? ""), "base64");
+  const tag = Buffer.from(String(envelope.tag_b64 ?? ""), "base64");
+  const ciphertext = Buffer.from(String(envelope.ciphertext_b64 ?? ""), "base64");
+  if (salt.length !== 16 || iv.length !== 12 || tag.length !== 16 || ciphertext.length === 0) {
+    throw new Error("Malformed Stage 1 vault AEAD parameters (fail-closed).");
+  }
+  const key = deriveVaultKey(vaultKey, salt, runId);
+  const aad = Buffer.from(`${VAULT_ENVELOPE_SCHEMA}:${runId}:${manifestSha256}`, "utf-8");
+  const decipher = crypto.createDecipheriv("aes-256-gcm", key, iv);
+  decipher.setAAD(aad);
+  decipher.setAuthTag(tag);
+  let plaintext;
+  try {
+    plaintext = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
+  } catch {
+    throw new Error("Stage 1 vault AEAD authentication/decryption failed (wrong key or tampered ciphertext; fail-closed).");
+  }
+  const vault = JSON.parse(plaintext.toString("utf-8"));
+  if (
+    !isPlainObject(vault) ||
+    vault.schema_version !== "adversarial-stage1-vault-v1" ||
+    vault.run_id !== runId ||
+    vault.preflight?.manifest_sha256 !== manifestSha256
+  ) {
+    throw new Error("Decrypted Stage 1 vault failed internal consistency verification (fail-closed).");
+  }
+  return vault;
+}
 
 /** @param {string} s */
 function escapeRegex(s) {
@@ -464,6 +587,7 @@ export function assertGatewayHostAllowed(gatewayUrl, executionMode, env = proces
  *   payloadDir: string,
  *   stage2OutDir?: string,
  *   boundaryOverride?: string,
+ *   vaultKey?: string,
  *   processEnv?: Record<string, string | undefined>,
  * }} opts
  */
@@ -694,7 +818,21 @@ export function runPrepareStage(opts) {
     staged_user_file_count: stagedUserFiles.length,
     preflight,
   };
-  fs.writeFileSync(path.join(vaultDir, "stage1-vault.json"), `${JSON.stringify(vault, null, 2)}\n`);
+  fs.writeFileSync(path.join(vaultDir, "stage1-vault.json"), `${JSON.stringify(vault, null, 2)}\n`, { mode: 0o600 });
+
+  let vaultEncrypted = false;
+  let vaultEnvelopePath = "";
+  let vaultEnvelopeSha256 = "";
+  if (preflight.egress_allowed && opts.vaultKey) {
+    const envelope = encryptStage1Vault(vault, opts.vaultKey);
+    const envelopeDir = path.join(vaultDir, "envelope");
+    fs.mkdirSync(envelopeDir, { recursive: true });
+    vaultEnvelopePath = path.join(envelopeDir, "stage1-vault.enc.json");
+    const envelopeBuf = Buffer.from(`${JSON.stringify(envelope, null, 2)}\n`, "utf-8");
+    fs.writeFileSync(vaultEnvelopePath, envelopeBuf, { mode: 0o600 });
+    vaultEnvelopeSha256 = crypto.createHash("sha256").update(envelopeBuf).digest("hex");
+    vaultEncrypted = true;
+  }
 
   return {
     runId,
@@ -702,6 +840,9 @@ export function runPrepareStage(opts) {
     dataBoundary: preflight.effective_boundary,
     egressAllowed: preflight.egress_allowed,
     vaultDir,
+    vaultEncrypted,
+    vaultEnvelopePath,
+    vaultEnvelopeSha256,
     payloadDir,
     stage2OutDir,
     manifestSha256: preflight.manifest_sha256,
@@ -1065,13 +1206,20 @@ export async function runCritiqueStage(opts) {
 }
 
 /**
- * Stage 3 (strictly local): Re-hydrate Tier 2 opaque tokens from vaultDir/stage1-vault.json,
+ * Stage 3 (strictly local): Re-hydrate Tier 2 opaque tokens from local vaultDir/stage1-vault.json
+ * (or AEAD-encrypted stage1-vault.enc.json decrypted with FOUNDRY_VAULT_KEY on ephemeral K8s runners),
  * enforce deterministic verifier requirements, adjudicate locally, and emit result.json + summary.md + ATIF-v1.8 + eval-dag-v1.
  *
  * @param {{
  *   vaultDir: string,
  *   stage2OutDir: string,
  *   outDir?: string,
+ *   vaultEnvelopePath?: string,
+ *   vaultKey?: string,
+ *   expectedVaultSha256?: string,
+ *   expectedManifestSha256?: string,
+ *   expectedRunId?: string,
+ *   dryRun?: boolean,
  *   gatewayUrl?: string,
  *   gatewayToken?: string,
  *   clientName?: string,
@@ -1091,19 +1239,49 @@ export async function runAdjudicateStage(opts) {
   const propPath = path.join(stage2OutDir, "stage2-proposal.json");
   const critPath = path.join(stage2OutDir, "stage2-critique.json");
 
-  if (!fs.existsSync(vaultPath)) {
-    throw new Error(`Missing local stage1-vault.json at ${vaultPath}.`);
+  let vault;
+  if (fs.existsSync(vaultPath)) {
+    vault = JSON.parse(fs.readFileSync(vaultPath, "utf-8"));
+  } else if (opts.vaultEnvelopePath) {
+    const resolvedEnvPath = path.resolve(opts.vaultEnvelopePath);
+    if (!fs.existsSync(resolvedEnvPath)) {
+      throw new Error(`Missing encrypted Stage 1 vault envelope at ${resolvedEnvPath} (fail-closed).`);
+    }
+    const rawBuf = fs.readFileSync(resolvedEnvPath);
+    if (opts.expectedVaultSha256) {
+      const actualSha = crypto.createHash("sha256").update(rawBuf).digest("hex");
+      if (actualSha !== opts.expectedVaultSha256) {
+        throw new Error(
+          `Encrypted Stage 1 vault SHA-256 mismatch (expected=${opts.expectedVaultSha256}, actual=${actualSha}); failing closed.`
+        );
+      }
+    }
+    const envelope = JSON.parse(rawBuf.toString("utf-8"));
+    vault = decryptStage1Vault(envelope, opts.vaultKey || "", {
+      runId: opts.expectedRunId,
+      manifestSha256: opts.expectedManifestSha256,
+    });
+  } else {
+    throw new Error(
+      `Missing local stage1-vault.json at ${vaultPath} and no encrypted Stage 1 vault envelope provided (on ephemeral K8s runners, configure secrets.FOUNDRY_VAULT_KEY for AEAD vault handoff).`
+    );
   }
-  const vault = JSON.parse(fs.readFileSync(vaultPath, "utf-8"));
+  if (opts.expectedManifestSha256 && vault.preflight?.manifest_sha256 !== opts.expectedManifestSha256) {
+    throw new Error(
+      `Stage 1 vault manifest_sha256 mismatch (expected=${opts.expectedManifestSha256}, actual=${vault.preflight?.manifest_sha256}); failing closed.`
+    );
+  }
   const req = vault.request;
-  assertGatewayHostAllowed(opts.gatewayUrl || "", "local-only", opts.env ?? process.env, {
+  const dryRun = Boolean(opts.dryRun);
+  const effectiveGatewayUrl = dryRun ? "" : opts.gatewayUrl || "";
+  assertGatewayHostAllowed(effectiveGatewayUrl, "local-only", opts.env ?? process.env, {
     model: req.models.judge,
     dataBoundary: "local-only",
     allowedHosts: opts.localGatewayAllowedHosts,
     allowedModels: opts.localGatewayAllowedModels,
   });
 
-  if (req.verification?.require_live && !opts.gatewayUrl) {
+  if (req.verification?.require_live && !effectiveGatewayUrl) {
     throw new Error("require_live=true but no self-hosted gateway URL is configured for Stage 3 adjudicate.");
   }
 
@@ -1148,7 +1326,7 @@ export async function runAdjudicateStage(opts) {
   let liveJudgeParsed = null;
   const t0 = Date.now();
 
-  if (!missingStage2 && !verifierMissing && !critiqueSchemaInvalid && opts.gatewayUrl) {
+  if (!missingStage2 && !verifierMissing && !critiqueSchemaInvalid && effectiveGatewayUrl) {
     const judgePrompt = [
       'You are the local Stage 3 Adjudicator. Return a single JSON object matching {"verdict": "approve"|"reject"|"needs_review"|"error", "score": number (0..1), "confidence": number (0..1), "summary": string} reconciling the re-hydrated proposal, critique, and deterministic verifier result.',
       `Prompt: ${req.subject.prompt}`,
@@ -1157,7 +1335,7 @@ export async function runAdjudicateStage(opts) {
       `Deterministic Verifier: passed=${verifierPassed} (${verifierSummary})`,
     ].join("\n\n");
     const res = await callGatewayWithRetry({
-      gatewayUrl: opts.gatewayUrl,
+      gatewayUrl: effectiveGatewayUrl,
       token: opts.gatewayToken,
       model: judgeModel,
       prompt: judgePrompt,
@@ -1194,7 +1372,9 @@ export async function runAdjudicateStage(opts) {
   } else if (!verifierPassed) {
     adjudicationText = `REJECT: Stage 3 local deterministic verifier failed (${verifierSummary}). Proposal cannot be promoted until violations are resolved.`;
   } else {
-    adjudicationText = `Adjudicated resolution for [${req.use_case}] (${req.execution_mode}, stage2=${req.data_boundary}): incorporated ${critiqueDoc.risk_count} adversarial findings, verified Stage 3 re-hydration fidelity=${rehydrationFidelity}, and passed local verification (${verifierSummary}).`;
+    adjudicationText = dryRun
+      ? `NEEDS_REVIEW (dry_run=true, live=false): Offline dry-run without a live Stage 3 judge cannot emit APPROVE or REVISE_APPLIED; reviewed ${critiqueDoc.risk_count} adversarial finding(s), verified Stage 3 re-hydration fidelity=${rehydrationFidelity}, and checked local verification (${verifierSummary}).`
+      : `NEEDS_REVIEW (fail-closed, live=false): No live Stage 3 judge executed; cannot emit APPROVE or REVISE_APPLIED without live adjudication (risk_count=${critiqueDoc.risk_count}, rehydration_fidelity=${rehydrationFidelity}).`;
   }
 
   const minScore = typeof req.verification?.min_score === "number" ? req.verification.min_score : 0.75;
@@ -1211,7 +1391,7 @@ export async function runAdjudicateStage(opts) {
   if (rehydrationFidelity < 1.0) score = Math.min(score, 0.4);
   score = Number(Math.max(0, Math.min(1, score)).toFixed(3));
 
-  /** @type {"APPROVE" | "REVISE_APPLIED" | "REJECT" | "INCOMPLETE"} */
+  /** @type {"APPROVE" | "REVISE_APPLIED" | "NEEDS_REVIEW" | "REJECT" | "INCOMPLETE"} */
   let verdict = "INCOMPLETE";
   if (missingStage2 || verifierMissing || critiqueSchemaInvalid) {
     verdict = "INCOMPLETE";
@@ -1233,13 +1413,14 @@ export async function runAdjudicateStage(opts) {
     }
   } else if (score < minScore) {
     verdict = "REJECT";
-  } else if ((critiqueDoc?.risk_count ?? 0) === 0) {
-    verdict = "INCOMPLETE";
-    adjudicationText =
-      "INCOMPLETE: Offline dry-run without a live Stage 3 judge cannot emit APPROVE (risk_count=0); failing closed.";
   } else {
-    verdict = "REVISE_APPLIED";
+    // Offline fallback without a live Stage 3 judge MUST NEVER emit a passing live oracle
+    // verdict (APPROVE or REVISE_APPLIED) regardless of risk_count.
+    verdict = "NEEDS_REVIEW";
   }
+
+  const live = Boolean(liveJudgeParsed);
+  const oraclePassed = live && (verdict === "APPROVE" || verdict === "REVISE_APPLIED");
 
   // Stage 3 artifacts embed private subject.prompt and/or re-hydrated literals -> mark local-only whenever private data was merged!
   const mergedPrivateData =
@@ -1271,6 +1452,9 @@ export async function runAdjudicateStage(opts) {
     execution_mode: req.execution_mode,
     purpose: req.purpose,
     verdict,
+    live,
+    dry_run: dryRun,
+    oracle_passed: oraclePassed,
     score,
     models: {
       proposer: proposalDoc?.model ?? req.models.proposer,
@@ -1351,8 +1535,10 @@ export async function runAdjudicateStage(opts) {
       evaluated_model: result.models.proposer,
       model_tier: req.models.model_tier ?? (req.execution_mode === "local-only" ? "local-small" : "hosted-frontier"),
       verdict,
+      live,
+      dry_run: dryRun,
       score,
-      oracle_passed: verdict === "APPROVE" || verdict === "REVISE_APPLIED",
+      oracle_passed: oraclePassed,
       duration_ms: totalDurationMs,
       data_boundary: artifactDataBoundary,
       stage2_data_boundary: req.data_boundary,
@@ -1363,6 +1549,8 @@ export async function runAdjudicateStage(opts) {
         reviewer: "foundry-reviewer",
         run_id: vault.run_id,
         purpose: req.purpose,
+        live,
+        dry_run: dryRun,
         data_boundary: artifactDataBoundary,
         stage2_data_boundary: req.data_boundary,
         execution_mode: req.execution_mode,
@@ -1371,7 +1559,7 @@ export async function runAdjudicateStage(opts) {
           { id: "prepare", status: "ok" },
           { id: "propose", status: proposalDoc ? "ok" : "failed" },
           { id: "critique", status: critiqueDoc ? "ok" : "failed" },
-          { id: "adjudicate", status: verdict === "APPROVE" || verdict === "REVISE_APPLIED" ? "ok" : "failed" },
+          { id: "adjudicate", status: oraclePassed || (dryRun && verdict === "NEEDS_REVIEW") ? "ok" : "failed" },
         ],
       },
     },
@@ -1470,14 +1658,20 @@ export async function runCli(env = process.env) {
     }
   }
 
-  // Never read ambient local gateway tokens during Stage 2 unless explicitly passed via INPUT_OPENAI_API_KEY
+  // Never read ambient local gateway tokens or vault keys during Stage 2 unless explicitly passed
   const isStage2Only = stage === "propose" || stage === "critique";
-  const gatewayUrl = isStage2Only
-    ? env.INPUT_OPENAI_BASE_URL || ""
-    : env.INPUT_OPENAI_BASE_URL || env.OPENAI_BASE_URL || env.AI_GATEWAY_URL || "";
-  const gatewayToken = isStage2Only
-    ? env.INPUT_OPENAI_API_KEY || ""
-    : env.INPUT_OPENAI_API_KEY || env.OPENAI_API_KEY || env.AI_GATEWAY_TOKEN || "";
+  const dryRun = env.INPUT_DRY_RUN === "true" || env.INPUT_DRY_RUN === "1";
+  const gatewayUrl = dryRun
+    ? ""
+    : isStage2Only
+      ? env.INPUT_OPENAI_BASE_URL || ""
+      : env.INPUT_OPENAI_BASE_URL || env.OPENAI_BASE_URL || env.AI_GATEWAY_URL || "";
+  const gatewayToken = dryRun
+    ? ""
+    : isStage2Only
+      ? env.INPUT_OPENAI_API_KEY || ""
+      : env.INPUT_OPENAI_API_KEY || env.OPENAI_API_KEY || env.AI_GATEWAY_TOKEN || "";
+  const vaultKey = isStage2Only ? "" : env.INPUT_VAULT_KEY || env.FOUNDRY_VAULT_KEY || "";
 
   /** @type {Record<string, string>} */
   const outputs = {};
@@ -1500,17 +1694,22 @@ export async function runCli(env = process.env) {
       payloadDir,
       stage2OutDir,
       boundaryOverride: env.INPUT_DATA_BOUNDARY || "",
+      vaultKey,
       processEnv: env,
     });
     outputs.run_id = prep.runId;
     outputs.execution_mode = prep.executionMode;
     outputs.data_boundary = prep.dataBoundary;
     outputs.egress_allowed = String(prep.egressAllowed);
+    outputs.vault_dir = prep.vaultDir;
+    outputs.vault_encrypted = String(prep.vaultEncrypted);
+    outputs.vault_envelope_path = prep.vaultEnvelopePath;
+    outputs.vault_envelope_sha256 = prep.vaultEnvelopeSha256;
     outputs.payload_dir = prep.payloadDir;
     outputs.stage2_out_dir = prep.stage2OutDir;
     outputs.manifest_sha256 = prep.manifestSha256;
     console.log(
-      `OK [prepare]: run_id=${prep.runId} mode=${prep.executionMode} boundary=${prep.dataBoundary} egress=${prep.egressAllowed} reduction=${prep.tokenReductionPct}%`
+      `OK [prepare]: run_id=${prep.runId} mode=${prep.executionMode} boundary=${prep.dataBoundary} egress=${prep.egressAllowed} vault_encrypted=${prep.vaultEncrypted} reduction=${prep.tokenReductionPct}%`
     );
   }
 
@@ -1555,6 +1754,12 @@ export async function runCli(env = process.env) {
       vaultDir,
       stage2OutDir,
       outDir: finalOutDir,
+      vaultEnvelopePath: env.INPUT_VAULT_ENVELOPE_PATH || "",
+      vaultKey,
+      expectedVaultSha256: env.INPUT_EXPECTED_VAULT_SHA256 || "",
+      expectedManifestSha256: env.INPUT_EXPECTED_MANIFEST_SHA256 || outputs.manifest_sha256 || "",
+      expectedRunId: env.INPUT_RUN_ID || "",
+      dryRun,
       gatewayUrl,
       gatewayToken,
       clientName: env.INPUT_CLIENT_NAME || "",
@@ -1564,6 +1769,8 @@ export async function runCli(env = process.env) {
     });
     outputs.verdict = adj.result.verdict;
     outputs.score = String(adj.result.score);
+    outputs.live = String(adj.result.live);
+    outputs.oracle_passed = String(adj.result.oracle_passed);
     outputs.result_path = adj.resultPath;
     outputs.atif_path = adj.atifPath;
     outputs.dag_path = adj.dagPath;
@@ -1571,9 +1778,13 @@ export async function runCli(env = process.env) {
     outputs.execution_mode = adj.result.execution_mode;
     outputs.data_boundary = adj.result.data_boundary;
     console.log(
-      `OK [adjudicate]: run_id=${adj.result.run_id} verdict=${adj.result.verdict} score=${adj.result.score} rehydration=${adj.result.n2k_audit.rehydration_fidelity}`
+      `OK [adjudicate]: run_id=${adj.result.run_id} verdict=${adj.result.verdict} live=${adj.result.live} oracle_passed=${adj.result.oracle_passed} score=${adj.result.score} rehydration=${adj.result.n2k_audit.rehydration_fidelity}`
     );
-    if (adj.result.verdict === "REJECT" || adj.result.verdict === "INCOMPLETE") {
+    const failClosed =
+      adj.result.verdict === "REJECT" ||
+      adj.result.verdict === "INCOMPLETE" ||
+      (adj.result.verdict === "NEEDS_REVIEW" && !dryRun);
+    if (failClosed) {
       if (env.GITHUB_OUTPUT) {
         fs.appendFileSync(
           env.GITHUB_OUTPUT,

@@ -24,6 +24,14 @@ inputs:
     description: "Private local Stage 1/3 vault directory (strictly never passed to Stage 2)"
     required: false
     default: ""
+  vault_envelope_path:
+    description: "Optional AES-256-GCM encrypted Stage 1 vault envelope path for ephemeral K8s Stage 3 handoff"
+    required: false
+    default: ""
+  expected_vault_sha256:
+    description: "Optional expected SHA-256 digest of stage1-vault.enc.json verified fail-closed before decryption"
+    required: false
+    default: ""
   payload_dir:
     description: "Isolated Stage 2 input payload directory (contains ONLY allowlisted files + audited bundle/env)"
     required: false
@@ -76,6 +84,10 @@ inputs:
     description: "Optional Stage 3 deterministic verifier JSON report (fails closed if specified and missing)"
     required: false
     default: ""
+  dry_run:
+    description: "Explicit deterministic offline dry-run mode (emits live=false, oracle_passed=false, verdict=NEEDS_REVIEW without live gateway calls)"
+    required: false
+    default: "false"
 
 outputs:
   run_id:
@@ -90,6 +102,18 @@ outputs:
   egress_allowed:
     description: "Whether Stage 2 external delegation was authorized"
     value: ${{ steps.run.outputs.egress_allowed }}
+  vault_dir:
+    description: "Private local Stage 1 vault directory (strictly for trusted local steps; never export to Stage 2)"
+    value: ${{ steps.run.outputs.vault_dir }}
+  vault_encrypted:
+    description: "Whether an AEAD-encrypted Stage 1 vault envelope was emitted for ephemeral Stage 3 handoff"
+    value: ${{ steps.run.outputs.vault_encrypted }}
+  vault_envelope_path:
+    description: "Path to the AEAD-encrypted Stage 1 vault envelope (stage1-vault.enc.json) when vault_encrypted=true"
+    value: ${{ steps.run.outputs.vault_envelope_path }}
+  vault_envelope_sha256:
+    description: "SHA-256 digest of stage1-vault.enc.json when vault_encrypted=true"
+    value: ${{ steps.run.outputs.vault_envelope_sha256 }}
   payload_dir:
     description: "Path to the isolated Stage 2 payload directory"
     value: ${{ steps.run.outputs.payload_dir }}
@@ -100,11 +124,17 @@ outputs:
     description: "SHA-256 digest of the audited Stage 2 payload manifest"
     value: ${{ steps.run.outputs.manifest_sha256 }}
   verdict:
-    description: "Stage 3 adjudicated verdict (APPROVE | REVISE_APPLIED | REJECT | INCOMPLETE)"
+    description: "Stage 3 adjudicated verdict (APPROVE | REVISE_APPLIED | NEEDS_REVIEW | REJECT | INCOMPLETE)"
     value: ${{ steps.run.outputs.verdict }}
   score:
     description: "Stage 3 adjudicated score [0..1]"
     value: ${{ steps.run.outputs.score }}
+  live:
+    description: "True iff Stage 3 ran against a live self-hosted judge (false on offline dry-run)"
+    value: ${{ steps.run.outputs.live }}
+  oracle_passed:
+    description: "True iff Stage 3 ran live and emitted APPROVE or REVISE_APPLIED"
+    value: ${{ steps.run.outputs.oracle_passed }}
   result_path:
     description: "Path to adversarial-review-result-v1 JSON"
     value: ${{ steps.run.outputs.result_path }}
@@ -126,6 +156,8 @@ runs:
         INPUT_REQUEST_JSON: ${{ inputs.request_json }}
         INPUT_WORKSPACE_ROOT: ${{ inputs.workspace_root }}
         INPUT_VAULT_DIR: ${{ inputs.vault_dir }}
+        INPUT_VAULT_ENVELOPE_PATH: ${{ inputs.vault_envelope_path }}
+        INPUT_EXPECTED_VAULT_SHA256: ${{ inputs.expected_vault_sha256 }}
         INPUT_PAYLOAD_DIR: ${{ inputs.payload_dir }}
         INPUT_STAGE2_OUT_DIR: ${{ inputs.stage2_out_dir }}
         INPUT_OUT_DIR: ${{ inputs.out_dir }}
@@ -139,6 +171,7 @@ runs:
         INPUT_CLIENT_NAME: ${{ inputs.client_name }}
         INPUT_PRIORITY_CLASS: ${{ inputs.priority_class }}
         INPUT_VERIFIER_RESULT_FILE: ${{ inputs.verifier_result_file }}
+        INPUT_DRY_RUN: ${{ inputs.dry_run }}
       run: |
         set -eu
         if ! command -v node >/dev/null 2>&1; then
