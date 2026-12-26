@@ -114,7 +114,7 @@ services:
   # Optional Forgejo MCP server (ncrmro/gitea-mcp fork: --tools tool:method + UTF-8 default decode).
   # Enable with: docker compose -f compose/compose.yaml --profile mcp up -d
   gitea-mcp:
-    image: git.ncrmro.com/ncrmro/containers/gitea-mcp@sha256:4b599abc5c450a67f1cf18f031fcbaab1e843604fd9ccb13e7dfa9fa132eff60
+    image: git.ncrmro.com/ncrmro/gitea-mcp@sha256:4b599abc5c450a67f1cf18f031fcbaab1e843604fd9ccb13e7dfa9fa132eff60
     profiles: ["mcp"]
     restart: unless-stopped
     user: "65532:65532"

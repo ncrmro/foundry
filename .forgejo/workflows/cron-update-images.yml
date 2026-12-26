@@ -156,10 +156,10 @@ jobs:
             nonroot:nonroot|65532:65532) ;;
             *) echo "ERROR: expected non-root user, got '$img_user'" >&2; exit 1 ;;
           esac
-          ver="$(docker run --rm --network=none "$IMAGE" -version)"
+          ver="$(docker run --rm --network=none "$IMAGE" /app/gitea-mcp -version)"
           test "$ver" = "$SOURCE_REV"
           cid="$(docker run -d --network=none --read-only --tmpfs /tmp:size=32m "$IMAGE" \
-            --transport=http --port=8080 --host=http://127.0.0.1:3000)"
+            /app/gitea-mcp --transport=http --port=8080 --host=http://127.0.0.1:3000)"
           trap 'docker rm -f "$cid" >/dev/null 2>&1 || true' EXIT
           healthy=0
           for _ in 1 2 3 4 5 6 7 8 9 10; do

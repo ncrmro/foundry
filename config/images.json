@@ -130,7 +130,7 @@
         "main"
       ],
       "digest": "sha256:4b599abc5c450a67f1cf18f031fcbaab1e843604fd9ccb13e7dfa9fa132eff60",
-      "pinned_ref": "git.ncrmro.com/ncrmro/containers/gitea-mcp@sha256:4b599abc5c450a67f1cf18f031fcbaab1e843604fd9ccb13e7dfa9fa132eff60"
+      "pinned_ref": "git.ncrmro.com/ncrmro/gitea-mcp@sha256:4b599abc5c450a67f1cf18f031fcbaab1e843604fd9ccb13e7dfa9fa132eff60"
     }
   ]
 }
