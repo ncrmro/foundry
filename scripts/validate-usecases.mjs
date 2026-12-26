@@ -9,6 +9,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { validateAdversarialReviewRequest } from "./validate-adversarial-review.mjs";
 import { validateEvalRequest } from "./validate-eval-request.mjs";
+import { validateJsonSchema } from "./json-schema-2020-12.mjs";
 import { validateMapReducePayload } from "./validate-map-reduce.mjs";
 import { validatePersonaPanelPayload } from "./validate-persona-panel.mjs";
 
@@ -160,44 +161,19 @@ for (const slug of folders) {
     }
   }
 
-  // Validate USC-0022 prd-requirements.json & pull-request.json fixtures against canonical schemas
-  const prdReqPath = path.join(dir, "prd-requirements.json");
-  if (fs.existsSync(prdReqPath)) {
-    const schema = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, "schemas/product/prd-requirements.schema.json"), "utf-8"));
-    const inst = JSON.parse(fs.readFileSync(prdReqPath, "utf-8"));
-    for (const k of schema.required ?? []) {
-      if (!(k in inst)) errors.push(`${slug}/prd-requirements.json: missing required key "${k}"`);
+  // Validate USC-0022 fixtures recursively against canonical Draft 2020-12 JSON Schemas
+  for (const [fixtureFile, schemaRel] of [
+    ["prd-requirements.json", "schemas/product/prd-requirements.schema.json"],
+    ["project.json", "schemas/workshop/project.schema.json"],
+    ["pull-request.json", "schemas/forgejo/pull-request.schema.json"],
+  ]) {
+    const fixturePath = path.join(dir, fixtureFile);
+    if (!fs.existsSync(fixturePath)) continue;
+    const schema = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, schemaRel), "utf-8"));
+    const inst = JSON.parse(fs.readFileSync(fixturePath, "utf-8"));
+    for (const err of validateJsonSchema(inst, schema)) {
+      errors.push(`${slug}/${fixtureFile}: ${err}`);
     }
-    for (const k of Object.keys(inst)) {
-      if (!(k in (schema.properties ?? {}))) errors.push(`${slug}/prd-requirements.json: unknown property "${k}"`);
-    }
-    if (inst.schema_version !== 1) errors.push(`${slug}/prd-requirements.json: schema_version must be 1`);
-  }
-
-  const projPath = path.join(dir, "project.json");
-  if (fs.existsSync(projPath)) {
-    const schema = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, "schemas/workshop/project.schema.json"), "utf-8"));
-    const inst = JSON.parse(fs.readFileSync(projPath, "utf-8"));
-    for (const k of schema.required ?? []) {
-      if (!(k in inst)) errors.push(`${slug}/project.json: missing required key "${k}"`);
-    }
-    for (const k of Object.keys(inst)) {
-      if (!(k in (schema.properties ?? {}))) errors.push(`${slug}/project.json: unknown property "${k}"`);
-    }
-    if (inst.schema_version !== 1) errors.push(`${slug}/project.json: schema_version must be 1`);
-  }
-
-  const prBodyPath = path.join(dir, "pull-request.json");
-  if (fs.existsSync(prBodyPath)) {
-    const schema = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, "schemas/forgejo/pull-request.schema.json"), "utf-8"));
-    const inst = JSON.parse(fs.readFileSync(prBodyPath, "utf-8"));
-    for (const k of schema.required ?? []) {
-      if (!(k in inst)) errors.push(`${slug}/pull-request.json: missing required key "${k}"`);
-    }
-    for (const k of Object.keys(inst)) {
-      if (!(k in (schema.properties ?? {}))) errors.push(`${slug}/pull-request.json: unknown property "${k}"`);
-    }
-    if (inst.schema_version !== 1) errors.push(`${slug}/pull-request.json: schema_version must be 1`);
   }
 }
 
