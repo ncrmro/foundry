@@ -340,3 +340,31 @@ process.stdout.write(JSON.stringify({
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("runAgentCell fails closed when enableSearch=true and data_boundary=restricted without calling search MCP", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "foundry-restricted-search-"));
+  let fetchCalled = false;
+  try {
+    await assert.rejects(
+      () =>
+        runAgentCell({
+          cell: "private-audit",
+          useCase: "security-review",
+          runId: "r-restricted",
+          dataBoundary: "restricted",
+          enableSearch: true,
+          searchQuery: "internal secret codename",
+          ddgMcpUrl: "https://ddg-mcp.example.com/mcp",
+          outDir: tmpDir,
+          fetchImpl: async () => {
+            fetchCalled = true;
+            return new Response("should never execute", { status: 200 });
+          },
+        }),
+      /data_boundary="restricted"/,
+    );
+    assert.equal(fetchCalled, false, "restricted data_boundary must block search before any outbound fetch");
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

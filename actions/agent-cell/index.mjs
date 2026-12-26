@@ -486,6 +486,12 @@ export async function runAgentCell(opts) {
   const dataBoundary = normalizeDataBoundary(opts.dataBoundary);
   const now = new Date().toISOString();
 
+  if (opts.enableSearch && dataBoundary === "restricted") {
+    throw new Error(
+      'External web search (enableSearch=true) is forbidden when data_boundary="restricted" (fail-closed).',
+    );
+  }
+
   if (opts.requireLive && !opts.gatewayUrl) {
     throw new Error("require_live=true but no OPENAI_BASE_URL / OPENAI_API_KEY / AI_GATEWAY_URL is configured.");
   }

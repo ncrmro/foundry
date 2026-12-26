@@ -171,8 +171,9 @@ jobs:
       execution_mode: ${{ steps.prep.outputs.execution_mode }}
       data_boundary: ${{ steps.prep.outputs.data_boundary }}
       egress_allowed: ${{ steps.prep.outputs.egress_allowed }}
-      payload_dir: ${{ steps.prep.outputs.payload_dir }}
-      stage2_out_dir: ${{ steps.prep.outputs.stage2_out_dir }}
+      payload_artifact_name: adversarial-stage2-payload-${{ steps.prep.outputs.run_id }}
+      proposal_artifact_name: adversarial-stage2-proposal-${{ steps.prep.outputs.run_id }}
+      critique_artifact_name: adversarial-stage2-critique-${{ steps.prep.outputs.run_id }}
       manifest_sha256: ${{ steps.prep.outputs.manifest_sha256 }}
     steps:
       - id: prep
@@ -186,42 +187,92 @@ jobs:
           data_boundary: ${{ inputs.data_boundary || '' }}
           execution_mode: ${{ inputs.execution_mode || '' }}
           purpose: ${{ inputs.purpose || '' }}
+      # Transport ONLY the audited, isolated stage2-payload directory across jobs.
+      # Private local-vault (stage1-vault.json) MUST stay strictly on trusted local runner infrastructure.
+      - name: Upload scoped Stage 2 payload artifact
+        if: ${{ env.ACT != 'true' }}
+        uses: https://data.forgejo.org/forgejo/upload-artifact@16871d9e8cfcf27ff31822cac382bbb5450f1e1e
+        with:
+          name: adversarial-stage2-payload-${{ steps.prep.outputs.run_id }}
+          path: ${{ steps.prep.outputs.payload_dir }}
+          compression-level: 0
+          if-no-files-found: error
 
   propose:
     name: "Stage 2a: Isolated Tokenless Proposer"
     needs: [prepare]
     runs-on: ${{ needs.prepare.outputs.egress_allowed == 'true' && (inputs.delegated_runner || inputs.local_runner || vars.CI_RUNNER || 'self-hosted') || (inputs.local_runner || vars.CI_RUNNER || 'self-hosted') }}
     steps:
+      - name: Download scoped Stage 2 payload artifact
+        if: ${{ env.ACT != 'true' }}
+        uses: https://data.forgejo.org/forgejo/download-artifact@d8d0a99033603453ad2255e58720b460a0555e1e
+        with:
+          name: ${{ needs.prepare.outputs.payload_artifact_name }}
+          path: ${{ runner.temp }}/adversarial-${{ needs.prepare.outputs.run_id }}/stage2-payload
       - id: propose
         uses: https://github.com/ncrmro/foundry/actions/adversarial-review@main
+        env:
+          LOCAL_GATEWAY_ALLOWED_HOSTS: ${{ vars.LOCAL_GATEWAY_ALLOWED_HOSTS || '' }}
+          LOCAL_GATEWAY_ALLOWED_MODELS: ${{ vars.LOCAL_GATEWAY_ALLOWED_MODELS || '' }}
         with:
           stage: propose
           run_id: ${{ needs.prepare.outputs.run_id }}
-          payload_dir: ${{ needs.prepare.outputs.payload_dir }}
-          stage2_out_dir: ${{ needs.prepare.outputs.stage2_out_dir }}
+          payload_dir: ${{ env.ACT != 'true' && format('{0}/adversarial-{1}/stage2-payload', runner.temp, needs.prepare.outputs.run_id) || '' }}
+          stage2_out_dir: ${{ env.ACT != 'true' && format('{0}/adversarial-{1}/stage2-output', runner.temp, needs.prepare.outputs.run_id) || '' }}
           expected_manifest_sha256: ${{ needs.prepare.outputs.manifest_sha256 }}
           openai_base_url: ${{ needs.prepare.outputs.egress_allowed == 'true' && (inputs.delegated_gateway_url || vars.DELEGATED_AI_GATEWAY_URL || '') || (needs.prepare.outputs.egress_allowed != 'true' && (inputs.local_gateway_url || vars.LOCAL_AI_GATEWAY_URL || vars.AI_GATEWAY_URL || '') || '') }}
           openai_api_key: ${{ needs.prepare.outputs.egress_allowed == 'true' && secrets.DELEGATED_OPENAI_API_KEY || (needs.prepare.outputs.egress_allowed != 'true' && secrets.LOCAL_OPENAI_API_KEY || '') }}
           client_name: ${{ inputs.client_name || '' }}
           priority_class: ${{ inputs.priority_class || 'actions-medium' }}
+      - name: Upload scoped Stage 2 proposal artifact
+        if: ${{ env.ACT != 'true' }}
+        uses: https://data.forgejo.org/forgejo/upload-artifact@16871d9e8cfcf27ff31822cac382bbb5450f1e1e
+        with:
+          name: ${{ needs.prepare.outputs.proposal_artifact_name }}
+          path: ${{ runner.temp }}/adversarial-${{ needs.prepare.outputs.run_id }}/stage2-output/stage2-proposal.json
+          compression-level: 0
+          if-no-files-found: error
 
   critique:
     name: "Stage 2b: Isolated Tokenless Adversarial Critic"
     needs: [prepare, propose]
     runs-on: ${{ needs.prepare.outputs.egress_allowed == 'true' && (inputs.delegated_runner || inputs.local_runner || vars.CI_RUNNER || 'self-hosted') || (inputs.local_runner || vars.CI_RUNNER || 'self-hosted') }}
     steps:
+      - name: Download scoped Stage 2 payload artifact
+        if: ${{ env.ACT != 'true' }}
+        uses: https://data.forgejo.org/forgejo/download-artifact@d8d0a99033603453ad2255e58720b460a0555e1e
+        with:
+          name: ${{ needs.prepare.outputs.payload_artifact_name }}
+          path: ${{ runner.temp }}/adversarial-${{ needs.prepare.outputs.run_id }}/stage2-payload
+      - name: Download scoped Stage 2 proposal artifact
+        if: ${{ env.ACT != 'true' }}
+        uses: https://data.forgejo.org/forgejo/download-artifact@d8d0a99033603453ad2255e58720b460a0555e1e
+        with:
+          name: ${{ needs.prepare.outputs.proposal_artifact_name }}
+          path: ${{ runner.temp }}/adversarial-${{ needs.prepare.outputs.run_id }}/stage2-output
       - id: critique
         uses: https://github.com/ncrmro/foundry/actions/adversarial-review@main
+        env:
+          LOCAL_GATEWAY_ALLOWED_HOSTS: ${{ vars.LOCAL_GATEWAY_ALLOWED_HOSTS || '' }}
+          LOCAL_GATEWAY_ALLOWED_MODELS: ${{ vars.LOCAL_GATEWAY_ALLOWED_MODELS || '' }}
         with:
           stage: critique
           run_id: ${{ needs.prepare.outputs.run_id }}
-          payload_dir: ${{ needs.prepare.outputs.payload_dir }}
-          stage2_out_dir: ${{ needs.prepare.outputs.stage2_out_dir }}
+          payload_dir: ${{ env.ACT != 'true' && format('{0}/adversarial-{1}/stage2-payload', runner.temp, needs.prepare.outputs.run_id) || '' }}
+          stage2_out_dir: ${{ env.ACT != 'true' && format('{0}/adversarial-{1}/stage2-output', runner.temp, needs.prepare.outputs.run_id) || '' }}
           expected_manifest_sha256: ${{ needs.prepare.outputs.manifest_sha256 }}
           openai_base_url: ${{ needs.prepare.outputs.egress_allowed == 'true' && (inputs.delegated_gateway_url || vars.DELEGATED_AI_GATEWAY_URL || '') || (needs.prepare.outputs.egress_allowed != 'true' && (inputs.local_gateway_url || vars.LOCAL_AI_GATEWAY_URL || vars.AI_GATEWAY_URL || '') || '') }}
           openai_api_key: ${{ needs.prepare.outputs.egress_allowed == 'true' && secrets.DELEGATED_OPENAI_API_KEY || (needs.prepare.outputs.egress_allowed != 'true' && secrets.LOCAL_OPENAI_API_KEY || '') }}
           client_name: ${{ inputs.client_name || '' }}
           priority_class: ${{ inputs.priority_class || 'actions-medium' }}
+      - name: Upload scoped Stage 2 critique artifact
+        if: ${{ env.ACT != 'true' }}
+        uses: https://data.forgejo.org/forgejo/upload-artifact@16871d9e8cfcf27ff31822cac382bbb5450f1e1e
+        with:
+          name: ${{ needs.prepare.outputs.critique_artifact_name }}
+          path: ${{ runner.temp }}/adversarial-${{ needs.prepare.outputs.run_id }}/stage2-output/stage2-critique.json
+          compression-level: 0
+          if-no-files-found: error
 
   adjudicate:
     name: "Stage 3: Local Re-hydrate, Verify & Adjudicate"
@@ -236,12 +287,27 @@ jobs:
       atif_path: ${{ steps.adj.outputs.atif_path }}
       dag_path: ${{ steps.adj.outputs.dag_path }}
     steps:
+      - name: Download scoped Stage 2 proposal artifact
+        if: ${{ env.ACT != 'true' && needs.propose.result == 'success' }}
+        uses: https://data.forgejo.org/forgejo/download-artifact@d8d0a99033603453ad2255e58720b460a0555e1e
+        with:
+          name: ${{ needs.prepare.outputs.proposal_artifact_name }}
+          path: ${{ runner.temp }}/adversarial-${{ needs.prepare.outputs.run_id }}/stage2-output
+      - name: Download scoped Stage 2 critique artifact
+        if: ${{ env.ACT != 'true' && needs.critique.result == 'success' }}
+        uses: https://data.forgejo.org/forgejo/download-artifact@d8d0a99033603453ad2255e58720b460a0555e1e
+        with:
+          name: ${{ needs.prepare.outputs.critique_artifact_name }}
+          path: ${{ runner.temp }}/adversarial-${{ needs.prepare.outputs.run_id }}/stage2-output
       - id: adj
         uses: https://github.com/ncrmro/foundry/actions/adversarial-review@main
+        env:
+          LOCAL_GATEWAY_ALLOWED_HOSTS: ${{ vars.LOCAL_GATEWAY_ALLOWED_HOSTS || '' }}
+          LOCAL_GATEWAY_ALLOWED_MODELS: ${{ vars.LOCAL_GATEWAY_ALLOWED_MODELS || '' }}
         with:
           stage: adjudicate
           run_id: ${{ needs.prepare.outputs.run_id }}
-          stage2_out_dir: ${{ needs.prepare.outputs.stage2_out_dir }}
+          stage2_out_dir: ${{ env.ACT != 'true' && format('{0}/adversarial-{1}/stage2-output', runner.temp, needs.prepare.outputs.run_id) || '' }}
           openai_base_url: ${{ inputs.local_gateway_url || vars.LOCAL_AI_GATEWAY_URL || vars.AI_GATEWAY_URL || '' }}
           openai_api_key: ${{ secrets.LOCAL_OPENAI_API_KEY }}
           client_name: ${{ inputs.client_name || '' }}

@@ -48,31 +48,46 @@ export function validateCellAtif(atif, expectedRunId, expectedCell) {
     throw new Error(`Cell "${expectedCell}" did not succeed (status="${status}").`);
   }
   const isLegacyDryRun = rawVerdict.toUpperCase() === "DRY_RUN";
-  const verdict = isLegacyDryRun ? "needs_review" : normalizeVerdict(rawVerdict);
-  if (!verdict) {
+  const parsedVerdict = isLegacyDryRun ? "needs_review" : normalizeVerdict(rawVerdict);
+  if (!parsedVerdict) {
     throw new Error(`Cell "${expectedCell}" has invalid verdict "${rawVerdict}".`);
   }
-  const mode = String(meta.mode ?? fmExtra.mode ?? "live-pi");
+  const mode = String(meta.mode ?? fmExtra.mode ?? "unknown");
+  const hasLive = typeof meta.live === "boolean" || typeof fmExtra.live === "boolean";
   const live =
     typeof meta.live === "boolean"
       ? meta.live
       : typeof fmExtra.live === "boolean"
         ? fmExtra.live
-        : !isLegacyDryRun && mode !== "offline-dry-run";
-  const schemaValid =
+        : false;
+  const hasSchemaValid = typeof meta.schema_valid === "boolean" || typeof fmExtra.schema_valid === "boolean";
+  const explicitSchemaValid =
     typeof meta.schema_valid === "boolean"
       ? meta.schema_valid
       : typeof fmExtra.schema_valid === "boolean"
         ? fmExtra.schema_valid
-        : true;
-  const score = Number.isFinite(Number(meta.score))
-    ? Number(meta.score)
-    : verdict === "approve"
-      ? 0.85
-      : verdict === "needs_review"
-        ? 0.5
-        : 0.25;
-  const confidence = Number.isFinite(Number(meta.confidence)) ? Number(meta.confidence) : 0.8;
+        : false;
+  const rawScore = meta.score !== undefined ? meta.score : fmExtra.score;
+  const hasScore = typeof rawScore === "number" && Number.isFinite(rawScore) && rawScore >= 0 && rawScore <= 1;
+  const rawConfidence = meta.confidence !== undefined ? meta.confidence : fmExtra.confidence;
+  const hasConfidence =
+    typeof rawConfidence === "number" &&
+    Number.isFinite(rawConfidence) &&
+    rawConfidence >= 0 &&
+    rawConfidence <= 1;
+
+  /** @type {string[]} */
+  const missingEvidence = [];
+  if (!hasLive) missingEvidence.push("live");
+  if (!hasSchemaValid) missingEvidence.push("schema_valid");
+  if (!hasScore) missingEvidence.push("score");
+  if (!hasConfidence) missingEvidence.push("confidence");
+
+  const schemaValid = explicitSchemaValid && missingEvidence.length === 0;
+  const score = hasScore ? rawScore : 0;
+  const confidence = hasConfidence ? rawConfidence : 0;
+  /** @type {"approve" | "reject" | "needs_review" | "error"} */
+  const verdict = !schemaValid && parsedVerdict === "approve" ? "needs_review" : parsedVerdict;
   /** @type {string[]} */
   const observedUrls = Array.isArray(meta.observed_urls) ? meta.observed_urls.map(String) : [];
   /** @type {string[]} */
@@ -81,6 +96,12 @@ export function validateCellAtif(atif, expectedRunId, expectedCell) {
     ? citations.filter((u) => !observedUrls.includes(u))
     : [];
   const findings = normalizeFindings(meta.findings ?? meta.output?.findings);
+  if (missingEvidence.length > 0) {
+    findings.push({
+      severity: "warning",
+      message: `Cell "${expectedCell}" receipt missing or malformed required evidence field(s): ${missingEvidence.join(", ")}; defaulted fail-safe.`,
+    });
+  }
 
   return {
     session_id: String(atif.session_id || ""),

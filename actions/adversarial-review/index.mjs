@@ -402,25 +402,53 @@ export function rehydrateText(input, activeMap = {}, requiredTokens = Object.key
 }
 
 /**
- * Enforce optional LOCAL_GATEWAY_ALLOWED_HOSTS guard in local-only mode to prevent SSRF/exfiltration.
+ * Enforce fail-closed trusted local gateway host AND local model allowlist for local-only /
+ * Stage 3 re-hydrated private inference to prevent SSRF or accidental exfiltration to hosted APIs.
+ * In local-only mode, BOTH a non-empty trusted host allowlist (`LOCAL_GATEWAY_ALLOWED_HOSTS` or
+ * `policy.allowedHosts`) AND a non-empty trusted local model allowlist (`LOCAL_GATEWAY_ALLOWED_MODELS`
+ * or `policy.allowedModels`) MUST be explicitly configured whenever a `gatewayUrl` is used — unset
+ * allowlists fail closed.
+ *
  * @param {string} gatewayUrl
  * @param {string} executionMode
  * @param {NodeJS.ProcessEnv} [env]
+ * @param {{ model?: string, dataBoundary?: string, allowedHosts?: string[], allowedModels?: string[] }} [policy]
  */
-export function assertGatewayHostAllowed(gatewayUrl, executionMode, env = process.env) {
+export function assertGatewayHostAllowed(gatewayUrl, executionMode, env = process.env, policy = {}) {
   if (!gatewayUrl) return;
   const parsed = new URL(gatewayUrl);
-  if (executionMode === "local-only" && env.LOCAL_GATEWAY_ALLOWED_HOSTS) {
-    const allowed = new Set(
-      env.LOCAL_GATEWAY_ALLOWED_HOSTS.split(",")
-        .map((h) => h.trim().toLowerCase())
-        .filter(Boolean)
+  const isLocalOnly = executionMode === "local-only" || policy.dataBoundary === "local-only";
+  if (!isLocalOnly) return;
+
+  const rawHosts = Array.isArray(policy.allowedHosts)
+    ? policy.allowedHosts
+    : String(env.LOCAL_GATEWAY_ALLOWED_HOSTS ?? "").split(",");
+  const allowedHosts = new Set(rawHosts.map((h) => String(h).trim().toLowerCase()).filter(Boolean));
+  if (allowedHosts.size === 0) {
+    throw new Error(
+      "LOCAL_GATEWAY_ALLOWED_HOSTS must be explicitly configured before sending local-only or re-hydrated private inference (fail-closed)."
     );
-    if (!allowed.has(parsed.hostname.toLowerCase()) && !allowed.has(parsed.host.toLowerCase())) {
-      throw new Error(
-        `Gateway host "${parsed.host}" is not in LOCAL_GATEWAY_ALLOWED_HOSTS for local-only execution (fail-closed).`
-      );
-    }
+  }
+  if (!allowedHosts.has(parsed.hostname.toLowerCase()) && !allowedHosts.has(parsed.host.toLowerCase())) {
+    throw new Error(
+      `Gateway host "${parsed.host}" is not in LOCAL_GATEWAY_ALLOWED_HOSTS for local-only execution (fail-closed).`
+    );
+  }
+
+  const rawModels = Array.isArray(policy.allowedModels)
+    ? policy.allowedModels
+    : String(env.LOCAL_GATEWAY_ALLOWED_MODELS ?? "").split(",");
+  const allowedModels = new Set(rawModels.map((m) => String(m).trim()).filter(Boolean));
+  if (allowedModels.size === 0) {
+    throw new Error(
+      "LOCAL_GATEWAY_ALLOWED_MODELS must be explicitly configured before sending local-only or re-hydrated private inference (fail-closed)."
+    );
+  }
+  const model = String(policy.model ?? "").trim();
+  if (!model || !allowedModels.has(model)) {
+    throw new Error(
+      `Model "${model}" is not in LOCAL_GATEWAY_ALLOWED_MODELS for local-only execution (fail-closed).`
+    );
   }
 }
 
@@ -768,12 +796,20 @@ function extractOpaqueTokens(text) {
  *   gatewayToken?: string,
  *   clientName?: string,
  *   priorityClass?: string,
+ *   env?: NodeJS.ProcessEnv,
+ *   localGatewayAllowedHosts?: string[],
+ *   localGatewayAllowedModels?: string[],
  *   fetchImpl?: typeof fetch,
  * }} opts
  */
 export async function runProposeStage(opts) {
   const { bundle, files } = loadStage2Bundle(opts.payloadDir, opts.expectedManifestSha256);
-  assertGatewayHostAllowed(opts.gatewayUrl || "", bundle.execution_mode);
+  assertGatewayHostAllowed(opts.gatewayUrl || "", bundle.execution_mode, opts.env ?? process.env, {
+    model: bundle.models.proposer,
+    dataBoundary: bundle.data_boundary,
+    allowedHosts: opts.localGatewayAllowedHosts,
+    allowedModels: opts.localGatewayAllowedModels,
+  });
 
   const fileContext = files.map((f) => `--- ${f.path} ---\n${f.content}`).join("\n\n");
   const fullPrompt = [
@@ -871,12 +907,20 @@ export async function runProposeStage(opts) {
  *   gatewayToken?: string,
  *   clientName?: string,
  *   priorityClass?: string,
+ *   env?: NodeJS.ProcessEnv,
+ *   localGatewayAllowedHosts?: string[],
+ *   localGatewayAllowedModels?: string[],
  *   fetchImpl?: typeof fetch,
  * }} opts
  */
 export async function runCritiqueStage(opts) {
   const { bundle, files } = loadStage2Bundle(opts.payloadDir, opts.expectedManifestSha256);
-  assertGatewayHostAllowed(opts.gatewayUrl || "", bundle.execution_mode);
+  assertGatewayHostAllowed(opts.gatewayUrl || "", bundle.execution_mode, opts.env ?? process.env, {
+    model: bundle.models.critic,
+    dataBoundary: bundle.data_boundary,
+    allowedHosts: opts.localGatewayAllowedHosts,
+    allowedModels: opts.localGatewayAllowedModels,
+  });
 
   const propPath = path.join(path.resolve(opts.stage2OutDir), "stage2-proposal.json");
   if (!fs.existsSync(propPath)) {
@@ -885,7 +929,7 @@ export async function runCritiqueStage(opts) {
   const proposalDoc = JSON.parse(fs.readFileSync(propPath, "utf-8"));
   const rubricLines = (bundle.rubric ?? []).map((/** @type {any} */ r) => `- ${r.id} (${r.weight}): ${r.label}`).join("\n");
   const fullPrompt = [
-    "You are an independent Stage 2 Adversarial Critic. Return JSON {\"summary\": string, \"findings\": [{\"id\": string, \"severity\": \"blocker\"|\"major\"|\"minor\", \"detail\": string}]} (empty findings array if none).",
+    'You are an independent Stage 2 Adversarial Critic. Return a single JSON object matching {"verdict": "approve"|"reject"|"needs_review"|"error", "score": number (0..1), "confidence": number (0..1), "summary": string, "findings": [{"id": string, "severity": "blocker"|"major"|"minor", "detail": string}]} (empty findings array if none).',
     "Preserve all opaque tokens verbatim.",
     "",
     `Rubric:\n${rubricLines}`,
@@ -905,6 +949,9 @@ export async function runCritiqueStage(opts) {
   const harness = normalizeHarness(bundle.harnesses?.critic);
   let usage = null;
   let mode = "offline-deterministic";
+  let schemaValid = true;
+  /** @type {"approve" | "reject" | "needs_review" | "error"} */
+  let criticVerdict = "needs_review";
   /** @type {Array<{ id: string, severity: string, detail: string }>} */
   let findings = [];
 
@@ -936,14 +983,40 @@ export async function runCritiqueStage(opts) {
       text = res.content;
     }
     const parsed = parseCellJudgment(text);
-    if (Array.isArray(parsed.output?.findings)) {
+    schemaValid = parsed.schemaValid;
+    criticVerdict = parsed.verdict;
+    if (!parsed.schemaValid) {
+      findings = [
+        {
+          id: "critic-schema-invalid",
+          severity: "blocker",
+          detail:
+            "Live Stage 2 critic output failed strict JSON judgment schema validation (verdict, finite score 0..1, finite confidence 0..1, non-empty summary); failing closed.",
+        },
+      ];
+    } else if (Array.isArray(parsed.output?.findings)) {
       findings = parsed.output.findings.map((/** @type {any} */ f, /** @type {number} */ i) => ({
         id: String(f?.id ?? `finding-${i + 1}`),
         severity: String(f?.severity ?? "major"),
-        detail: String(f?.detail ?? f?.summary ?? JSON.stringify(f)),
+        detail: String(f?.detail ?? f?.message ?? f?.summary ?? JSON.stringify(f)),
       }));
-    } else if (parsed.verdict.toUpperCase() === "REJECT") {
-      findings = [{ id: "live-critique", severity: "major", detail: parsed.summary }];
+      if (findings.length === 0 && parsed.verdict !== "approve") {
+        findings = [
+          {
+            id: `live-critique-${parsed.verdict}`,
+            severity: parsed.verdict === "error" ? "blocker" : "major",
+            detail: parsed.summary,
+          },
+        ];
+      }
+    } else if (parsed.verdict !== "approve") {
+      findings = [
+        {
+          id: `live-critique-${parsed.verdict}`,
+          severity: parsed.verdict === "error" ? "blocker" : "major",
+          detail: parsed.summary,
+        },
+      ];
     } else {
       findings = [];
     }
@@ -975,6 +1048,8 @@ export async function runCritiqueStage(opts) {
     run_id: bundle.run_id,
     model,
     mode,
+    schema_valid: schemaValid,
+    verdict: criticVerdict,
     duration_ms: Date.now() - t0,
     risk_count: findings.length,
     findings,
@@ -1001,6 +1076,9 @@ export async function runCritiqueStage(opts) {
  *   gatewayToken?: string,
  *   clientName?: string,
  *   priorityClass?: string,
+ *   env?: NodeJS.ProcessEnv,
+ *   localGatewayAllowedHosts?: string[],
+ *   localGatewayAllowedModels?: string[],
  *   verifierResult?: { passed: boolean, score?: number, summary?: string } | null,
  *   fetchImpl?: typeof fetch,
  * }} opts
@@ -1018,7 +1096,12 @@ export async function runAdjudicateStage(opts) {
   }
   const vault = JSON.parse(fs.readFileSync(vaultPath, "utf-8"));
   const req = vault.request;
-  assertGatewayHostAllowed(opts.gatewayUrl || "", "local-only");
+  assertGatewayHostAllowed(opts.gatewayUrl || "", "local-only", opts.env ?? process.env, {
+    model: req.models.judge,
+    dataBoundary: "local-only",
+    allowedHosts: opts.localGatewayAllowedHosts,
+    allowedModels: opts.localGatewayAllowedModels,
+  });
 
   if (req.verification?.require_live && !opts.gatewayUrl) {
     throw new Error("require_live=true but no self-hosted gateway URL is configured for Stage 3 adjudicate.");
@@ -1028,6 +1111,12 @@ export async function runAdjudicateStage(opts) {
   const missingStage2 = !fs.existsSync(propPath) || !fs.existsSync(critPath);
   const proposalDoc = fs.existsSync(propPath) ? JSON.parse(fs.readFileSync(propPath, "utf-8")) : null;
   const critiqueDoc = fs.existsSync(critPath) ? JSON.parse(fs.readFileSync(critPath, "utf-8")) : null;
+  const critiqueSchemaInvalid =
+    critiqueDoc !== null &&
+    (critiqueDoc.schema_valid === false ||
+      (Boolean(critiqueDoc.mode) &&
+        critiqueDoc.mode !== "offline-deterministic" &&
+        critiqueDoc.schema_valid !== true));
 
   const activeMap = vault.active_token_map ?? {};
   const requiredTokens = Array.isArray(vault.required_tokens) ? vault.required_tokens : Object.keys(activeMap);
@@ -1035,25 +1124,33 @@ export async function runAdjudicateStage(opts) {
   const critRehyd = rehydrateText(critiqueDoc?.critique ?? "MISSING_CRITIQUE", activeMap, requiredTokens);
   const rehydrationFidelity = Number(Math.min(propRehyd.fidelity, critRehyd.fidelity).toFixed(3));
 
-  // Fail closed when a deterministic verifier was declared in the contract but no verifier result was supplied
+  // Fail closed when a deterministic verifier was declared in the contract but no verifier result was supplied,
+  // or when verifierResult.passed is not a strict boolean `true` (never coerce strings like "false").
   const requiredVerifier = req.verification?.deterministic_verifier ?? "none";
   const verifierMissing = requiredVerifier !== "none" && !opts.verifierResult;
-  const verifierPassed = verifierMissing ? false : opts.verifierResult ? Boolean(opts.verifierResult.passed) : true;
+  const verifierHasValidBoolean = opts.verifierResult ? typeof opts.verifierResult.passed === "boolean" : true;
+  const verifierPassed = verifierMissing
+    ? false
+    : opts.verifierResult
+      ? opts.verifierResult.passed === true
+      : true;
   const verifierSummary = verifierMissing
     ? `Required deterministic verifier "${requiredVerifier}" report was not provided (fail-closed).`
-    : opts.verifierResult?.summary ?? "No external deterministic verifier required.";
+    : opts.verifierResult && !verifierHasValidBoolean
+      ? `Deterministic verifier result has non-boolean passed value (${JSON.stringify(opts.verifierResult.passed)}); failing closed.`
+      : opts.verifierResult?.summary ?? "No external deterministic verifier required.";
 
   const effectiveClientName = opts.clientName || (req.purpose === "eval" ? "evals" : "");
   const judgeModel = req.models.judge;
   let adjudicationText = "";
   let judgeUsage = null;
-  /** @type {{ verdict: string, score: number } | null} */
+  /** @type {{ verdict: "approve" | "reject" | "needs_review" | "error", score: number, confidence: number, schemaValid: boolean } | null} */
   let liveJudgeParsed = null;
   const t0 = Date.now();
 
-  if (!missingStage2 && !verifierMissing && opts.gatewayUrl) {
+  if (!missingStage2 && !verifierMissing && !critiqueSchemaInvalid && opts.gatewayUrl) {
     const judgePrompt = [
-      "You are the local Stage 3 Adjudicator. Return JSON {\"verdict\": \"APPROVE\"|\"REJECT\", \"score\": number, \"summary\": string} reconciling the re-hydrated proposal, critique, and deterministic verifier result.",
+      'You are the local Stage 3 Adjudicator. Return a single JSON object matching {"verdict": "approve"|"reject"|"needs_review"|"error", "score": number (0..1), "confidence": number (0..1), "summary": string} reconciling the re-hydrated proposal, critique, and deterministic verifier result.',
       `Prompt: ${req.subject.prompt}`,
       `Re-hydrated Proposal: ${propRehyd.text}`,
       `Re-hydrated Critique: ${critRehyd.text}`,
@@ -1069,13 +1166,29 @@ export async function runAdjudicateStage(opts) {
       fetchImpl: opts.fetchImpl,
     });
     const judged = parseCellJudgment(res.content);
-    adjudicationText = judged.summary;
-    liveJudgeParsed = { verdict: judged.verdict, score: judged.score };
+    liveJudgeParsed = {
+      verdict: judged.verdict,
+      score: judged.score,
+      confidence: judged.confidence,
+      schemaValid: judged.schemaValid,
+    };
+    if (!judged.schemaValid) {
+      adjudicationText =
+        "INCOMPLETE: Live Stage 3 judge output failed strict JSON judgment schema validation (verdict, finite score 0..1, finite confidence 0..1, non-empty summary); failing closed.";
+    } else if (judged.verdict === "error") {
+      adjudicationText = `INCOMPLETE: Live Stage 3 judge returned verdict=error (${judged.summary}).`;
+    } else if (judged.verdict === "needs_review") {
+      adjudicationText = `INCOMPLETE: Live Stage 3 judge returned verdict=needs_review (${judged.summary}).`;
+    } else {
+      adjudicationText = judged.summary;
+    }
     judgeUsage = res.usage;
   } else if (missingStage2) {
     adjudicationText = "INCOMPLETE: One or more Stage 2 artifacts (proposal or critique) were missing; failing closed.";
   } else if (verifierMissing) {
     adjudicationText = `INCOMPLETE: ${verifierSummary}`;
+  } else if (critiqueSchemaInvalid) {
+    adjudicationText = "INCOMPLETE: Stage 2 critic output failed strict JSON judgment schema validation; failing closed.";
   } else if (rehydrationFidelity < 1.0) {
     adjudicationText = `REJECT: Stage 3 re-hydration fidelity=${rehydrationFidelity} < 1.0 (missing tokens: ${Array.from(new Set([...propRehyd.missingTokens, ...critRehyd.missingTokens])).join(", ")}).`;
   } else if (!verifierPassed) {
@@ -1086,24 +1199,46 @@ export async function runAdjudicateStage(opts) {
 
   const minScore = typeof req.verification?.min_score === "number" ? req.verification.min_score : 0.75;
   let score =
-    missingStage2 || verifierMissing
+    missingStage2 || verifierMissing || critiqueSchemaInvalid
       ? 0.0
       : !verifierPassed
         ? 0.25
         : liveJudgeParsed
-          ? liveJudgeParsed.score
+          ? !liveJudgeParsed.schemaValid || liveJudgeParsed.verdict === "error"
+            ? 0.0
+            : liveJudgeParsed.score
           : (opts.verifierResult?.score ?? 0.9);
   if (rehydrationFidelity < 1.0) score = Math.min(score, 0.4);
   score = Number(Math.max(0, Math.min(1, score)).toFixed(3));
 
   /** @type {"APPROVE" | "REVISE_APPLIED" | "REJECT" | "INCOMPLETE"} */
-  let verdict = "REVISE_APPLIED";
-  if (missingStage2 || verifierMissing) {
+  let verdict = "INCOMPLETE";
+  if (missingStage2 || verifierMissing || critiqueSchemaInvalid) {
     verdict = "INCOMPLETE";
-  } else if (!verifierPassed || rehydrationFidelity < 1.0 || score < minScore || liveJudgeParsed?.verdict.toUpperCase() === "REJECT") {
+  } else if (!verifierPassed || rehydrationFidelity < 1.0) {
+    verdict = "REJECT";
+  } else if (liveJudgeParsed) {
+    if (
+      !liveJudgeParsed.schemaValid ||
+      liveJudgeParsed.verdict === "error" ||
+      liveJudgeParsed.verdict === "needs_review"
+    ) {
+      verdict = "INCOMPLETE";
+    } else if (liveJudgeParsed.verdict === "reject" || score < minScore) {
+      verdict = "REJECT";
+    } else if (liveJudgeParsed.verdict === "approve") {
+      verdict = (critiqueDoc?.risk_count ?? 0) === 0 ? "APPROVE" : "REVISE_APPLIED";
+    } else {
+      verdict = "INCOMPLETE";
+    }
+  } else if (score < minScore) {
     verdict = "REJECT";
   } else if ((critiqueDoc?.risk_count ?? 0) === 0) {
-    verdict = "APPROVE";
+    verdict = "INCOMPLETE";
+    adjudicationText =
+      "INCOMPLETE: Offline dry-run without a live Stage 3 judge cannot emit APPROVE (risk_count=0); failing closed.";
+  } else {
+    verdict = "REVISE_APPLIED";
   }
 
   // Stage 3 artifacts embed private subject.prompt and/or re-hydrated literals -> mark local-only whenever private data was merged!
@@ -1388,6 +1523,7 @@ export async function runCli(env = process.env) {
       gatewayToken,
       clientName: env.INPUT_CLIENT_NAME || "",
       priorityClass: env.INPUT_PRIORITY_CLASS || "actions-medium",
+      env,
     });
     console.log(`OK [propose]: run_id=${prop.run_id} model=${prop.model} mode=${prop.mode}`);
   }
@@ -1401,6 +1537,7 @@ export async function runCli(env = process.env) {
       gatewayToken,
       clientName: env.INPUT_CLIENT_NAME || "",
       priorityClass: env.INPUT_PRIORITY_CLASS || "actions-medium",
+      env,
     });
     console.log(`OK [critique]: run_id=${crit.run_id} model=${crit.model} risks=${crit.risk_count}`);
   }
@@ -1422,6 +1559,7 @@ export async function runCli(env = process.env) {
       gatewayToken,
       clientName: env.INPUT_CLIENT_NAME || "",
       priorityClass: env.INPUT_PRIORITY_CLASS || "actions-medium",
+      env,
       verifierResult,
     });
     outputs.verdict = adj.result.verdict;

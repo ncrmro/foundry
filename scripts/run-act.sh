@@ -160,7 +160,12 @@ elif grep -qE 'uses: (ncrmro/foundry/\.forgejo/workflows/map-reduce\.yaml@main|\
 elif grep -qE 'uses: https://github.com/|enable-openid-connect:' "$WORKFLOW_FILE"; then
   mkdir -p ".act-out/.workflows"
   ACT_WORKFLOW_FILE=".act-out/.workflows/$(basename "$WORKFLOW_FILE")"
-  sed -e 's|uses: https://github.com/|uses: |g' -e '/^[[:space:]]*enable-openid-connect:/d' "$WORKFLOW_FILE" > "$ACT_WORKFLOW_FILE"
+  sed \
+    -e 's|uses: https://github.com/|uses: |g' \
+    -e '/^[[:space:]]*enable-openid-connect:/d' \
+    -e '/^      - name: Upload .* artifact$/,/^          if-no-files-found: error$/d' \
+    -e '/^      - name: Download .* artifact$/,/^          path: /d' \
+    "$WORKFLOW_FILE" > "$ACT_WORKFLOW_FILE"
 fi
 
 "${ACT_CMD[@]}" "$EVENT_NAME" \

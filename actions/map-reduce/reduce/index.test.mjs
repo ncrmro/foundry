@@ -7,8 +7,9 @@ import { validateMapReduceConclusion } from "../../../scripts/validate-agent-sch
 import { runAgentCell } from "../../agent-cell/index.mjs";
 import { aggregateJudgeScores, reduceMapReduce, validateCellAtif } from "./index.mjs";
 
-/** @param {{ runId: string, cell: string, verdict: string, score?: number, live?: boolean, schemaValid?: boolean, searchEnabled?: boolean, observedUrls?: string[], citations?: string[] }} opts */
+/** @param {{ runId: string, cell: string, verdict: string, score?: number, confidence?: number, live?: boolean, schemaValid?: boolean, omitLive?: boolean, omitSchemaValid?: boolean, omitScore?: boolean, omitConfidence?: boolean, searchEnabled?: boolean, observedUrls?: string[], citations?: string[] }} opts */
 function makeCellAtif(opts) {
+  const effectiveLive = opts.omitLive ? undefined : (opts.live ?? true);
   return {
     schema_version: "ATIF-v1.8",
     session_id: `cell-${opts.runId}-${opts.cell}`,
@@ -23,13 +24,13 @@ function makeCellAtif(opts) {
         extra: {
           run_id: opts.runId,
           cell: opts.cell,
-          mode: opts.live === false ? "offline-dry-run" : "live-pi",
+          mode: effectiveLive === false ? "offline-dry-run" : "live-pi",
           status: "ok",
           verdict: opts.verdict,
-          ...(opts.live !== undefined ? { live: opts.live } : {}),
-          schema_valid: opts.schemaValid ?? true,
-          score: opts.score ?? 0.85,
-          confidence: 0.9,
+          ...(effectiveLive !== undefined ? { live: effectiveLive } : {}),
+          ...(opts.omitSchemaValid ? {} : { schema_valid: opts.schemaValid ?? true }),
+          ...(opts.omitScore ? {} : { score: opts.score ?? 0.85 }),
+          ...(opts.omitConfidence ? {} : { confidence: opts.confidence ?? 0.9 }),
           observed_urls: opts.observedUrls ?? [],
           citations: opts.citations ?? [],
         },
@@ -51,14 +52,99 @@ test("validateCellAtif enforces ATIF-v1.8 schema, run_id, cell identity, and nor
   assert.equal(parsed.score, 0.9);
   assert.equal(parsed.verdict, "approve");
   assert.equal(parsed.live, true);
+  assert.equal(parsed.schema_valid, true);
+  assert.equal(parsed.complete, true);
 
-  const legacyDry = validateCellAtif(makeCellAtif({ runId: "r1", cell: "a", verdict: "DRY_RUN", live: undefined }), "r1", "a");
+  const legacyDry = validateCellAtif(makeCellAtif({ runId: "r1", cell: "a", verdict: "DRY_RUN", omitLive: true }), "r1", "a");
   assert.equal(legacyDry.verdict, "needs_review");
   assert.equal(legacyDry.live, false);
+  assert.equal(legacyDry.schema_valid, false);
+  assert.equal(legacyDry.complete, false);
 
   assert.throws(() => validateCellAtif({ ...valid, schema_version: "bad" }, "r1", "a"), /ATIF-v1\.8/);
   assert.throws(() => validateCellAtif(makeCellAtif({ runId: "other", cell: "a", verdict: "approve" }), "r1", "a"), /run_id mismatch/);
   assert.throws(() => validateCellAtif(makeCellAtif({ runId: "r1", cell: "b", verdict: "approve" }), "r1", "a"), /identity mismatch/);
+});
+
+test("validateCellAtif and reduceMapReduce fail safe on missing/malformed live, schema_valid, score, or confidence (never fabricating defaults)", async () => {
+  // Missing live -> live=false, schema_valid=false, complete=false, verdict downgraded to needs_review
+  const missingLive = validateCellAtif(makeCellAtif({ runId: "r1", cell: "a", verdict: "approve", omitLive: true }), "r1", "a");
+  assert.equal(missingLive.live, false);
+  assert.equal(missingLive.schema_valid, false);
+  assert.equal(missingLive.complete, false);
+  assert.equal(missingLive.verdict, "needs_review");
+
+  // Missing schema_valid -> schema_valid=false, complete=false, verdict downgraded to needs_review
+  const missingSchema = validateCellAtif(
+    makeCellAtif({ runId: "r1", cell: "a", verdict: "approve", omitSchemaValid: true }),
+    "r1",
+    "a",
+  );
+  assert.equal(missingSchema.schema_valid, false);
+  assert.equal(missingSchema.complete, false);
+  assert.equal(missingSchema.verdict, "needs_review");
+
+  // Missing score -> never fabricates 0.85; fails safe to score=0, schema_valid=false, verdict=needs_review
+  const missingScore = validateCellAtif(makeCellAtif({ runId: "r1", cell: "a", verdict: "approve", omitScore: true }), "r1", "a");
+  assert.equal(missingScore.score, 0);
+  assert.equal(missingScore.schema_valid, false);
+  assert.equal(missingScore.complete, false);
+  assert.equal(missingScore.verdict, "needs_review");
+
+  // Malformed string/out-of-range score and missing confidence -> never fabricates 0.85/0.8
+  const badScore = validateCellAtif(
+    makeCellAtif({ runId: "r1", cell: "a", verdict: "approve", score: /** @type {any} */ ("0.95"), omitConfidence: true }),
+    "r1",
+    "a",
+  );
+  assert.equal(badScore.score, 0);
+  assert.equal(badScore.confidence, 0);
+  assert.equal(badScore.schema_valid, false);
+  assert.equal(badScore.complete, false);
+  assert.equal(badScore.verdict, "needs_review");
+
+  // Production reduction with missing receipt evidence fails safe (never approves, complete=false, requireLive rejects missing live)
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "foundry-reduce-missing-ev-"));
+  try {
+    const runId = "r-missing";
+    const cellsDir = path.join(tmpDir, runId, "cells");
+    fs.mkdirSync(cellsDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(cellsDir, "cell-a.atif.json"),
+      JSON.stringify(makeCellAtif({ runId, cell: "a", verdict: "approve", omitScore: true, omitSchemaValid: true })),
+    );
+    const res = await reduceMapReduce({
+      items: ["a"],
+      useCase: "security-review",
+      runId,
+      transport: "shared-disk",
+      outDir: tmpDir,
+    });
+    assert.equal(res.verdict, "needs_review");
+    assert.equal(res.complete, false);
+    assert.equal(res.stats.mean_score, 0);
+    assert.equal(res.stats.schema_invalid_cells, 1);
+    assert.deepEqual(validateMapReduceConclusion(res.conclusion), []);
+
+    fs.writeFileSync(
+      path.join(cellsDir, "cell-a.atif.json"),
+      JSON.stringify(makeCellAtif({ runId, cell: "a", verdict: "approve", omitLive: true })),
+    );
+    await assert.rejects(
+      () =>
+        reduceMapReduce({
+          items: ["a"],
+          useCase: "security-review",
+          runId,
+          transport: "shared-disk",
+          requireLive: true,
+          outDir: tmpDir,
+        }),
+      /require_live=true rejected/,
+    );
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });
 
 test("aggregateJudgeScores enforces explicit reject veto and escalates disagreement, schema-invalid cells, and ungrounded URLs to needs_review", () => {

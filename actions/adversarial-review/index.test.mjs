@@ -5,6 +5,7 @@ import path from "node:path";
 import test from "node:test";
 import { validateAtifLeaf, validateDagV1 } from "../../scripts/validate-atif.mjs";
 import {
+  assertGatewayHostAllowed,
   loadStage2Bundle,
   rehydrateText,
   runAdjudicateStage,
@@ -329,6 +330,309 @@ test("security hardening: blocks rubric leaks, symlink parent escapes, monotonic
   } finally {
     fs.rmSync(ws, { recursive: true, force: true });
     fs.rmSync(outside, { recursive: true, force: true });
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("strict live critic/judge contracts, string 'false' verifier rejection, offline dry-run non-approval, and local-only fail-closed gateway enforcement", async () => {
+  const ws = fs.mkdtempSync(path.join(os.tmpdir(), "adv-live-ws-"));
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "adv-live-run-"));
+
+  /** @param {string} content @param {{ capturedPrompts?: string[] }} [spy] */
+  const makeGatewayFetch = (content, spy) => async (_url, init) => {
+    if (spy?.capturedPrompts && typeof init?.body === "string") {
+      const body = JSON.parse(init.body);
+      spy.capturedPrompts.push(String(body?.messages?.[0]?.content ?? ""));
+    }
+    return new Response(
+      JSON.stringify({
+        choices: [{ message: { content } }],
+        usage: { prompt_tokens: 42, completion_tokens: 18 },
+      }),
+      { status: 200, headers: { "content-type": "application/json" } },
+    );
+  };
+
+  try {
+    fs.writeFileSync(path.join(ws, "spec.json"), JSON.stringify({ inner_mm: [88, 56, 46] }));
+
+    // 1. Fail-closed local-only gateway host + model allowlist (unset env MUST throw, never skip!)
+    assert.throws(
+      () => assertGatewayHostAllowed("https://ai-gateway.internal/v1", "local-only", {}, { model: "local-qwen" }),
+      /LOCAL_GATEWAY_ALLOWED_HOSTS must be explicitly configured/,
+    );
+    assert.throws(
+      () =>
+        assertGatewayHostAllowed(
+          "https://api.openai.com/v1",
+          "local-only",
+          { LOCAL_GATEWAY_ALLOWED_HOSTS: "ai-gateway.internal", LOCAL_GATEWAY_ALLOWED_MODELS: "local-qwen" },
+          { model: "local-qwen" },
+        ),
+      /not in LOCAL_GATEWAY_ALLOWED_HOSTS/,
+    );
+    assert.throws(
+      () =>
+        assertGatewayHostAllowed(
+          "https://ai-gateway.internal/v1",
+          "local-only",
+          { LOCAL_GATEWAY_ALLOWED_HOSTS: "ai-gateway.internal" },
+          { model: "local-qwen" },
+        ),
+      /LOCAL_GATEWAY_ALLOWED_MODELS must be explicitly configured/,
+    );
+    assert.throws(
+      () =>
+        assertGatewayHostAllowed(
+          "https://ai-gateway.internal/v1",
+          "local-only",
+          { LOCAL_GATEWAY_ALLOWED_HOSTS: "ai-gateway.internal", LOCAL_GATEWAY_ALLOWED_MODELS: "local-qwen" },
+          { model: "hosted-frontier-leak" },
+        ),
+      /not in LOCAL_GATEWAY_ALLOWED_MODELS/,
+    );
+    assert.doesNotThrow(() =>
+      assertGatewayHostAllowed(
+        "https://ai-gateway.internal/v1",
+        "local-only",
+        { LOCAL_GATEWAY_ALLOWED_HOSTS: "ai-gateway.internal", LOCAL_GATEWAY_ALLOWED_MODELS: "local-qwen" },
+        { model: "local-qwen" },
+      ),
+    );
+
+    const localReq = {
+      schema_version: "adversarial-review-v1",
+      run_id: "live-strict-01",
+      use_case: "blind-enclosure-cad",
+      data_boundary: "local-only",
+      execution_mode: "local-only",
+      purpose: "usage",
+      subject: {
+        prompt: "Design a reversible enclosure matching spec.json with explicit tolerances.",
+        workspace_files: ["spec.json"],
+      },
+      models: {
+        proposer: "local-proposer",
+        critic: "local-critic",
+        judge: "local-judge",
+        proposer_harness: "http",
+        critic_harness: "http",
+        judge_harness: "http",
+      },
+      verification: { require_live: false, min_score: 0.75, fail_closed_on_leak: true },
+    };
+
+    const prep = runPrepareStage({
+      request: localReq,
+      workspaceRoot: ws,
+      vaultDir: path.join(tmp, "local-vault"),
+      payloadDir: path.join(tmp, "stage2-payload"),
+      stage2OutDir: path.join(tmp, "stage2-output"),
+    });
+
+    const trustedLocalEnv = {
+      LOCAL_GATEWAY_ALLOWED_HOSTS: "ai-gateway.local",
+      LOCAL_GATEWAY_ALLOWED_MODELS: "local-proposer,local-critic,local-judge",
+    };
+
+    // Propose MUST fail closed when local allowlists are unset
+    await assert.rejects(
+      () =>
+        runProposeStage({
+          payloadDir: prep.payloadDir,
+          stage2OutDir: prep.stage2OutDir,
+          expectedManifestSha256: prep.manifestSha256,
+          gatewayUrl: "https://ai-gateway.local/v1",
+          env: {},
+          fetchImpl: makeGatewayFetch("Proposal body."),
+        }),
+      /LOCAL_GATEWAY_ALLOWED_HOSTS/,
+    );
+
+    // Propose succeeds with explicit trusted local host + model allowlist
+    await runProposeStage({
+      payloadDir: prep.payloadDir,
+      stage2OutDir: prep.stage2OutDir,
+      expectedManifestSha256: prep.manifestSha256,
+      gatewayUrl: "https://ai-gateway.local/v1",
+      env: trustedLocalEnv,
+      fetchImpl: makeGatewayFetch("Clean reversible enclosure proposal grounded in spec.json."),
+    });
+
+    // 2. Malformed/schema-invalid live critic reply MUST emit fail-closed finding & force Stage 3 INCOMPLETE
+    const criticPrompts = [];
+    const badCrit = await runCritiqueStage({
+      payloadDir: prep.payloadDir,
+      stage2OutDir: prep.stage2OutDir,
+      expectedManifestSha256: prep.manifestSha256,
+      gatewayUrl: "https://ai-gateway.local/v1",
+      env: trustedLocalEnv,
+      fetchImpl: makeGatewayFetch("Looks fine, no issues found!", { capturedPrompts: criticPrompts }),
+    });
+    assert.match(criticPrompts[0], /"verdict".*"score".*"confidence".*"summary".*"findings"/);
+    assert.equal(badCrit.schema_valid, false);
+    assert.equal(badCrit.risk_count, 1);
+    assert.equal(badCrit.findings[0].id, "critic-schema-invalid");
+    assert.equal(badCrit.findings[0].severity, "blocker");
+
+    let judgeCalledOnBadCrit = false;
+    const adjBadCrit = await runAdjudicateStage({
+      vaultDir: prep.vaultDir,
+      stage2OutDir: prep.stage2OutDir,
+      outDir: path.join(tmp, "out-bad-crit"),
+      gatewayUrl: "https://ai-gateway.local/v1",
+      env: trustedLocalEnv,
+      fetchImpl: async () => {
+        judgeCalledOnBadCrit = true;
+        return new Response(
+          JSON.stringify({
+            choices: [{ message: { content: JSON.stringify({ verdict: "approve", score: 0.99, confidence: 0.99, summary: "Should not run" }) } }],
+          }),
+          { status: 200 },
+        );
+      },
+    });
+    assert.equal(adjBadCrit.result.verdict, "INCOMPLETE");
+    assert.equal(adjBadCrit.result.score, 0);
+    assert.equal(judgeCalledOnBadCrit, false, "Stage 3 must fail closed on schema-invalid critic without approving");
+
+    // 3. Valid live critic returning zero findings (`approve`)
+    const goodCrit = await runCritiqueStage({
+      payloadDir: prep.payloadDir,
+      stage2OutDir: prep.stage2OutDir,
+      expectedManifestSha256: prep.manifestSha256,
+      gatewayUrl: "https://ai-gateway.local/v1",
+      env: trustedLocalEnv,
+      fetchImpl: makeGatewayFetch(
+        JSON.stringify({
+          verdict: "approve",
+          score: 0.94,
+          confidence: 0.92,
+          summary: "No mechanical or tolerance blockers found.",
+          findings: [],
+        }),
+      ),
+    });
+    assert.equal(goodCrit.schema_valid, true);
+    assert.equal(goodCrit.risk_count, 0);
+    assert.deepEqual(goodCrit.findings, []);
+
+    // Offline dry-run with risk_count=0 MUST NEVER emit APPROVE
+    const offlineZeroRisk = await runAdjudicateStage({
+      vaultDir: prep.vaultDir,
+      stage2OutDir: prep.stage2OutDir,
+      outDir: path.join(tmp, "out-offline-zero"),
+    });
+    assert.equal(offlineZeroRisk.result.verdict, "INCOMPLETE");
+
+    // Stage 3 adjudicate MUST fail closed when local allowlists are unset
+    await assert.rejects(
+      () =>
+        runAdjudicateStage({
+          vaultDir: prep.vaultDir,
+          stage2OutDir: prep.stage2OutDir,
+          outDir: path.join(tmp, "out-no-env"),
+          gatewayUrl: "https://ai-gateway.local/v1",
+          env: {},
+          fetchImpl: makeGatewayFetch(
+            JSON.stringify({ verdict: "approve", score: 0.95, confidence: 0.95, summary: "Blocked by missing allowlist." }),
+          ),
+        }),
+      /LOCAL_GATEWAY_ALLOWED_HOSTS/,
+    );
+
+    // 4. Live judge APPROVE with valid confidence -> APPROVE (and verify prompt includes `confidence`)
+    const judgePrompts = [];
+    const adjApprove = await runAdjudicateStage({
+      vaultDir: prep.vaultDir,
+      stage2OutDir: prep.stage2OutDir,
+      outDir: path.join(tmp, "out-approve"),
+      gatewayUrl: "https://ai-gateway.local/v1",
+      env: trustedLocalEnv,
+      verifierResult: { passed: true, score: 0.96, summary: "Strict boolean verifier passed." },
+      fetchImpl: makeGatewayFetch(
+        JSON.stringify({ verdict: "approve", score: 0.93, confidence: 0.91, summary: "Verified and approved." }),
+        { capturedPrompts: judgePrompts },
+      ),
+    });
+    assert.match(judgePrompts[0], /"confidence"/);
+    assert.equal(adjApprove.result.verdict, "APPROVE");
+    assert.equal(adjApprove.result.score, 0.93);
+    assert.equal(adjApprove.result.stages.verifier_pass, true);
+
+    // 5. Live judge REJECT -> REJECT even with high score
+    const adjReject = await runAdjudicateStage({
+      vaultDir: prep.vaultDir,
+      stage2OutDir: prep.stage2OutDir,
+      outDir: path.join(tmp, "out-reject"),
+      gatewayUrl: "https://ai-gateway.local/v1",
+      env: trustedLocalEnv,
+      fetchImpl: makeGatewayFetch(
+        JSON.stringify({ verdict: "reject", score: 0.9, confidence: 0.9, summary: "Explicit judge reject." }),
+      ),
+    });
+    assert.equal(adjReject.result.verdict, "REJECT");
+
+    // 6. Live judge high-scoring `needs_review` -> INCOMPLETE (never approves!)
+    const adjNeedsReview = await runAdjudicateStage({
+      vaultDir: prep.vaultDir,
+      stage2OutDir: prep.stage2OutDir,
+      outDir: path.join(tmp, "out-needs-review"),
+      gatewayUrl: "https://ai-gateway.local/v1",
+      env: trustedLocalEnv,
+      fetchImpl: makeGatewayFetch(
+        JSON.stringify({ verdict: "needs_review", score: 0.95, confidence: 0.9, summary: "Requires human check." }),
+      ),
+    });
+    assert.equal(adjNeedsReview.result.verdict, "INCOMPLETE");
+
+    // 7. Live judge high-scoring `error` -> INCOMPLETE with score=0 (never approves!)
+    const adjError = await runAdjudicateStage({
+      vaultDir: prep.vaultDir,
+      stage2OutDir: prep.stage2OutDir,
+      outDir: path.join(tmp, "out-error"),
+      gatewayUrl: "https://ai-gateway.local/v1",
+      env: trustedLocalEnv,
+      fetchImpl: makeGatewayFetch(
+        JSON.stringify({ verdict: "error", score: 0.99, confidence: 0.9, summary: "Internal judge error." }),
+      ),
+    });
+    assert.equal(adjError.result.verdict, "INCOMPLETE");
+    assert.equal(adjError.result.score, 0);
+
+    // 8. Live judge missing required `confidence` -> schema-invalid -> INCOMPLETE with score=0 (never approves!)
+    const adjMissingConf = await runAdjudicateStage({
+      vaultDir: prep.vaultDir,
+      stage2OutDir: prep.stage2OutDir,
+      outDir: path.join(tmp, "out-missing-conf"),
+      gatewayUrl: "https://ai-gateway.local/v1",
+      env: trustedLocalEnv,
+      fetchImpl: makeGatewayFetch(
+        JSON.stringify({ verdict: "approve", score: 0.95, summary: "Missing required confidence field." }),
+      ),
+    });
+    assert.equal(adjMissingConf.result.verdict, "INCOMPLETE");
+    assert.equal(adjMissingConf.result.score, 0);
+
+    // 9. String "false" (and "true") verifier passed value MUST fail closed to REJECT with verifier_pass=false
+    for (const nonBoolPassed of ["false", "true"]) {
+      const adjStrVerifier = await runAdjudicateStage({
+        vaultDir: prep.vaultDir,
+        stage2OutDir: prep.stage2OutDir,
+        outDir: path.join(tmp, `out-str-verifier-${nonBoolPassed}`),
+        gatewayUrl: "https://ai-gateway.local/v1",
+        env: trustedLocalEnv,
+        verifierResult: /** @type {any} */ ({ passed: nonBoolPassed, score: 0.99, summary: `String ${nonBoolPassed}` }),
+        fetchImpl: makeGatewayFetch(
+          JSON.stringify({ verdict: "approve", score: 0.95, confidence: 0.95, summary: "Judge tried to approve." }),
+        ),
+      });
+      assert.equal(adjStrVerifier.result.verdict, "REJECT", `String passed="${nonBoolPassed}" must be rejected`);
+      assert.equal(adjStrVerifier.result.stages.verifier_pass, false);
+      assert.equal(adjStrVerifier.result.score, 0.25);
+    }
+  } finally {
+    fs.rmSync(ws, { recursive: true, force: true });
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
