@@ -152,9 +152,10 @@ export function planMapReduce(opts) {
 /**
  * Resolve map items either from an explicit `itemsRaw` JSON array or by running a planner agent
  * via `pi` CLI when `planPrompt` is provided with empty `itemsRaw`.
- * @param {{ itemsRaw?: string, planPrompt?: string, useCase?: string, target?: string, maxItems?: number, maxParallel?: number | string, dataBoundary?: string, model?: string, piThinking?: string, piBin?: string, clientName?: string, requireLive?: boolean, gatewayUrl?: string, gatewayToken?: string, gatewayOidcAudience?: string, repository?: string, runId?: string, transport?: string, s3PrefixOverride?: string, artifactUrl?: string, hasS3Creds?: boolean, fetchImpl?: typeof fetch }} opts
+ * @param {{ itemsRaw?: string, planPrompt?: string, useCase?: string, target?: string, maxItems?: number, maxParallel?: number | string, dataBoundary?: string, model?: string, piThinking?: string, piBin?: string, timeoutMs?: number, clientName?: string, requireLive?: boolean, gatewayUrl?: string, gatewayToken?: string, gatewayOidcAudience?: string, repository?: string, runId?: string, transport?: string, s3PrefixOverride?: string, artifactUrl?: string, hasS3Creds?: boolean, fetchImpl?: typeof fetch }} opts
+ * @param {typeof runPiCell} [runCell]
  */
-export async function resolveMapReducePlan(opts) {
+export async function resolveMapReducePlan(opts, runCell = runPiCell) {
   let itemsRaw = String(opts.itemsRaw ?? "").trim();
   const planPrompt = String(opts.planPrompt ?? "").trim();
   let plannedBy = "static";
@@ -179,7 +180,8 @@ export async function resolveMapReducePlan(opts) {
         .filter(Boolean)
         .join("\n\n");
 
-      const res = await runPiCell({
+      const res = await runCell({
+        timeoutMs: opts.timeoutMs ?? 600_000,
         gatewayUrl: opts.gatewayUrl,
         token: opts.gatewayToken,
         oidcAudience: opts.gatewayOidcAudience,

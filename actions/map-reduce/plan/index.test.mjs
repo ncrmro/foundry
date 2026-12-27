@@ -94,3 +94,15 @@ process.stdout.write('["durability","throughput","cost-model"]');
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("resolveMapReducePlan forwards the default and custom Pi timeouts", async () => {
+  const timeouts = [];
+  const runCell = async ({ timeoutMs }) => {
+    timeouts.push(timeoutMs);
+    return { content: '["durability","throughput"]' };
+  };
+  const opts = { planPrompt: "Plan a review", gatewayUrl: "https://example.com" };
+  await resolveMapReducePlan(opts, runCell);
+  await resolveMapReducePlan({ ...opts, timeoutMs: 45_000 }, runCell);
+  assert.deepEqual(timeouts, [600_000, 45_000]);
+});
