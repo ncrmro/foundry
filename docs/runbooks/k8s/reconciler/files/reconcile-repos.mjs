@@ -11,7 +11,19 @@
 
 import fs from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
+
+/**
+ * Standardize `runs-on: ${{ vars.CI_RUNNER || '...' }}` expressions in workflow YAML
+ * to `runs-on: ${{ vars.CI_RUNNER }}` by stripping hardcoded string fallback defaults.
+ */
+export function standardizeCiRunnerRunsOn(content) {
+  return content.replace(
+    /(\bruns-on:\s*['"]?\$\{\{\s*vars\.CI_RUNNER)\s*\|\|\s*(?:'[^']*'|"[^"]*")(\s*\}\}['"]?)/g,
+    "$1$2"
+  );
+}
 
 function parseScalar(raw) {
   const s = raw.trim();
@@ -231,7 +243,7 @@ function applyLayer(base, layer) {
   return merged;
 }
 
-function mergeSpec(defaults, repo, profiles = {}) {
+export function mergeSpec(defaults, repo, profiles = {}) {
   const profileName = repo.profile ?? defaults.profile ?? null;
   let profile = null;
   if (profileName) {
@@ -257,7 +269,7 @@ function listsEqual(a, b) {
   return na.length === nb.length && na.every((v, i) => v === nb[i]);
 }
 
-async function reconcileRepo(baseUrl, token, spec, currentUser, mode, specDir) {
+export async function reconcileRepo(baseUrl, token, spec, currentUser, mode, specDir) {
   const { owner, name } = spec;
   const rp = `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}`;
   const defaultBranch = spec.default_branch ?? "main";
@@ -467,10 +479,11 @@ async function reconcileRepo(baseUrl, token, spec, currentUser, mode, specDir) {
     }
   }
 
-  // 6. Pinned workflow SHAs (audit & open/update a single PR advancing stale or @main refs)
+  // 6. Workflow file reconciliation (pinned workflow SHAs + runs-on vars.CI_RUNNER standardization)
   const pinnedWorkflows = spec.pinned_workflows ?? {};
   const pinnedEntries = Object.entries(pinnedWorkflows).filter(([, sha]) => typeof sha === "string" && sha.trim());
-  if (pinnedEntries.length > 0) {
+  const standardizeCiRunner = Boolean(spec.standardize_ci_runner || spec.reconcile_workflow_files);
+  if (pinnedEntries.length > 0 || standardizeCiRunner) {
     const wfEntries = await api(
       baseUrl,
       token,
@@ -497,6 +510,8 @@ async function reconcileRepo(baseUrl, token, spec, currentUser, mode, specDir) {
       if (!fileObj?.content) continue;
       const original = Buffer.from(fileObj.content.replace(/\s+/g, ""), "base64").toString("utf8");
       let updated = original;
+      let hasPinDrift = false;
+      let hasRunnerDrift = false;
       for (const [wfRef, rawSha] of pinnedEntries) {
         const wantSha = rawSha.trim();
         const escapedRef = wfRef.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -508,11 +523,26 @@ async function reconcileRepo(baseUrl, token, spec, currentUser, mode, specDir) {
           return `${prefix}${wantSha}`;
         });
         if (driftedThisRef) {
+          hasPinDrift = true;
           result.drift.push(`workflow_pin_drifted:${wf.name}:${wfRef}`);
         }
       }
+      if (standardizeCiRunner) {
+        const standardized = standardizeCiRunnerRunsOn(updated);
+        if (standardized !== updated) {
+          hasRunnerDrift = true;
+          updated = standardized;
+          result.drift.push(`workflow_ci_runner_drifted:${wf.name}`);
+        }
+      }
       if (updated !== original) {
-        updates.push({ name: wf.name, path: `.forgejo/workflows/${wf.name}`, content: updated });
+        updates.push({
+          name: wf.name,
+          path: `.forgejo/workflows/${wf.name}`,
+          content: updated,
+          hasPinDrift,
+          hasRunnerDrift,
+        });
       }
     }
 
@@ -544,23 +574,41 @@ async function reconcileRepo(baseUrl, token, spec, currentUser, mode, specDir) {
           ? Buffer.from(branchFile.content.replace(/\s+/g, ""), "base64").toString("utf8")
           : "";
         if (curBranchText !== u.content) {
+          const msg =
+            u.hasPinDrift && u.hasRunnerDrift
+              ? `chore(ci): reconcile workflow pins and CI_RUNNER in ${u.name}`
+              : u.hasRunnerDrift
+                ? `chore(ci): standardize runs-on to vars.CI_RUNNER in ${u.name}`
+                : `chore(ci): update pinned workflow SHA in ${u.name}`;
           await api(baseUrl, token, "PUT", `${rp}/contents/${u.path.split("/").map(encodeURIComponent).join("/")}`, {
             branch: pinBranch,
             content: Buffer.from(u.content, "utf8").toString("base64"),
             sha: branchFile?.sha,
-            message: `chore(ci): update pinned workflow SHA in ${u.name}`,
+            message: msg,
           });
-          result.actions.push(`updated_workflow_pin_branch:${u.name}`);
+          result.actions.push(
+            u.hasRunnerDrift && !u.hasPinDrift
+              ? `updated_workflow_ci_runner_branch:${u.name}`
+              : `updated_workflow_pin_branch:${u.name}`
+          );
         }
       }
       const openPrs = (await api(baseUrl, token, "GET", `${rp}/pulls?state=open&limit=50`)) ?? [];
       const existingPr = openPrs.find((p) => p?.head?.ref === pinBranch) ?? null;
       if (!existingPr) {
+        const anyPin = updates.some((u) => u.hasPinDrift);
+        const anyRunner = updates.some((u) => u.hasRunnerDrift);
+        const title =
+          anyPin && anyRunner
+            ? "chore(ci): reconcile pinned workflow SHAs and vars.CI_RUNNER"
+            : anyRunner
+              ? "chore(ci): standardize runs-on to vars.CI_RUNNER"
+              : "chore(ci): update pinned workflow SHAs";
         const pr = await api(baseUrl, token, "POST", `${rp}/pulls`, {
-          title: "chore(ci): update pinned workflow SHAs",
+          title,
           head: pinBranch,
           base: defaultBranch,
-          body: "Automated workflow SHA pin update by Foundry `reconcile-repos.mjs`.",
+          body: "Automated workflow reconciliation by Foundry `reconcile-repos.mjs`.",
         });
         result.actions.push(`opened_workflow_pin_pr:#${pr?.number ?? "?"}`);
       }
@@ -629,7 +677,13 @@ async function main() {
   process.exit(values.mode === "audit" && driftCount > 0 ? 2 : 0);
 }
 
-main().catch((err) => {
-  console.error(err?.message ?? err);
-  process.exit(1);
-});
+const isMain =
+  Boolean(process.argv[1]) &&
+  fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url));
+
+if (isMain) {
+  main().catch((err) => {
+    console.error(err?.message ?? err);
+    process.exit(1);
+  });
+}
