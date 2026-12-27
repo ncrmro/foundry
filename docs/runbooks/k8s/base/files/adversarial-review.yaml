@@ -95,16 +95,6 @@ on:
         required: false
         type: string
         default: ""
-    secrets:
-      LOCAL_OPENAI_API_KEY:
-        description: "Optional self-hosted AI Gateway API key (strictly scoped to trusted local prepare/adjudicate jobs)"
-        required: false
-      DELEGATED_OPENAI_API_KEY:
-        description: "Optional isolated delegated gateway API key (used ONLY by Stage 2 when egress_allowed=true)"
-        required: false
-      FOUNDRY_VAULT_KEY:
-        description: "Optional AEAD encryption key (>=16 bytes) for ephemeral K8s Stage 1 -> Stage 3 vault handoff (NEVER passed to Stage 2)"
-        required: false
     outputs:
       run_id:
         description: "Sanitized correlation run ID"

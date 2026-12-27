@@ -29,6 +29,33 @@ for (const rel of [...REAL_ONLY, ...PAIRS.map(([a]) => a)]) {
   }
 }
 
+// Forgejo 17 rejects secrets directly under workflow_call. Caller jobs may
+// still use secrets: inherit, and an input may itself be named secrets.
+for (const dir of [".forgejo/workflows", "docs/runbooks/k8s/base/files", "templates/workflows"]) {
+  for (const name of fs.readdirSync(path.join(REPO_ROOT, dir))) {
+    if (!/\.ya?ml$/.test(name)) continue;
+    const rel = path.join(dir, name);
+    const lines = fs.readFileSync(path.join(REPO_ROOT, rel), "utf8").split(/\r?\n/);
+    let callIndent = -1;
+    let childIndent;
+    for (const [index, line] of lines.entries()) {
+      if (/^\s*(#|$)/.test(line)) continue;
+      const indent = line.search(/\S/);
+      if (indent <= callIndent) callIndent = -1;
+      if (/^\s*["']?workflow_call["']?\s*:\s*(#.*)?$/.test(line)) {
+        callIndent = indent;
+        childIndent = undefined;
+      } else if (callIndent >= 0) {
+        childIndent ??= indent;
+        if (indent === childIndent && /^\s*["']?secrets["']?\s*:/.test(line)) {
+          console.error(`FAIL: ${rel}:${index + 1} Forgejo 17 rejects workflow_call.secrets.`);
+          failed = true;
+        }
+      }
+    }
+  }
+}
+
 for (const [src, dst] of PAIRS) {
   const a = fs.readFileSync(path.join(REPO_ROOT, src), "utf-8");
   const b = fs.readFileSync(path.join(REPO_ROOT, dst), "utf-8");
