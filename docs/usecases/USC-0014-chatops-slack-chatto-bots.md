@@ -30,6 +30,68 @@ Because Foundry's durable context lives in standard Git objects, issues, PRs, an
 - **No raw shell interpolation:** Pass chat text as structured JSON or environment inputs; never `eval` message bodies.
 - **No secrets in chat or `pages/`:** Keep bot signing secrets and Foundry API tokens in Kubernetes `Secret`s (or `.local/dev-auth.env` locally) and never echo them into issue comments or public `pages/` artifacts.
 
+## Minimal Need-to-Know (N2K) Slack Onboarding Examples
+
+All examples below omit workspace IDs, tenant names, resident names, tokens, and private URLs.
+
+### 1. Least-Privilege Slack App Manifest
+
+Import this manifest in Slack's app settings (omit `request_url` on initial install if provisioning a signing secret first, then re-import with `request_url` to verify `/slack/events`; or set `socket_mode_enabled: true` with an app-level `connections:write` token for zero-ingress local pilots). Never request user tokens, admin scopes, or `chat:write.public`.
+
+```yaml
+display_information:
+  name: foundry-bot
+features:
+  bot_user:
+    display_name: foundry-bot
+    always_online: false
+oauth_config:
+  scopes:
+    bot:
+      - app_mentions:read
+      - channels:read
+      - channels:history
+      - chat:write
+      - reactions:write
+      - files:read          # optional: audio/file attachments
+      # - groups:history    # add only if private channels are approved
+settings:
+  event_subscriptions:
+    request_url: https://chat-inbox.example.com/slack/events
+    bot_events:
+      - app_mention
+  socket_mode_enabled: false
+  org_deploy_enabled: false
+  token_rotation_enabled: false
+```
+
+### 2. Zero-Token Service-Managed Runtime Contract
+
+To keep Slack bot tokens (`xoxb-...`) completely out of agent pods, a downstream inbox/proxy service holds the workspace token and exposes a binding-scoped config, inbox, and Slack Web API proxy. The agent runtime receives only three environment variables:
+
+```dotenv
+SLACK_CONFIG_URL=https://chat-inbox.example.com/config
+SLACK_CONFIG_TOKEN=<binding-scoped-token>
+SLACK_BINDING_ID=<opaque-binding-id>
+```
+
+The configuration endpoint returns:
+
+```json
+{
+  "bindingId": "bind_example",
+  "workspaceId": "T00000000",
+  "revision": "rev_1",
+  "channelIds": ["C00000001"],
+  "inboxUrl": "https://chat-inbox.example.com/inbox",
+  "proxyUrl": "https://chat-inbox.example.com/slack-api/"
+}
+```
+
+- **Retention invariant:** Acknowledging an event (`POST ${inboxUrl}/ack`) clears the stored message body immediately and retains only routing/dedup IDs; HTTP `409` on config cleanly halts a disconnected org.
+- **Adapter routing rule:** Read-only mentions receive a direct thread reply + handled emoji reaction (zero Forgejo issue spam). Actionable mentions create or deduplicate a canonical Forgejo issue/PR, explicitly assign `@foundry-bot` (implement) or request `@foundry-reviewer` (review), and reply in Slack with the Forgejo URL.
+- **Optional voice:** Downstream adapters with `files:read` may transcribe audio clips via an OpenAI-compatible `/v1/audio/transcriptions` endpoint before triage; Foundry itself never depends on speech runtimes.
+
 ## Reference Kubernetes Manifest
 
 A portable reference Kustomize example for deploying the Slack/Chatto bridge on Kubernetes lives at [`docs/runbooks/k8s/examples/chatops-bridge/`](../runbooks/k8s/examples/chatops-bridge/):
