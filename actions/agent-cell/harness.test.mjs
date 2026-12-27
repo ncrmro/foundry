@@ -56,8 +56,14 @@ test("buildStrippedEnv removes forge and cross-boundary credentials", () => {
     GITHUB_TOKEN: "secret",
     LOCAL_OPENAI_API_KEY: "secret",
     AWS_SECRET_ACCESS_KEY: "secret",
+    CUSTOM_BOT_TOKEN: "secret",
+    RESIDENT_SECRET: "secret",
+    PRIVATE_API_KEY: "secret",
   });
   assert.equal(clean.PATH, "/usr/bin");
+  assert.equal(clean.CUSTOM_BOT_TOKEN, undefined);
+  assert.equal(clean.RESIDENT_SECRET, undefined);
+  assert.equal(clean.PRIVATE_API_KEY, undefined);
   assert.equal(clean.FORGEJO_TOKEN, undefined);
   assert.equal(clean.GITHUB_TOKEN, undefined);
   assert.equal(clean.LOCAL_OPENAI_API_KEY, undefined);

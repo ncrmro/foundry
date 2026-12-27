@@ -1,6 +1,13 @@
 # USC-0007: Downstream OS & Services Integration Contract
 
-Foundry's upstream repository stays strictly OS- and platform-agnostic (`docs/runbooks/k8s/base/` omits `storageClassName`, ingress hostnames, and cluster-specific OIDC issuers). Downstream OS and Kubernetes service overlays implement the following three-layer contract.
+Foundry's upstream repository stays strictly OS-, runtime-, and resident-agent-agnostic (`docs/runbooks/k8s/base/` omits `storageClassName`, ingress hostnames, private resident names, and cluster-specific OIDC issuers). Downstream OS, service, scheduling, and private operator overlays compose across four explicit layers:
+
+| Layer | Owns |
+| --- | --- |
+| **Foundry (this repo)** | Portable forge identities (`@foundry-bot`, `@foundry-reviewer`, `@chatto-bot`), assignment & review contracts, reusable Actions, artifact integrity, and operational alert examples. |
+| **Downstream OS & service bases** | Reusable Kubernetes/OS service overlays, optional ChatOps/resident-agent runtime bases, and optional OpenAI-compatible speech endpoints (`/v1/audio/speech`, `/v1/audio/transcriptions`) that Foundry never depends on. |
+| **Downstream scheduling & measurement (e.g., Arbiter)** | Fleet queue admission/preemption, gateway priority routing, performance methodology, benchmark suites, and historical Grafana regression analysis. |
+| **Private operator overlays** | Concrete resident identities, credentials, hostnames, hardware acoustic/power profiles, and org-specific scheduling windows. |
 
 ### A. OS / Storage Layer Contract (ZFS & PVC Separation)
 
@@ -25,18 +32,10 @@ Separate persistent volumes by workload I/O profile so each dataset matches its 
 
 ### C. Consolidated 2-Primitive Production Stack
 
-Rather than operating separate database daemons for git forge state, analytical catalogs, operational metadata, and artifact indexing, production Foundry overlays converge on **two stateful primitives**:
+Local Compose defaults to SQLite/libSQL (`docs/storage.md`) and a single RustFS `foundry` bucket (`AGENTS.md` §4). Larger downstream production overlays may converge on **two stateful primitives** while preserving the single-bucket prefix contract:
 
-1. **One PostgreSQL instance** hosting isolated databases/schemas:
+1. **One PostgreSQL instance** (optional production upgrade over SQLite/libSQL) hosting isolated databases/schemas:
    - `forgejo` — primary Forgejo application state.
-   - `ducklake` — DuckLake metadata catalog (`ATTACH 'ducklake:postgres:...' (DATA_PATH 's3://foundry-lake/')`) enabling multi-writer ACID transactions over Parquet in RustFS.
+   - `ducklake` — DuckLake metadata catalog (`ATTACH 'ducklake:postgres:...' (DATA_PATH 's3://foundry/lake/')`) enabling multi-writer ACID transactions over Parquet in RustFS.
    - `foundry_ops` — lightweight operational state requiring sub-10ms point lookups (e.g., supervisor queues, presence flags, and release indexes).
-2. **One RustFS instance** hosting six purpose-isolated buckets:
-   - `foundry` — Forgejo private global object storage (LFS, avatars, attachments, repo archives).
-   - `foundry-pages` — static HTML reports, Playwright evidence, HARs, ATIF-v1.8 trajectories, and Lighthouse audits.
-   - `foundry-lake` — date-partitioned Parquet snapshots and DuckLake data files.
-   - `foundry-registry` — Forgejo OCI Container Registry & package blobs (pre-compressed OCI layers; isolated from Git/LFS for independent retention and ZFS tuning).
-   - `foundry-cache` — ephemeral CI build caches (`buildx/` for Docker BuildKit `type=s3` and `nix/` for Nix S3 binary cache; safe for aggressive S3 lifecycle expiration).
-   - `pg-backups` — automated PostgreSQL WAL archives and base backups (e.g., CloudNativePG / `pgBackRest`).
-
-This 2-primitive layout eliminates redundant stateful daemons while providing ACID multi-writer Parquet analytics, direct browser evidence rendering, and sub-10ms operational lookups.
+2. **One RustFS instance** using the single `foundry` bucket (`AGENTS.md` §4) with purpose-isolated prefixes (`foundry/pages/`, `foundry/lake/`, `foundry/studio/`, `foundry/registry/`, `foundry/cache/`, `foundry/pg-backups/`)—or optional separate buckets in downstream overlays that require distinct S3 lifecycle rules.

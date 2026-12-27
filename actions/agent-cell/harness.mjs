@@ -25,9 +25,6 @@ export const STRIPPED_ENV = [
   "IMPLEMENT_TOKEN",
   "REVIEW_TOKEN",
   "TRIAGE_TOKEN",
-  "VEGA_TOKEN",
-  "DRAGO_TOKEN",
-  "LUCE_TOKEN",
   "IMPLEMENT_AUDIENCE",
   "REVIEW_AUDIENCE",
   "ACTIONS_ID_TOKEN_REQUEST_TOKEN",
@@ -44,6 +41,8 @@ export const STRIPPED_ENV = [
   "S3_ACCESS_KEY",
   "S3_SECRET_KEY",
 ];
+
+const STRIPPED_ENV_PATTERN = /(?:^|_)(?:TOKEN|SECRET|KEY|PASSWORD|CREDENTIAL)(?:_ID)?$/i;
 
 /**
  * @param {string | undefined | null} raw
@@ -344,7 +343,7 @@ export function buildStrippedEnv(baseEnv = process.env) {
   const blocked = new Set(STRIPPED_ENV);
   for (const [k, v] of Object.entries(baseEnv)) {
     if (typeof v !== "string") continue;
-    if (blocked.has(k)) continue;
+    if (blocked.has(k) || STRIPPED_ENV_PATTERN.test(k)) continue;
     clean[k] = v;
   }
   return clean;

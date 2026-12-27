@@ -215,6 +215,20 @@ if (errors.length > 0) {
   process.exit(1);
 }
 
+// Enforce unique monotonic USC-NNNN IDs under docs/usecases/
+const docsUseCasesDir = path.join(REPO_ROOT, "docs", "usecases");
+const seenUscIds = new Map();
+for (const entry of fs.readdirSync(docsUseCasesDir).sort()) {
+  const m = /^(USC-\d{4})-/.exec(entry);
+  if (!m) continue;
+  const id = m[1];
+  if (seenUscIds.has(id)) {
+    console.error(`FAIL duplicate use-case ID ${id}: ${seenUscIds.get(id)} and ${entry}`);
+    process.exit(1);
+  }
+  seenUscIds.set(id, entry);
+}
+
 // Validate root .forgejo/ISSUE_TEMPLATE/eval-run.yaml matches eval-request schema fields
 const evalTplPath = path.join(REPO_ROOT, ".forgejo", "ISSUE_TEMPLATE", "eval-run.yaml");
 if (!fs.existsSync(evalTplPath)) {

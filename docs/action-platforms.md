@@ -73,7 +73,7 @@ Foundry workflows ([research-dag.yaml](../deploy/k8s/base/files/research-dag.yam
 
 ## 6. Runner Placement & Kata Overhead (`RQ-0049`)
 
-Matched 40-sample benchmarks on `ocean` (`ks-config@0a780a04`) quantify the cost of VM isolation for self-hosted Forgejo Actions runners:
+Matched 40-sample benchmarks on a reference bare-metal K3s host quantify the cost of VM isolation for self-hosted Forgejo Actions runners:
 
 | Metric | Raw Container (`ubuntu-slim`) | Kata VM (`kata-qemu`, `ubuntu-latest`) | Observed Delta |
 | --- | ---: | ---: | --- |

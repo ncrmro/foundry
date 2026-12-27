@@ -126,3 +126,12 @@ steps:
 | Forgejo Release asset pins | `pnpm validate:usecases` | Every `sources.yaml` pairs `/releases/download/<tag>/<file>` with a 64-hex `sha256` |
 | Reusable workflow mirrors | `pnpm workflows:check` | `.forgejo/workflows/map-reduce.yaml` and `docs/runbooks/k8s/base/files/map-reduce.yaml` are regular files and byte-identical |
 | Reconciler SHA pinning | `pnpm test:actions` | `reconcilePinnedWorkflowsContent` enforces 40-hex commit SHAs on reusable workflows and composite actions |
+
+## 6. OpenBao OIDC Automerge, GitHub Mirroring & Flux Delivery
+
+Foundry's own host-agnostic delivery pipeline connects Forgejo Actions, OpenBao OIDC (`auth/jwt-forgejo`, `token_ttl: 2m–5m`, zero static repo secrets), CODEOWNERS-gated automerge, GitHub mirroring, and Flux reconciliation. Each privileged workflow requires explicit administrator opt-in (`FOUNDRY_AUTOMERGE_ENABLED`, `FOUNDRY_RELEASE_ENABLED`, or `FOUNDRY_MIRROR_ENABLED`):
+
+1. **OpenBao OIDC CODEOWNERS Automerge (`.forgejo/workflows/agents.yml`):** Exchanges a job-level Forgejo OIDC JWT (bound strictly to `refs/heads/main` and exact `workflow_ref`) for a non-admin Forgejo token, then enables native `merge_when_checks_succeed: true` with `head_commit_id` and `force_merge: false` (explicitly skipping `release/next`).
+2. **Human-Gated Semantic Release (`.forgejo/workflows/release.yaml`):** Opens/updates `release/next` via `git-cliff`; when a human in `vars.RELEASE_HUMANS` merges `release/next`, creates the `vX.Y.Z` tag and Forgejo Release.
+3. **Upstream GitHub Mirroring (`.forgejo/workflows/mirror-github.yaml`):** Mirrors only `refs/heads/main` and protected `refs/tags/v*` atomically to GitHub via OpenBao OIDC (`foundry-github-mirror`) and publishes the matching GitHub Release.
+4. **Flux Automated Deployment:** Downstream cluster overlays consume Foundry via a namespace-scoped Flux `Kustomization` + least-privilege `foundry-reconciler` ServiceAccount (`prune: false`, zero `v1/Secret` or cluster-scoped RBAC).

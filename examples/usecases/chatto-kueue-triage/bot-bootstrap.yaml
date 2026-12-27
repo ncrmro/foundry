@@ -18,7 +18,7 @@ chatto:
   forgejo_url: https://git.example.com
 
 kueue_contract:
-  # Maps cleanly to Kubernetes `kueue.x-k8s.io/v1beta1` WorkloadPriorityClass + ResourceFlavor
+  # Maps cleanly to Kubernetes `kueue.x-k8s.io/v1beta2` WorkloadPriorityClass + ResourceFlavor
   priority_classes:
     - name: chatto-interactive
       value: 1000

@@ -16,9 +16,10 @@ name: Foundry Adversarial Review (Dual-Mode Local & N2K)
 # Security notes:
 #   - Gateway URLs come strictly from repo/org vars (LOCAL_AI_GATEWAY_URL / DELEGATED_AI_GATEWAY_URL) or trusted
 #     workflow_call inputs — NEVER from untrusted workflow_dispatch inputs (prevents SSRF & OIDC JWT exfiltration).
-#   - Forgejo 17 does not mint OIDC tokens inside multi-job workflow_call workflows (see docs/action-platforms.md);
-#     optional workflow_call secrets (LOCAL_OPENAI_API_KEY, DELEGATED_OPENAI_API_KEY, FOUNDRY_VAULT_KEY) remain
-#     strictly separated between trusted local jobs (prepare/adjudicate) and isolated delegated Stage 2 jobs.
+#   - Forgejo 17 does not mint OIDC tokens inside multi-job workflow_call workflows and does not support
+#     workflow_call.secrets declarations (see docs/action-platforms.md); callers supply repo/org secrets via
+#     `secrets: inherit`, and this workflow keeps LOCAL_OPENAI_API_KEY + FOUNDRY_VAULT_KEY strictly separated
+#     between trusted local jobs (prepare/adjudicate) and isolated delegated Stage 2 jobs (DELEGATED_OPENAI_API_KEY).
 #   - Transport gating keys strictly on `env.ACT_OUT_DIR == ''` (never `env.ACT != 'true'`, because live
 #     forgejo-runner sets ACT=true; see docs/action-platforms.md).
 
