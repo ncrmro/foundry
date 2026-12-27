@@ -1250,10 +1250,15 @@ export function reconcilePinnedWorkflowsContent(yamlText, pinnedWorkflows = {}, 
   return { status: "drifted", content: updated.join("\n") + (hasTrailingNewline ? "\n" : ""), drifted };
 }
 
+// Preserve path separators because gateways can reject encoded slashes.
+export function encodePathSegments(value) {
+  return String(value).split("/").map(encodeURIComponent).join("/");
+}
+
 async function deliverFileUpdatesViaPr(client, rp, defaultBranch, branchName, prTitle, prBody, updates) {
   const existingBranch = await client.request(
     "GET",
-    `${rp}/branches/${encodeURIComponent(branchName)}`,
+    `${rp}/branches/${encodePathSegments(branchName)}`,
     null,
     { allow404: true }
   );
@@ -1266,7 +1271,7 @@ async function deliverFileUpdatesViaPr(client, rp, defaultBranch, branchName, pr
 
   const written = [];
   for (const u of updates) {
-    const encodedRel = u.path.split("/").map(encodeURIComponent).join("/");
+    const encodedRel = encodePathSegments(u.path);
     const branchFile = await client.request(
       "GET",
       `${rp}/contents/${encodedRel}?ref=${encodeURIComponent(branchName)}`,
@@ -1394,7 +1399,7 @@ export async function reconcileRepo(client, spec, currentUser, mode, specDir, op
 
   for (const [relPath, rawDesired] of Object.entries(managedFiles)) {
     const desired = String(rawDesired);
-    const encodedRel = relPath.split("/").map(encodeURIComponent).join("/");
+    const encodedRel = encodePathSegments(relPath);
     const ep = `${rp}/contents/${encodedRel}`;
     const existing = await client.request("GET", `${ep}?ref=${encodeURIComponent(defaultBranch)}`, null, {
       allow404: true,
@@ -1461,7 +1466,7 @@ export async function reconcileRepo(client, spec, currentUser, mode, specDir, op
   // 2a. Seed-once files: create only when missing, NEVER overwrite existing files
   for (const [relPath, rawDesired] of Object.entries(seedFiles)) {
     const desired = String(rawDesired);
-    const encodedRel = relPath.split("/").map(encodeURIComponent).join("/");
+    const encodedRel = encodePathSegments(relPath);
     const ep = `${rp}/contents/${encodedRel}`;
     const existing = await client.request("GET", `${ep}?ref=${encodeURIComponent(defaultBranch)}`, null, {
       allow404: true,
@@ -1676,7 +1681,7 @@ export async function reconcileRepo(client, spec, currentUser, mode, specDir, op
       if (!allowedPatterns.some((pat) => workflowMatchesPattern(entry.stem, pat))) {
         result.drift.push(`workflow_disallowed:${entry.path}`);
         if (mode === "reconcile" && Boolean(spec.prune_disallowed_workflows)) {
-          const encodedRel = entry.path.split("/").map(encodeURIComponent).join("/");
+          const encodedRel = encodePathSegments(entry.path);
           try {
             await client.request("DELETE", `${rp}/contents/${encodedRel}`, {
               branch: defaultBranch,
@@ -1744,7 +1749,7 @@ export async function reconcileRepo(client, spec, currentUser, mode, specDir, op
   const prWorkflowUpdates = [];
 
   for (const foundPath of targetPaths) {
-    const encodedRel = foundPath.split("/").map(encodeURIComponent).join("/");
+    const encodedRel = encodePathSegments(foundPath);
     const ep = `${rp}/contents/${encodedRel}`;
     const existing = await client.request("GET", `${ep}?ref=${encodeURIComponent(defaultBranch)}`, null, {
       allow404: true,

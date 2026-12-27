@@ -1,0 +1,31 @@
+# Prometheus rule file. For PrometheusRule, place groups under spec.
+groups:
+  - name: foundry-reconciler
+    rules:
+      - alert: FoundryRepoReconcileFailed
+        expr: |
+          max by (namespace, job_name) (kube_job_failed{namespace="foundry",condition="true",job_name=~"foundry-repo-reconcile(-scheduled-[0-9]+)?"}) > 0
+        for: 0s
+        labels:
+          severity: critical
+        annotations:
+          summary: 'Repository reconciliation failed for {{ $labels.namespace }}/{{ $labels.job_name }}'
+          description: Inspect the failed Job logs for repository errors and Forgejo HTTP responses.
+      - alert: FoundryReconcilerNotReady
+        expr: |
+          max by (name) (gotk_reconcile_condition{kind="Kustomization",name="foundry-reconciler",type="Ready",status="False"}) > 0
+        for: 0s
+        labels:
+          severity: critical
+        annotations:
+          summary: Flux reports that the Foundry reconciler is not ready
+          description: Check the Kustomization conditions and events for apply or health check failures.
+      - alert: FoundryReconcilerMetricsAbsent
+        expr: |
+          absent(gotk_reconcile_condition{kind="Kustomization",name="foundry-reconciler",type="Ready"})
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: Foundry reconciler readiness metrics are missing
+          description: Verify the Kustomization exists and check the Flux metrics scrape target.

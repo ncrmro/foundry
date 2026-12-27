@@ -13,6 +13,7 @@ const execFileAsync = promisify(execFile);
 import {
   applyLayer,
   createClient,
+  encodePathSegments,
   isProtectedPathError,
   listWorkflowFiles,
   loadSpecs,
@@ -803,6 +804,11 @@ test("reconcileRepo respects seed_file_refs create-if-missing and converts prote
   }
 });
 
+test("Forgejo paths preserve slashes and encode reserved characters within segments", () => {
+  assert.equal(encodePathSegments("chore/foundry-reconcile-files"), "chore/foundry-reconcile-files");
+  assert.equal(encodePathSegments("team #1/docs?/a b"), "team%20%231/docs%3F/a%20b");
+});
+
 test("reconcileRepo supports delivery: pr without auto-merging and is idempotent on open PR", async () => {
   let branchCreated = false;
   let prCreated = 0;
@@ -820,7 +826,7 @@ test("reconcileRepo supports delivery: pr without auto-merging and is idempotent
         }
         return { status: 404, json: { message: "not found" } };
       }
-      if (req.method === "GET" && req.pathname === "/api/v1/repos/org/app/branches/chore%2Ffoundry-reconcile-files") {
+      if (req.method === "GET" && req.pathname === "/api/v1/repos/org/app/branches/chore/foundry-reconcile-files") {
         return branchCreated ? { json: { name: "chore/foundry-reconcile-files" } } : { status: 404, json: {} };
       }
       if (req.method === "POST" && req.pathname === "/api/v1/repos/org/app/branches") {

@@ -81,3 +81,12 @@ In `*.spec.{yaml,json}` (`defaults`, `profiles.<name>`, or per-repo entries):
 - **`workflow_concurrency`:** Enforce top-level `concurrency:` blocks on matching workflows (use `false` to opt a specific repo out). Reuses the single `listWorkflowFiles()` listing with zero redundant 404 probes.
 - **`pinned_workflows`:** Audit or pin `uses: <target>@<ref>` references across `.forgejo/workflows/*.{yaml,yml}` to strict **40-character (SHA-1) or 64-character (SHA-256)** lowercase hex commit SHAs for both reusable workflows (`jobs.<id>.uses`) and composite actions (`steps[].uses`). Bare `<owner>/<repo>` pin keys match bare local references and hostnames explicitly trusted via `FORGEJO_URL` or `trusted_workflow_hosts`; unrelated external hostnames and `uses:` strings inside multiline YAML block scalars (`run: |`, `run: >-`, etc.) are never rewritten. Set an entry to `false` on a repo to opt out of a default pin.
 - **`audit`:** Reserved inert object deep-merged across layers (`00` → `50` → `90` and `defaults` → `profile` → `repo`) and never sent to Forgejo; consumed directly by downstream read-only auditors.
+
+## Recommended alerts
+
+Load the [Prometheus alert rules](../../grafana/foundry-reconciler-alerts.yaml) in the
+Prometheus data source used by Grafana, or copy the groups into a PrometheusRule
+under `spec.groups`. Adjust the namespace and resource names to match your installation.
+Failed Jobs and Flux Ready=False fire immediately. Missing Flux readiness metrics
+warn after five minutes. Verify that kube-state-metrics exports Job conditions
+and that your monitoring stack collects Flux Kustomization conditions.
