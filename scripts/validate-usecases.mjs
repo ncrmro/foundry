@@ -161,11 +161,12 @@ for (const slug of folders) {
     }
   }
 
-  // Validate USC-0022 fixtures recursively against canonical Draft 2020-12 JSON Schemas
+  // Validate USC-0022 / USC-0028 fixtures recursively against canonical Draft 2020-12 JSON Schemas
   for (const [fixtureFile, schemaRel] of [
     ["prd-requirements.json", "schemas/product/prd-requirements.schema.json"],
     ["project.json", "schemas/workshop/project.schema.json"],
     ["pull-request.json", "schemas/forgejo/pull-request.schema.json"],
+    ["escalation-request.json", "schemas/forgejo/escalation-request.schema.json"],
   ]) {
     const fixturePath = path.join(dir, fixtureFile);
     if (!fs.existsSync(fixturePath)) continue;
@@ -183,6 +184,7 @@ for (const relSchema of [
   "schemas/map-reduce-conclusion.schema.json",
   "schemas/forgejo/issue-form.schema.json",
   "schemas/forgejo/pull-request.schema.json",
+  "schemas/forgejo/escalation-request.schema.json",
   "schemas/product/prd-requirements.schema.json",
   "schemas/workshop/project.schema.json",
   "schemas/workflows/adversarial-review.schema.json",

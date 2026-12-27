@@ -1,0 +1,15 @@
+{
+  "$schema": "https://foundry.example.com/schemas/forgejo/escalation-request.schema.json",
+  "schema_version": 1,
+  "mode": "pr_comment_mention",
+  "target_handle": "@platform-owner",
+  "issue_or_pr": "example-org/fleet-config#124",
+  "head_sha": "9fa086d125c3f33b6a5d4c883a45b8a0e65fda90",
+  "reason": "Default read-only kubectl context returned Forbidden when reconciling Kueue admission queues via worktree admin-apply --only embedding-admission.",
+  "scope": "embedding-admission (Kueue queues + data-lake managed label)",
+  "ttl_minutes": 60,
+  "operator_action": "Approve short-lived OIDC admin login (<= 1h, zero sudo) or run <worktree>/k8s-cluster/scripts/ocean-admin-apply --only embedding-admission",
+  "teardown_command": "Automatic <= 1h OIDC token expiry (no persistent RoleBinding or static credential created)",
+  "resume_instruction": "Reply /resume on PR #124 after applying or approving.",
+  "hard_exclusions_acknowledged": true
+}

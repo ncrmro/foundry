@@ -1,0 +1,105 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://foundry.example.com/schemas/forgejo/escalation-request.schema.json",
+  "title": "Foundry Agent RBAC Escalation Request",
+  "description": "Strict Draft 2020-12 JSON Schema for structured agent RBAC escalation requests posted via Forgejo PR/issue @-mention comments or interactive operator prompts (USC-0028).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "mode",
+    "target_handle",
+    "reason",
+    "scope",
+    "ttl_minutes",
+    "operator_action",
+    "teardown_command",
+    "hard_exclusions_acknowledged"
+  ],
+  "properties": {
+    "$schema": {
+      "type": "string",
+      "format": "uri",
+      "title": "Schema URI",
+      "description": "Canonical Foundry JSON Schema URI."
+    },
+    "schema_version": {
+      "type": "integer",
+      "const": 1,
+      "title": "Schema Version",
+      "description": "Integer contract version (1)."
+    },
+    "mode": {
+      "type": "string",
+      "enum": [
+        "oidc_browser_approval",
+        "scoped_dev_rbac",
+        "operator_script",
+        "pr_comment_mention"
+      ],
+      "title": "Escalation Mode",
+      "description": "Approved escalation mechanism requested from the human operator."
+    },
+    "target_handle": {
+      "type": "string",
+      "pattern": "^@[a-zA-Z0-9._-]+$",
+      "title": "Operator Handle",
+      "description": "Forgejo @-mention handle of the responsible human operator or CODEOWNERS contact."
+    },
+    "issue_or_pr": {
+      "type": "string",
+      "pattern": "^([a-zA-Z0-9._-]+/[a-zA-Z0-9._-]+)?#[0-9]+$",
+      "title": "Issue or PR Reference",
+      "description": "Optional local (#42) or cross-repo (org/repo#42) issue or pull request where the escalation comment is posted."
+    },
+    "head_sha": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{7,40}$",
+      "title": "Head Commit SHA",
+      "description": "Optional git commit SHA blocked pending operator escalation."
+    },
+    "reason": {
+      "type": "string",
+      "minLength": 10,
+      "title": "Reason",
+      "description": "Concise explanation of the exact Forbidden error or administrative reconciliation blocked."
+    },
+    "scope": {
+      "type": "string",
+      "minLength": 2,
+      "title": "Scope",
+      "description": "Exact namespace, component, or context targeted by the escalation (never production secrets or wildcard clusters)."
+    },
+    "ttl_minutes": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 60,
+      "title": "TTL (Minutes)",
+      "description": "Maximum duration of the requested temporary elevation in minutes (<= 60)."
+    },
+    "operator_action": {
+      "type": "string",
+      "minLength": 5,
+      "title": "Operator Action",
+      "description": "Exact single command, auditable script invocation, or MagicDNS browser approval URL for the operator."
+    },
+    "teardown_command": {
+      "type": "string",
+      "minLength": 5,
+      "title": "Teardown or Expiry",
+      "description": "Exact revocation delete command (for scoped_dev_rbac) or explicit automatic <= 1h OIDC expiry statement."
+    },
+    "resume_instruction": {
+      "type": "string",
+      "minLength": 3,
+      "title": "Resume Instruction",
+      "description": "How the operator signals the agent to resume (e.g. reply /resume or re-trigger workflow)."
+    },
+    "hard_exclusions_acknowledged": {
+      "type": "boolean",
+      "const": true,
+      "title": "Hard Exclusions Acknowledged",
+      "description": "Must be true: confirms zero secrets, zero impersonate, zero permanent cluster-admin ServiceAccounts, zero static k3s.yaml copies, and zero sudo password collection."
+    }
+  }
+}
