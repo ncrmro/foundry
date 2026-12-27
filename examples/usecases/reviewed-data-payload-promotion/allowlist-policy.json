@@ -1,0 +1,31 @@
+{
+  "schema_version": "foundry-payload-allowlist-v1",
+  "data_boundary": "sanitized-external-ok",
+  "home_exclude_radius_km": 8.0,
+  "health": {
+    "mode": "daily_aggregates",
+    "allow_daily_health": true,
+    "allow_gate_biometrics": true,
+    "allow_device_names": false,
+    "allow_high_hr_alerts": false
+  },
+  "gps": {
+    "mode": "simplified_track_no_home",
+    "allow_climb_track": true,
+    "coord_precision_decimals": 4
+  },
+  "spend": {
+    "mode": "daily_curves_and_anomalies",
+    "allow_daily_curves": true,
+    "allow_spend_anomalies": true,
+    "allow_layover_markers": true,
+    "allow_raw_merchant": false,
+    "allow_account_issuer": false,
+    "anomaly_zscore_threshold": 2.0
+  },
+  "mdx_privacy": {
+    "health": true,
+    "spend": true,
+    "map": true
+  }
+}

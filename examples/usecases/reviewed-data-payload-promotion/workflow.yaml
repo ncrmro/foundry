@@ -1,0 +1,100 @@
+name: Reviewed Data-Payload Promotion (USC-0029)
+
+on:
+  schedule:
+    - cron: "0 4 * * *"
+  workflow_dispatch:
+    inputs:
+      trip_slug:
+        description: "Trip slug to slice and promote"
+        required: true
+        default: "alpine-peak-2025"
+      policy_path:
+        description: "Path to reviewed per-field allowlist policy JSON"
+        required: true
+        default: "examples/usecases/reviewed-data-payload-promotion/allowlist-policy.json"
+
+concurrency:
+  group: payload-promote-${{ inputs.trip_slug || 'all' }}
+  cancel-in-progress: false
+
+jobs:
+  # Job 1: Private Kueue batch runner with read-only DuckLake/RustFS access.
+  # Holds ZERO website promotion credentials (no R2 write keys, no publisher token).
+  extract-and-gate:
+    runs-on: ${{ vars.DATA_LAKE_KUEUE_RUNNER }}
+    timeout-minutes: 20
+    outputs:
+      trip_slug: ${{ steps.gate.outputs.trip_slug }}
+      payload_sha256: ${{ steps.gate.outputs.payload_sha256 }}
+      allowlist_sha256: ${{ steps.gate.outputs.allowlist_sha256 }}
+    steps:
+      - uses: https://data.forgejo.org/actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+
+      - name: Slice DuckLake window & enforce fail-closed field-allowlist gate
+        id: gate
+        env:
+          TRIP_SLUG: ${{ inputs.trip_slug || 'alpine-peak-2025' }}
+          POLICY_PATH: ${{ inputs.policy_path || 'examples/usecases/reviewed-data-payload-promotion/allowlist-policy.json' }}
+          SOURCE_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist/handoff
+          node examples/usecases/reviewed-data-payload-promotion/gate-and-promote.mjs \
+            --stage extract-and-gate \
+            --raw examples/usecases/reviewed-data-payload-promotion/synthetic-trip-raw.json \
+            --policy "$POLICY_PATH" \
+            --expected-slug "$TRIP_SLUG" \
+            --source-sha "$SOURCE_SHA" \
+            --out-dir dist/handoff
+          node -e '
+            const fs = require("fs");
+            const m = JSON.parse(fs.readFileSync("dist/handoff/manifest.json", "utf8"));
+            fs.appendFileSync(process.env.GITHUB_OUTPUT,
+              `trip_slug=${m.slug}\npayload_sha256=${m.payload_sha256}\nallowlist_sha256=${m.allowlist_sha256}\n`);
+          '
+
+      # In production, pin upload-artifact / download-artifact to an immutable 40-hex commit SHA.
+      - name: Upload sanitized handoff bundle (sanitized-external-ok only)
+        uses: https://data.forgejo.org/actions/upload-artifact@v3
+        with:
+          name: reviewed-payload-${{ steps.gate.outputs.trip_slug }}
+          path: dist/handoff/
+          retention-days: 7
+
+  # Job 2: Lake-blind publisher runner.
+  # Holds ZERO DuckLake, SQL proxy, raw RustFS, photo library, or financial ledger secrets.
+  # In private data-lake repos, run a pinned promoter container or sparse action checkout
+  # rather than checking out the private ETL repository.
+  promote-payload:
+    needs: [extract-and-gate]
+    runs-on: ${{ vars.CI_RUNNER }}
+    timeout-minutes: 10
+    steps:
+      - uses: https://data.forgejo.org/actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+
+      - name: Download sanitized handoff bundle
+        uses: https://data.forgejo.org/actions/download-artifact@v3
+        with:
+          name: reviewed-payload-${{ needs.extract-and-gate.outputs.trip_slug }}
+          path: dist/handoff/
+
+      - name: Verify SHA-256, allowlist digest & atomically swap website pointer
+        env:
+          EXPECTED_SLUG: ${{ needs.extract-and-gate.outputs.trip_slug }}
+          EXPECTED_PAYLOAD_SHA256: ${{ needs.extract-and-gate.outputs.payload_sha256 }}
+          EXPECTED_ALLOWLIST_SHA256: ${{ needs.extract-and-gate.outputs.allowlist_sha256 }}
+          TARGET_STORE_DIR: dist/target-store
+        run: |
+          set -euo pipefail
+          node examples/usecases/reviewed-data-payload-promotion/gate-and-promote.mjs \
+            --stage promote \
+            --handoff-dir dist/handoff \
+            --expected-slug "$EXPECTED_SLUG" \
+            --expected-sha256 "$EXPECTED_PAYLOAD_SHA256" \
+            --expected-allowlist-sha256 "$EXPECTED_ALLOWLIST_SHA256" \
+            --target-dir "$TARGET_STORE_DIR"

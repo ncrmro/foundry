@@ -1,0 +1,161 @@
+{
+  "slug": "alpine-peak-2025",
+  "title": "Synthetic Alpine Peak Expedition (16-Day Multi-Modal Fixture)",
+  "window": {
+    "start": "2025-04-01T00:00:00Z",
+    "end": "2025-04-16T23:59:59Z"
+  },
+  "homeBase": {
+    "lat": 30.0,
+    "lon": -90.0
+  },
+  "baseline14d": {
+    "restingHrMeanBpm": 60.0,
+    "altitudeMeanM": 50.0,
+    "dailySpendMedianUsd": 14.0,
+    "dailySpendStdUsd": 4.0
+  },
+  "dailyHealth": [
+    {
+      "day": "2025-03-30",
+      "restingHr": 59,
+      "hrAvg": 70,
+      "hrMax": 98,
+      "spo2Avg": 98,
+      "spo2Min": 96,
+      "steps": 5400,
+      "altitudeMaxM": 50,
+      "highHrAlerts": 0,
+      "devices": ["Watch-A"]
+    },
+    {
+      "day": "2025-04-01",
+      "restingHr": 60,
+      "hrAvg": 74,
+      "hrMax": 102,
+      "spo2Avg": 97,
+      "spo2Min": 95,
+      "steps": 6200,
+      "altitudeMaxM": 200,
+      "highHrAlerts": 0,
+      "devices": ["Watch-A", "Watch-B"]
+    },
+    {
+      "day": "2025-04-10",
+      "restingHr": 84,
+      "hrAvg": 110,
+      "hrMax": 142,
+      "spo2Avg": 81,
+      "spo2Min": 74,
+      "steps": 17500,
+      "altitudeMaxM": 4200,
+      "highHrAlerts": 6,
+      "devices": ["Watch-A", "Watch-B"]
+    },
+    {
+      "day": "2025-04-11",
+      "restingHr": 78,
+      "hrAvg": 115,
+      "hrMax": 138,
+      "spo2Avg": 86,
+      "spo2Min": 82,
+      "steps": 19800,
+      "altitudeMaxM": 5100,
+      "highHrAlerts": 0,
+      "devices": ["Watch-B"]
+    }
+  ],
+  "gatesAndCamps": [
+    {
+      "id": "high-camp-alpha",
+      "name": "High Camp Alpha",
+      "day": "2025-04-10",
+      "elevationM": 4200,
+      "lat": -10.112,
+      "lon": 25.358,
+      "hrAtPoint": 122,
+      "hrWindowAvg": 115,
+      "hrWindowMax": 138,
+      "spo2AtPoint": 81,
+      "spo2WindowMin": 74
+    },
+    {
+      "id": "peak-alpha",
+      "name": "Peak Alpha",
+      "day": "2025-04-11",
+      "elevationM": 5100,
+      "lat": -10.0674,
+      "lon": 25.3556,
+      "hrAtPoint": 115,
+      "hrWindowAvg": 112,
+      "hrWindowMax": 136,
+      "spo2AtPoint": 86,
+      "spo2WindowMin": 82
+    }
+  ],
+  "climbTrack": [
+    [30.002, -90.003],
+    [-10.1735, 25.2392],
+    [-10.112, 25.358],
+    [-10.0674, 25.3556]
+  ],
+  "photoDays": [
+    { "day": "2025-04-01", "city": "Origin City", "country": "EX-A", "photoCount": 4 },
+    { "day": "2025-04-02", "city": "Hub-A", "country": "EX-B", "photoCount": 12 },
+    { "day": "2025-04-10", "city": "North Ridge", "country": "EX-Border", "photoCount": 68 },
+    { "day": "2025-04-11", "city": "Peak Alpha", "country": "EX-C", "photoCount": 64 },
+    { "day": "2025-04-16", "city": "Hub-B", "country": "EX-D", "photoCount": 14 }
+  ],
+  "financeTransactions": [
+    {
+      "id": "txn-000",
+      "date": "2025-03-29",
+      "issuer": "Card-Issuer-A",
+      "account_number": "4111-XXXX-XXXX-9999",
+      "merchant": "OUT-OF-WINDOW GROCERY #99",
+      "category": "dining",
+      "amount_minor": 3500,
+      "currency": "USD",
+      "validation_status": "reconciled"
+    },
+    {
+      "id": "txn-001",
+      "date": "2025-04-01",
+      "issuer": "Card-Issuer-A",
+      "account_number": "4111-XXXX-XXXX-9999",
+      "merchant": "EXAMPLE HUB1 NEWSSTAND #01",
+      "category": "transit",
+      "amount_minor": 650,
+      "currency": "USD",
+      "validation_status": "reconciled",
+      "inferred_airport_code": "HUB1",
+      "inferred_stop_label": "Example Hub 1 (HUB1) Layover"
+    },
+    {
+      "id": "txn-002",
+      "date": "2025-04-16",
+      "issuer": "Card-Issuer-A",
+      "account_number": "4111-XXXX-XXXX-9999",
+      "merchant": "EXAMPLE AIRPORT WIFI PROVIDER",
+      "category": "telecom",
+      "amount_minor": 2100,
+      "currency": "USD",
+      "validation_status": "reconciled",
+      "inferred_airport_code": "HUB2",
+      "inferred_stop_label": "Hub-B (HUB2) Return Delay"
+    },
+    {
+      "id": "txn-003",
+      "date": "2025-04-16",
+      "issuer": "Card-Issuer-A",
+      "account_number": "4111-XXXX-XXXX-9999",
+      "merchant": "EXAMPLE AIRPORT WIFI PROVIDER",
+      "category": "telecom",
+      "amount_minor": 2100,
+      "currency": "USD",
+      "validation_status": "reconciled",
+      "inferred_airport_code": "HUB2",
+      "inferred_stop_label": "Hub-B (HUB2) Return Delay"
+    }
+  ]
+}

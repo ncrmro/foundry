@@ -1,0 +1,7 @@
+# 2026-12-27 — Add USC-0029 Split-Privilege Batch ETL & Reviewed Data-Payload Promotion
+
+- Added host-agnostic `docs/usecases/USC-0029-reviewed-data-payload-promotion.md` (registered in `README.md` and `examples/usecases/README.md`) defining the two-job split-privilege batch DAG contract:
+  - **Job 1 (`extract-and-gate`):** Private Kueue batch export over owner-scoped DuckLake + RustFS Parquet joining wearable biometrics/GPX, photo EXIF clusters/trail gates, and reconciled financial card transactions (including unphotographed airport layover reconstruction and baseline vs. out-of-normal spend anomaly curves with `NULL` on unobserved days), enforced by a recursive, schema-aware fail-closed N2K/per-field allowlist gate.
+  - **Job 2 (`promote-payload`):** Lake-blind publisher enforcing symlink rejection, `payload_sha256`, `allowlist_sha256`, `slug`, and `data_boundary: "sanitized-external-ok"` verification, and atomically promoting versioned blobs + CAS pointer swaps + promotion receipts while retaining the last-good pointer and cleaning temp files on any failure.
+- Added self-contained, fully fictitious synthetic-trip fixture and test suite under `examples/usecases/reviewed-data-payload-promotion/` (`README.md`, `workflow.yaml`, `synthetic-trip-raw.json`, `allowlist-policy.json`, `gate-and-promote.mjs`, `gate-and-promote.test.mjs`) validated by `scripts/validate-usecases.mjs` and `node --test`.
+- Cross-linked `USC-0013`, `USC-0018`, `USC-0025`, and the split-privilege publisher pattern (`ks/foundry-actions#13`, pending merge).

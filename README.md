@@ -196,6 +196,7 @@ These visuals are planned for `docs/assets/readme/` (and the Foundry lab page) s
 - [Standardized Website Audit & Playwright Evidence Bundle (`USC-0028`)](docs/usecases/USC-0028-website-evidence-audit.md)
 - [Daily Database → Parquet Sync on RustFS](docs/usecases/USC-0006-daily-duckdb-parquet-sync.md)
 - [Data-Lake ETL Repository on Forgejo & RustFS](docs/usecases/USC-0013-datalake-etl-repository.md)
+- [Split-Privilege Batch ETL & Reviewed Data-Payload Promotion (`USC-0029`)](docs/usecases/USC-0029-reviewed-data-payload-promotion.md)
 - [OCI Container Registry, Buildx Caching & Nix Binary Cache on RustFS](docs/usecases/USC-0009-oci-registry-buildx-nix-cache.md)
 - [Generic K3s Push-to-Cluster Deployment via Forgejo OIDC](docs/usecases/USC-0016-k3s-oidc-push-deploy.md)
 - [Presence-Aware Dual-Node Topology & Multi-Harness Routing](docs/usecases/USC-0004-presence-aware-dual-node-routing.md)
