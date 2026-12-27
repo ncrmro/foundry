@@ -24,15 +24,25 @@ kubectl kustomize docs/runbooks/k8s/overlays/dev
 
 > These manifests are reference runbooks, not a turnkey cluster installer. Adapt storage classes, ingress, TLS, and secrets management to your cluster.
 
-## How Foundry Fits Into `ks.systems/services`
+## How Foundry Fits Into **Arbiter** and `ks.systems/services`
 
-[`ks.systems/services`](https://github.com/keystone-systems/services) is the host-agnostic Kubernetes GitOps service layer for Keystone fleets. It organizes Foundry workloads along a three-rung progression from local Compose to production clusters:
+Foundry keeps its core repository focused on Compose workflows and portable standards. For multi-node Kubernetes scheduling, presence-aware GPU preemption, Need-to-Know AI egress control, and CI provenance guardrails, Foundry recommends a two-layer split:
+
+1. **Vendor-neutral scheduling & AI arbitration contracts — Arbiter (`ncrmro/arbiter`):** Declarative Kustomize overlays and JSON Schemas (packaged as Kustomize bases ready for Cosign-signed Flux OCI distribution — no custom Helm chart or daemon in `v0.1`; operators self-publish from a clone until an official public artifact is published) defining:
+   - 4-tier Kueue `v1beta2` `WorkloadPriorityClass` (`interactive-high: 1000` > `ci-batch: 500` > `batch-deferrable: 100` > `cron-low: 10`) + Kubernetes `PriorityClass` tiers (`arbiter-interactive` > `arbiter-batch`),
+   - Two-step workstation Presence Gate (`Node` taint **plus** `ResourceFlavor.spec.nodeTaints` via a dedicated SSA field manager so Kueue spills untolerated jobs immediately rather than stranding Pods in `Pending`),
+   - Verified Envoy AI Gateway priority (`X-Arbiter-Traffic-Class`, `X-Vllm-Priority: -10 / 0 / 10 / 20`, monotone downgrade `max(verified, self_reported)`),
+   - Need-to-Know `data_boundary` (`local-only` default `< sanitized-external-ok < upstream-ok`) with optional flat-rate `hosted-subscription` spillover and blocked-by-default `upstream-payg` (enforced today via identity/route-prefix RBAC + namespace `NetworkPolicy`; per-request `data_boundary` schema validation is `[target]`),
+   - Single-GPU cooperative batch sharing (CPU query embeddings + 1-pod serialized GPU batch queue + VRAM/busy headroom `503 Retry-After` fallback) and native K8s CEL CI admission guardrails.
+2. **Keystone cluster implementation — [`ks.systems/services`](https://github.com/keystone-systems/services) (`services/foundry-kueue/`):** Implements those Arbiter contracts as a host-agnostic, cluster-scoped Kustomize base (`kueue-flavors.yaml`, `kueue-priority.yaml`, `kueue-queues.yaml`, and User 1 fleet `alerts/prometheus-rule.yaml`), designed for downstream Flux GitOps fleet overlays (fleets may import the base directly or mirror its contracts while migrating legacy queues).
+
+It organizes Foundry workloads along a three-rung progression from local Compose to production clusters:
 
 | Rung | Environment | Purpose |
 | --- | --- | --- |
 | **Rung 1 — Local Compose** | This repository (`compose/`) | Fast single-host iteration on Forgejo, RustFS, workflows, and E2E tests with zero Kubernetes overhead |
-| **Rung 2 — Workstation Kube + Kueue** | `ks.systems/services` (`services/foundry-kueue/`) | Disposable workstation Kubernetes with Kueue priority/preemption and `NetworkPolicy` egress containment |
-| **Rung 3 — Production Fleet Overlays** | Downstream cluster overlays | Fleet-managed K3s clusters with Envoy Gateway edge routing, Spegel P2P image caching, OpenBao + External Secrets Operator, and Kata VM isolation |
+| **Rung 2 — Workstation Kube + Kueue** | `ks.systems/services` (`services/foundry-kueue/`, implementing Arbiter contracts) | Disposable workstation Kubernetes with 4-tier Kueue `v1beta2` priority/preemption, `arbiter-interactive`/`arbiter-batch` pod classes, and `NetworkPolicy` egress containment |
+| **Rung 3 — Production Fleet Overlays** | Downstream cluster overlays | Fleet-managed K3s clusters adopting `ks.systems/services` contracts via Flux GitOps with Envoy AI Gateway, Spegel, OpenBao, Grafana/Mimir alerts, and Kata VM isolation |
 
 ### Shared 3-Field Workload Contract
 

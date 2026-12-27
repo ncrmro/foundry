@@ -97,16 +97,36 @@ sum by (reason) (increase(supervisor_policy_blocks_total[1h]))
 
 ---
 
-## 4. Reference Manifests: Envoy AI Gateway, Personal Codex Subscription & Presence-Aware Kueue
+## 4. Reference Manifests: Arbiter Contracts, `ks.systems/services` Implementation & Presence-Aware Kueue
 
-The manifests below are **Keystone-agnostic** reference configurations for a single-author cluster with one Spark node (`spark-node`), one desktop workstation GPU (`workstation-gpu`), Envoy AI Gateway (`aigateway.envoyproxy.io/v1beta1`), and Kueue (`kueue.x-k8s.io/v1beta2`). Replace `foundry.example.internal` and `inference` / `foundry-dev` namespaces to match your cluster.
+For production and homelab clusters, Foundry recommends adopting the **Arbiter** (`ncrmro/arbiter`) declarative Kustomize overlays (packageable as Cosign-signed Flux OCI bundles — no custom Helm chart) and, on Keystone fleets, adopting the **`ks.systems/services`** implementation (`services/foundry-kueue/` + `services/foundry-kueue/alerts/`).
 
-### A. Kueue ResourceFlavors, PriorityClasses & Preempting ClusterQueue
+The inline manifests below illustrate the minimal **Keystone-agnostic** contract for a single-author cluster with one Spark node (`spark-node`), one desktop workstation GPU (`workstation-gpu`), Envoy AI Gateway (`aigateway.envoyproxy.io/v1beta1`), and Kueue (`kueue.x-k8s.io/v1beta2`). Replace `foundry.example.internal` and `inference` / `foundry-dev` namespaces to match your cluster.
 
-Maps node labels (`foundry.gpu=none|workstation|spark`) to unified quotas and lets `interactive-high` preempt `batch-deferrable` immediately:
+### A. Kueue ResourceFlavors, 4-Tier PriorityClasses & Preempting ClusterQueue
+
+Maps node labels (`foundry.gpu=none|workstation|spark`) to unified quotas, separates resident vs. batch Pod preemption (`arbiter-interactive` > `arbiter-batch`), and lets higher tiers preempt lower tiers immediately (`interactive-high > ci-batch > batch-deferrable > cron-low`):
 
 ```yaml
 # kueue-foundry.yaml
+apiVersion: scheduling.k8s.io/v1
+kind: PriorityClass
+metadata:
+  name: arbiter-interactive
+value: 100000
+globalDefault: false
+preemptionPolicy: PreemptLowerPriority
+description: "Interactive humans and resident conversational agents; preempts arbiter-batch pods."
+---
+apiVersion: scheduling.k8s.io/v1
+kind: PriorityClass
+metadata:
+  name: arbiter-batch
+value: 10000
+globalDefault: false
+preemptionPolicy: PreemptLowerPriority
+description: "Background CI, eval, OCR, and cron workloads; yields to arbiter-interactive pods."
+---
 apiVersion: kueue.x-k8s.io/v1beta2
 kind: ResourceFlavor
 metadata:
@@ -122,15 +142,9 @@ metadata:
 spec:
   nodeLabels:
     foundry.gpu: workstation
-  # CRITICAL: Use `nodeTaints`, NOT `tolerations`!
-  # Kueue injects `spec.tolerations` into every admitted pod (which would let batch-deferrable
-  # jobs silently bypass the desktop presence taint). Setting `nodeTaints` restricts admission
-  # to pods that explicitly declare a matching toleration (`interactive-high`), causing
-  # batch-deferrable jobs to spill to `gpu-spark` or queue cleanly when the desktop is active.
-  nodeTaints:
-    - key: foundry.example/desktop-active
-      value: "true"
-      effect: NoSchedule
+  # CRITICAL: Never put presence taints in `spec.tolerations` (Kueue injects tolerations
+  # into admitted pods, bypassing the taint), and omit `nodeTaints: []` from GitOps manifests
+  # so Flux SSA never wipes live runtime presence taints applied by the host Presence Gate.
 ---
 apiVersion: kueue.x-k8s.io/v1beta2
 kind: ResourceFlavor
@@ -145,14 +159,28 @@ kind: WorkloadPriorityClass
 metadata:
   name: interactive-high
 value: 1000
-description: "Interactive author sessions; preempts batch-deferrable."
+description: "Interactive author sessions; preempts all lower tiers."
+---
+apiVersion: kueue.x-k8s.io/v1beta2
+kind: WorkloadPriorityClass
+metadata:
+  name: ci-batch
+value: 500
+description: "Interactive PR checks and urgent builder jobs; preempts batch-deferrable and cron-low."
 ---
 apiVersion: kueue.x-k8s.io/v1beta2
 kind: WorkloadPriorityClass
 metadata:
   name: batch-deferrable
 value: 100
-description: "Unattended Foundry Actions / eval jobs; preemptable by interactive-high."
+description: "Unattended Foundry Actions / eval / indexing jobs; preemptable by interactive-high and ci-batch."
+---
+apiVersion: kueue.x-k8s.io/v1beta2
+kind: WorkloadPriorityClass
+metadata:
+  name: cron-low
+value: 10
+description: "Scheduled maintenance and overnight sweeps; first to yield."
 ---
 apiVersion: kueue.x-k8s.io/v1beta2
 kind: ClusterQueue
@@ -195,16 +223,27 @@ spec:
   clusterQueue: foundry-cluster-queue
 ```
 
-### B. Workstation Presence Signal (Taint Toggle)
+### B. Workstation Presence Signal (Two-Step Taint Toggle)
 
-Run from the workstation's desktop lock/idle hook (e.g., `hypridle`, `loginctl`, or a systemd user unit) with a kubeconfig scoped solely to tainting `workstation-gpu`:
+Run from the workstation's desktop lock/idle hook (e.g., `hypridle`, `loginctl`, or a systemd user unit) with a `resourceNames`-scoped `ClusterRole` (paired in hardened clusters with a `ValidatingAdmissionPolicy` restricting mutations to `arbiter.dev/workstation-active` and `spec.nodeTaints`, since Kubernetes RBAC alone cannot narrow `patch nodes` to taints only) — or reuse Arbiter's `examples/two-node-home/presence-gate.sh` with `ARBITER_WORKSTATION_FLAVOR=gpu-workstation`. Updating **both** the `ResourceFlavor` and the `Node` is mandatory (tainting only the `Node` strands Kueue-admitted Pods in `Pending`), and passing a dedicated `--field-manager=arbiter-presence-gate` (never default `kubectl-patch`, whose `kubectl*` prefix Flux SSA reclaims) prevents GitOps reconciliation from wiping live taints:
 
 ```sh
-# When author unlocks / becomes active:
-kubectl taint nodes workstation-gpu foundry.example/desktop-active=true:NoSchedule --overwrite
+# When author unlocks / becomes active (patch ResourceFlavor first, then Node):
+kubectl patch resourceflavor gpu-workstation --type=merge \
+  --field-manager=arbiter-presence-gate \
+  -p '{"spec":{"nodeTaints":[{"key":"arbiter.dev/workstation-active","value":"true","effect":"NoSchedule"}]}}'
+kubectl taint nodes workstation-gpu arbiter.dev/workstation-active=true:NoSchedule --overwrite
 
-# When author locks / goes idle (> 10m):
-kubectl taint nodes workstation-gpu foundry.example/desktop-active:NoSchedule- || true
+# When author locks / goes idle (> 10m; untaint Node first, fail on RBAC/API errors
+# before clearing ResourceFlavor so a tainted Node never regains batch admission):
+if ! err=$(kubectl taint nodes workstation-gpu arbiter.dev/workstation-active:NoSchedule- 2>&1); then
+  case "$err" in
+    *"not found"*) ;;
+    *) echo "$err" >&2; exit 1 ;;
+  esac
+fi
+kubectl patch resourceflavor gpu-workstation --type=merge \
+  --field-manager=arbiter-presence-gate -p '{"spec":{"nodeTaints":null}}'
 ```
 
 ### C. Envoy AI Gateway Backends & Routes (Spark + Workstation + Personal Codex Subscription + Anthropic)
@@ -477,12 +516,12 @@ spec:
                 defaultMode: 0444
 ```
 
-### E. Envoy AI Gateway Priority & Traffic-Class Policy (Lua)
+### E. Envoy AI Gateway Priority & Traffic-Class Policy (Arbiter `v0.1` Lua)
 
-Requires `extensionApis.enableLua: true` on Envoy Gateway. Runs after token verification and before AI routing so clients can never forge higher priority:
+Requires `extensionApis.enableLua: true` on Envoy Gateway and `metricsRequestHeaderAttributes: "x-arbiter-traffic-class:arbiter.traffic_class"` on Envoy AI Gateway. Runs after token verification and before AI routing using monotone downgrade (`max(verified, self_reported)` — callers may lower priority, never escalate):
 
 ```yaml
-# request-priority.yaml
+# request-priority.yaml (matches Arbiter manifests/ai-gateway/request-priority.yaml)
 apiVersion: gateway.envoyproxy.io/v1alpha1
 kind: EnvoyExtensionPolicy
 metadata:
@@ -495,35 +534,47 @@ spec:
     - type: Inline
       inline: |
         -- vLLM --scheduling-policy priority uses Unix nice ordering (lower = served first):
-        --   -10 = interactive author harness (codex / pi / agy / claude)
-        --     0 = Foundry Actions batch jobs
-        --    10 = evals
+        --   -10 = interactive human / authorized resident agent
+        --     0 = CI / Forgejo Actions batch jobs
+        --    10 = evals / batch-deferrable
+        --    20 = scheduled cron / opportunistic sweeps
         local interactive_issuers = {
           ["https://idm.foundry.example.internal/oauth2/openid/author-cli"] = true,
+          ["https://idm.foundry.example.internal/oauth2/openid/ai-gateway-web"] = true,
           ["https://kubernetes.default.svc.cluster.local"] = true,
         }
-        local unattended_clients = { ["evals"] = "10", ["forgejo-actions"] = "0" }
+        local actions_issuers = {
+          ["https://git.foundry.example.internal/api/actions"] = true,
+        }
+        local self_reported = { ["forgejo-actions"] = 0, ["evals"] = 10, ["cron"] = 20 }
 
         function envoy_on_request(request_handle)
           local headers = request_handle:headers()
+          local issuer = headers:get("client-issuer") or ""
           local client_name = string.lower(headers:get("client-name") or "")
-          local priority = unattended_clients[client_name]
-          local traffic_class = nil
+          local vcs_event = string.lower(headers:get("vcs-event") or "")
+          local vcs_wf = string.lower(headers:get("vcs-workflow-ref") or "")
 
-          if priority == nil then
-            if interactive_issuers[headers:get("client-issuer") or ""] then
-              priority = "-10"
-              traffic_class = "interactive"
+          local verified = 0
+          if interactive_issuers[issuer] then
+            verified = -10
+          elseif actions_issuers[issuer] then
+            if vcs_event == "schedule" or vcs_wf:match("/workflows/cron%-") then
+              verified = 20
             else
-              priority = "0"
-              traffic_class = "batch"
+              verified = 0
             end
-          else
-            traffic_class = (client_name == "evals") and "eval" or "batch"
           end
 
-          headers:replace("x-vllm-priority", priority)
-          headers:replace("x-foundry-traffic-class", traffic_class)
+          local reported = self_reported[client_name]
+          local priority = verified
+          if reported ~= nil and reported > priority then
+            priority = reported
+          end
+
+          local traffic_class = priority < 0 and "interactive" or "batch"
+          headers:replace("x-vllm-priority", tostring(priority))
+          headers:replace("x-arbiter-traffic-class", traffic_class)
         end
 ```
 

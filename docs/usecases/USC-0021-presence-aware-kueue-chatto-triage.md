@@ -24,5 +24,7 @@ Keep ChatOps responsive when a human mentions a bot in Chatto while background e
 
 ## Reference Implementation & Verification
 
+- **Upstream Scheduling & Arbitration Contract:** **Arbiter** (`ncrmro/arbiter` — 4-tier Kueue `v1beta2` `interactive-high > ci-batch > batch-deferrable > cron-low`, `arbiter-interactive`/`arbiter-batch` pod `PriorityClass`es, two-step `Node` + `ResourceFlavor.spec.nodeTaints` Presence Gate, and `examples/flux/`).
+- **Keystone Cluster Implementation:** **`ks.systems/services`** (`services/foundry-kueue/` + `services/foundry-kueue/alerts/`), adopted by downstream fleet overlays.
 - **Use-Case Example:** [`examples/usecases/chatto-kueue-triage/`](../../examples/usecases/chatto-kueue-triage/README.md).
 - **Fixture Validation:** Validated offline by `pnpm validate:usecases`; live Forgejo `@foundry-bot` assignment handoff verified by [`e2e/tests/agent-native-intake.spec.ts`](../../e2e/tests/agent-native-intake.spec.ts).

@@ -1,0 +1,4 @@
+# 2026-12-27 — Align Foundry K8s & Presence Docs with Arbiter and `ks.systems/services`
+
+- Updated `docs/kubernetes.services.md`, `docs/usecases/USC-0004-presence-aware-dual-node-routing.md`, `docs/usecases/USC-0021-presence-aware-kueue-chatto-triage.md`, and `docs/runbook.md` to establish the two-layer boundary between **Arbiter** (`ncrmro/arbiter` vendor-neutral scheduling, N2K routing, and Flux OCI Kustomize contracts — no custom Helm chart) and **`ks.systems/services`** (`services/foundry-kueue/` + `alerts/` cluster-scoped Keystone implementation consumed by downstream fleet overlays).
+- Aligned runbook §4 with Arbiter `v0.1` (`arbiter-interactive` / `arbiter-batch` pod `PriorityClass`es, 4-tier Kueue `v1beta2` `WorkloadPriorityClass` hierarchy, Flux-SSA-safe omission of static `nodeTaints`, and the two-step `ResourceFlavor` + `Node` Presence Gate toggle).
