@@ -1,0 +1,172 @@
+{
+  "schema_version": "ATIF-v1.8",
+  "session_id": "website-audit-example-2026-12-26",
+  "agent": {
+    "name": "foundry-website-audit",
+    "version": "0.1.0",
+    "model_name": null
+  },
+  "steps": [
+    {
+      "step_id": 1,
+      "timestamp": "2026-12-26T12:00:00Z",
+      "source": "user",
+      "message": "Run website-audit against https://preview.example.com/example-org/website/pr/42/ (target_type=url, dry_run=false)"
+    },
+    {
+      "step_id": 2,
+      "timestamp": "2026-12-26T12:00:04Z",
+      "source": "agent",
+      "message": "Discovery audit crawled 2 page(s): sitemap_urls=2, lastmod_coverage_pct=100, broken_pages=0"
+    },
+    {
+      "step_id": 3,
+      "timestamp": "2026-12-26T12:00:08Z",
+      "source": "system",
+      "message": "Website audit PASSED (https://preview.example.com/example-org/website/pr/42/)"
+    }
+  ],
+  "final_metrics": {
+    "total_prompt_tokens": 0,
+    "total_completion_tokens": 0,
+    "total_cost_usd": 0,
+    "total_steps": 3
+  },
+  "extra": {
+    "benchmark": "website-audit",
+    "passed": true,
+    "failures": [],
+    "foundry": {
+      "flow": "website-audit",
+      "actor": "foundry-bot",
+      "repo": "example-org/website",
+      "commit_sha": "abc1234",
+      "pr_number": 42,
+      "release_id": "rel-2026.12.26",
+      "stages": [
+        { "id": "discovery", "status": "ok" },
+        { "id": "playwright", "status": "ok" },
+        { "id": "lighthouse", "status": "ok" }
+      ]
+    },
+    "website_audit": {
+      "audited_at": "2026-12-26T12:00:08Z",
+      "target_type": "url",
+      "target_url": "https://preview.example.com/example-org/website/pr/42/",
+      "dry_run": false,
+      "release_id": "rel-2026.12.26",
+      "endpoints": {
+        "robots_txt": {
+          "status": 200,
+          "ok": true,
+          "sitemaps": ["https://preview.example.com/sitemap.xml"],
+          "wildcard_rules": 1
+        },
+        "sitemap_xml": {
+          "status": 200,
+          "ok": true,
+          "kind": "urlset",
+          "url_count": 2,
+          "valid_lastmod_count": 2,
+          "lastmod_coverage_pct": 100
+        },
+        "rss_xml": { "status": 200, "ok": true, "item_count": 1 },
+        "llms_txt": { "status": 200, "ok": true, "link_count": 2 },
+        "index_json": { "status": 200, "ok": true, "item_count": 2 },
+        "version_json": { "status": 200, "ok": true, "release_id": "rel-2026.12.26" }
+      },
+      "page_summary": {
+        "crawled_pages": 2,
+        "broken_pages": 0,
+        "canonical_matches": 2,
+        "noindex_pages": 0,
+        "og_pages": 2,
+        "json_ld_pages": 2
+      },
+      "playwright": {
+        "status": "ok",
+        "http_status": 200,
+        "console_error_count": 0,
+        "page_error_count": 0,
+        "desktop_overflow_x": false,
+        "mobile_overflow_x": false,
+        "screenshots": ["screenshots/desktop-home.png", "screenshots/mobile-home.png"],
+        "har": {
+          "present": true,
+          "request_count": 6,
+          "failed_requests": 0,
+          "transfer_bytes": 18420,
+          "body_bytes": 17100,
+          "status_2xx": 6,
+          "status_3xx": 0,
+          "status_4xx": 0,
+          "status_5xx": 0,
+          "avg_time_ms": 18
+        }
+      },
+      "lighthouse": {
+        "status": "ok",
+        "url": "https://preview.example.com/example-org/website/pr/42/",
+        "performance": 99,
+        "accessibility": 100,
+        "best_practices": 100,
+        "seo": 100,
+        "fcp_ms": 320,
+        "lcp_ms": 480,
+        "tbt_ms": 0,
+        "cls": 0,
+        "ttfb_ms": 24
+      },
+      "pages": [
+        {
+          "path": "/",
+          "url": "https://preview.example.com/",
+          "final_url": "https://preview.example.com/",
+          "http_status": 200,
+          "redirect_count": 0,
+          "ttfb_ms": 20,
+          "robots_allowed": true,
+          "noindex": false,
+          "x_robots_tag": null,
+          "canonical": "https://preview.example.com/",
+          "canonical_matches_self": true,
+          "title": "Example Site",
+          "has_og": true,
+          "og_tag_count": 4,
+          "has_json_ld": true,
+          "json_ld_types": ["WebSite"],
+          "in_sitemap": true,
+          "sitemap_lastmod": "2026-12-26T00:00:00Z",
+          "sitemap_valid_lastmod": true,
+          "in_rss": false,
+          "in_llms_txt": true,
+          "in_index_json": true
+        },
+        {
+          "path": "/about",
+          "url": "https://preview.example.com/about",
+          "final_url": "https://preview.example.com/about",
+          "http_status": 200,
+          "redirect_count": 0,
+          "ttfb_ms": 18,
+          "robots_allowed": true,
+          "noindex": false,
+          "x_robots_tag": null,
+          "canonical": "https://preview.example.com/about",
+          "canonical_matches_self": true,
+          "title": "About Example",
+          "has_og": true,
+          "og_tag_count": 4,
+          "has_json_ld": true,
+          "json_ld_types": ["AboutPage"],
+          "in_sitemap": true,
+          "sitemap_lastmod": "2026-12-26T00:00:00Z",
+          "sitemap_valid_lastmod": true,
+          "in_rss": true,
+          "in_llms_txt": true,
+          "in_index_json": true
+        }
+      ]
+    }
+  }
+}

@@ -97,9 +97,9 @@ process.stdout.write('["durability","throughput","cost-model"]');
 
 test("resolveMapReducePlan forwards the default and custom Pi timeouts", async () => {
   const timeouts = [];
-  const runCell = async ({ timeoutMs }) => {
+  const runCell = async ({ timeoutMs = undefined }) => {
     timeouts.push(timeoutMs);
-    return { content: '["durability","throughput"]' };
+    return { status: 200, content: '["durability","throughput"]', usage: {}, attempts: 1, retries: 0, preempted: false };
   };
   const opts = { planPrompt: "Plan a review", gatewayUrl: "https://example.com" };
   await resolveMapReducePlan(opts, runCell);

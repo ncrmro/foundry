@@ -1,0 +1,182 @@
+name: Foundry Website Evidence Audit
+description: Standardized Playwright (minimal HAR, screenshots, console/page-error check), Lighthouse, Sitemap/Discovery audit, and uncompressed ATIF-v1.8 evidence bundle for static S3/RustFS previews and Astro/Cloudflare Worker targets.
+
+inputs:
+  target_url:
+    description: "Live or preview HTTP(S) URL to audit (e.g., RustFS preview URL, Cloudflare Worker URL, or local server). Optional when source_dir or start_command is provided."
+    required: false
+    default: ""
+  target_type:
+    description: "Target deployment mode: auto, url, static-dir, or worker-preview"
+    required: false
+    default: "auto"
+  source_dir:
+    description: "Local built static directory to serve over an ephemeral localhost server when auditing static bundles directly."
+    required: false
+    default: ""
+  start_command:
+    description: "Optional shell command to start a local Astro or Cloudflare Worker preview server (e.g., 'pnpm preview --host 127.0.0.1 --port 4321')."
+    required: false
+    default: ""
+  ready_path:
+    description: "Path polled for HTTP < 500 when start_command is used."
+    required: false
+    default: "/"
+  ready_timeout_ms:
+    description: "Timeout in milliseconds waiting for start_command server readiness."
+    required: false
+    default: "30000"
+  test_command:
+    description: "Optional repo-local Playwright or functional E2E command executed against the live target with sanitized env (TARGET_URL, BASE_URL, AUDIT_OUT_DIR, EVIDENCE_DIR injected)."
+    required: false
+    default: ""
+  test_timeout_ms:
+    description: "Timeout in milliseconds for test_command execution."
+    required: false
+    default: "600000"
+  routes:
+    description: "Optional comma-separated paths to always audit in addition to sitemap.xml URLs (e.g., '/,/docs/')."
+    required: false
+    default: "/"
+  max_pages:
+    description: "Maximum number of sitemap/route pages to crawl during the discovery audit."
+    required: false
+    default: "25"
+  out_dir:
+    description: "Output directory for uncompressed evidence artifacts (atif.json, discovery-audit.json, network.har, lighthouse-*.json, screenshots/*.png)."
+    required: false
+    default: "dist-audit"
+  run_playwright:
+    description: "Playwright capture mode: auto (run if installed), required, or skip"
+    required: false
+    default: "auto"
+  run_lighthouse:
+    description: "Lighthouse audit mode: auto (run if installed), required, or skip"
+    required: false
+    default: "auto"
+  min_performance:
+    description: "Minimum Lighthouse Performance score (0-100, 0 disables threshold)."
+    required: false
+    default: "0"
+  min_accessibility:
+    description: "Minimum Lighthouse Accessibility score (0-100, 0 disables threshold)."
+    required: false
+    default: "0"
+  min_best_practices:
+    description: "Minimum Lighthouse Best Practices score (0-100, 0 disables threshold)."
+    required: false
+    default: "0"
+  min_seo:
+    description: "Minimum Lighthouse SEO score (0-100, 0 disables threshold)."
+    required: false
+    default: "0"
+  require_sitemap:
+    description: "Fail audit when /sitemap.xml is missing or invalid (true/false)."
+    required: false
+    default: "true"
+  require_lastmod:
+    description: "Fail audit when sitemap <url> entries lack valid <lastmod> dates (true/false)."
+    required: false
+    default: "false"
+  require_canonical:
+    description: "Fail audit when crawled HTML pages lack a self-matching <link rel='canonical'> (true/false)."
+    required: false
+    default: "false"
+  require_discovery_files:
+    description: "Optional comma-separated discovery paths required to return HTTP 200 (e.g., 'robots.txt,sitemap.xml,rss.xml,llms.txt,index.json')."
+    required: false
+    default: "robots.txt,sitemap.xml"
+  release_id:
+    description: "Optional release identifier or git SHA for ATIF and longitudinal attribution."
+    required: false
+    default: ""
+  pr_number:
+    description: "Optional PR number recorded in ATIF metadata."
+    required: false
+    default: ""
+  dry_run:
+    description: "Offline dry-run mode (true/false) for hermetic nektos/act smoke verification."
+    required: false
+    default: "false"
+
+outputs:
+  passed:
+    description: "Whether all enabled audit gates passed ('true' or 'false')"
+    value: ${{ steps.audit.outputs.passed }}
+  out_dir:
+    description: "Directory containing uncompressed audit evidence artifacts"
+    value: ${{ steps.audit.outputs.out_dir }}
+  atif_path:
+    description: "Path to emitted uncompressed ATIF-v1.8 summary JSON"
+    value: ${{ steps.audit.outputs.atif_path }}
+  discovery_path:
+    description: "Path to emitted discovery-audit.json"
+    value: ${{ steps.audit.outputs.discovery_path }}
+  har_path:
+    description: "Path to emitted minimal uncompressed network.har (empty if Playwright skipped)"
+    value: ${{ steps.audit.outputs.har_path }}
+  lighthouse_json_path:
+    description: "Path to emitted lighthouse-report.json (empty if Lighthouse skipped)"
+    value: ${{ steps.audit.outputs.lighthouse_json_path }}
+  screenshot_files:
+    description: "Comma-separated relative screenshot paths inside out_dir"
+    value: ${{ steps.audit.outputs.screenshot_files }}
+  sitemap_urls:
+    description: "Number of URLs discovered in sitemap.xml"
+    value: ${{ steps.audit.outputs.sitemap_urls }}
+  lastmod_coverage_pct:
+    description: "Percentage of sitemap URLs with valid ISO-8601 <lastmod>"
+    value: ${{ steps.audit.outputs.lastmod_coverage_pct }}
+  lighthouse_performance:
+    description: "Lighthouse Performance score (0-100, or empty if skipped)"
+    value: ${{ steps.audit.outputs.lighthouse_performance }}
+  lighthouse_accessibility:
+    description: "Lighthouse Accessibility score (0-100, or empty if skipped)"
+    value: ${{ steps.audit.outputs.lighthouse_accessibility }}
+  lighthouse_best_practices:
+    description: "Lighthouse Best Practices score (0-100, or empty if skipped)"
+    value: ${{ steps.audit.outputs.lighthouse_best_practices }}
+  lighthouse_seo:
+    description: "Lighthouse SEO score (0-100, or empty if skipped)"
+    value: ${{ steps.audit.outputs.lighthouse_seo }}
+  test_status:
+    description: "Status of optional test_command ('ok', 'failed', or 'skipped')"
+    value: ${{ steps.audit.outputs.test_status }}
+
+runs:
+  using: composite
+  steps:
+    - id: audit
+      shell: sh
+      env:
+        INPUT_TARGET_URL: ${{ inputs.target_url }}
+        INPUT_TARGET_TYPE: ${{ inputs.target_type }}
+        INPUT_SOURCE_DIR: ${{ inputs.source_dir }}
+        INPUT_START_COMMAND: ${{ inputs.start_command }}
+        INPUT_READY_PATH: ${{ inputs.ready_path }}
+        INPUT_READY_TIMEOUT_MS: ${{ inputs.ready_timeout_ms }}
+        INPUT_TEST_COMMAND: ${{ inputs.test_command }}
+        INPUT_TEST_TIMEOUT_MS: ${{ inputs.test_timeout_ms }}
+        INPUT_ROUTES: ${{ inputs.routes }}
+        INPUT_MAX_PAGES: ${{ inputs.max_pages }}
+        INPUT_OUT_DIR: ${{ inputs.out_dir }}
+        INPUT_RUN_PLAYWRIGHT: ${{ inputs.run_playwright }}
+        INPUT_RUN_LIGHTHOUSE: ${{ inputs.run_lighthouse }}
+        INPUT_MIN_PERFORMANCE: ${{ inputs.min_performance }}
+        INPUT_MIN_ACCESSIBILITY: ${{ inputs.min_accessibility }}
+        INPUT_MIN_BEST_PRACTICES: ${{ inputs.min_best_practices }}
+        INPUT_MIN_SEO: ${{ inputs.min_seo }}
+        INPUT_REQUIRE_SITEMAP: ${{ inputs.require_sitemap }}
+        INPUT_REQUIRE_LASTMOD: ${{ inputs.require_lastmod }}
+        INPUT_REQUIRE_CANONICAL: ${{ inputs.require_canonical }}
+        INPUT_REQUIRE_DISCOVERY_FILES: ${{ inputs.require_discovery_files }}
+        INPUT_RELEASE_ID: ${{ inputs.release_id || github.sha }}
+        INPUT_PR_NUMBER: ${{ inputs.pr_number }}
+        INPUT_DRY_RUN: ${{ inputs.dry_run }}
+      run: |
+        set -eu
+        if ! command -v node >/dev/null 2>&1; then
+          echo "ERROR: node (>=22) is required on PATH." >&2
+          exit 1
+        fi
+        node "${{ github.action_path }}/index.mjs"

@@ -1,0 +1,18 @@
+{
+  "schema_version": 1,
+  "site": "https://example.com",
+  "items": [
+    {
+      "url": "https://example.com/",
+      "path": "/",
+      "title": "Example Foundry Site",
+      "lastmod": "2026-12-26T00:00:00Z"
+    },
+    {
+      "url": "https://example.com/about",
+      "path": "/about",
+      "title": "About — Example Foundry Site",
+      "lastmod": "2026-12-26T00:00:00Z"
+    }
+  ]
+}

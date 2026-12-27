@@ -1,0 +1,322 @@
+name: Website Evidence Audit (Playwright + Lighthouse + Sitemap + ATIF)
+
+# Lowest-Common-Denominator (LCD) reusable website audit workflow (`USC-0028`):
+#   - Supports static S3/RustFS preview bundles (`source_dir` / preview URL) AND
+#     Astro / Cloudflare Worker targets (`target_url` / `start_command`)
+#   - Captures uncompressed minimal HAR (`{ mode: "minimal", content: "omit" }`),
+#     Playwright screenshots, console/page-error checks, Lighthouse scores/JSON,
+#     full sitemap/discovery audit (`robots.txt`, `sitemap.xml` + `<lastmod>`,
+#     canonical, `noindex`/`X-Robots-Tag`, `rss.xml`, OpenGraph, JSON-LD,
+#     `/llms.txt`, `/index.json`), and uncompressed `ATIF-v1.8` evidence
+#   - Optionally publishes the uncompressed evidence bundle to RustFS `foundry/pages/*`
+#     via `actions/pages-publish` (S3 SigV4 or OIDC Pages)
+
+on:
+  workflow_call:
+    inputs:
+      target_url:
+        description: "Live or preview HTTP(S) URL to audit"
+        type: string
+        required: false
+        default: ""
+      target_type:
+        description: "Target deployment mode (auto, url, static-dir, worker-preview)"
+        type: string
+        required: false
+        default: "auto"
+      source_dir:
+        description: "Local built static directory to audit directly (e.g. dist or site)"
+        type: string
+        required: false
+        default: ""
+      start_command:
+        description: "Optional command to launch a local Astro/Cloudflare Worker preview server"
+        type: string
+        required: false
+        default: ""
+      ready_path:
+        description: "Health/ready path polled when start_command is used"
+        type: string
+        required: false
+        default: "/"
+      ready_timeout_ms:
+        description: "Timeout in milliseconds waiting for start_command server readiness"
+        type: string
+        required: false
+        default: "30000"
+      test_command:
+        description: "Optional repo-local Playwright/functional E2E command executed against the live target (workflow_call only)"
+        type: string
+        required: false
+        default: ""
+      test_timeout_ms:
+        description: "Timeout in milliseconds for test_command"
+        type: string
+        required: false
+        default: "600000"
+      routes:
+        description: "Comma-separated routes to audit alongside sitemap.xml entries"
+        type: string
+        required: false
+        default: "/"
+      max_pages:
+        description: "Maximum sitemap/route pages crawled during discovery audit"
+        type: string
+        required: false
+        default: "25"
+      out_dir:
+        description: "Output directory for uncompressed evidence artifacts"
+        type: string
+        required: false
+        default: "dist-audit"
+      run_playwright:
+        description: "Playwright mode (auto, required, skip)"
+        type: string
+        required: false
+        default: "auto"
+      run_lighthouse:
+        description: "Lighthouse mode (auto, required, skip)"
+        type: string
+        required: false
+        default: "auto"
+      min_performance:
+        description: "Minimum Lighthouse Performance score (0 disables)"
+        type: string
+        required: false
+        default: "0"
+      min_accessibility:
+        description: "Minimum Lighthouse Accessibility score (0 disables)"
+        type: string
+        required: false
+        default: "0"
+      min_best_practices:
+        description: "Minimum Lighthouse Best Practices score (0 disables)"
+        type: string
+        required: false
+        default: "0"
+      min_seo:
+        description: "Minimum Lighthouse SEO score (0 disables)"
+        type: string
+        required: false
+        default: "0"
+      require_sitemap:
+        description: "Fail when sitemap.xml is missing or invalid"
+        type: boolean
+        required: false
+        default: true
+      require_lastmod:
+        description: "Fail when sitemap URLs omit valid ISO-8601 <lastmod>"
+        type: boolean
+        required: false
+        default: false
+      require_canonical:
+        description: "Fail when crawled HTML pages omit self-matching canonical link"
+        type: boolean
+        required: false
+        default: false
+      require_discovery_files:
+        description: "Comma-separated required discovery files"
+        type: string
+        required: false
+        default: "robots.txt,sitemap.xml"
+      publish_evidence:
+        description: "Publish uncompressed audit evidence to RustFS/Pages via actions/pages-publish"
+        type: boolean
+        required: false
+        default: false
+      pages_kind:
+        description: "Evidence publish prefix kind (pr, runs, branch, tmp)"
+        type: string
+        required: false
+        default: "runs"
+      pages_ref:
+        description: "Evidence publish ref (PR number, run ID, branch, or slug)"
+        type: string
+        required: false
+        default: ""
+      pr_number:
+        description: "Optional PR number for ATIF correlation & sticky comment"
+        type: string
+        required: false
+        default: ""
+      release_id:
+        description: "Optional release ID or commit SHA for longitudinal attribution"
+        type: string
+        required: false
+        default: ""
+      dry_run:
+        description: "Force deterministic offline dry-run mode"
+        type: boolean
+        required: false
+        default: false
+      runner:
+        description: "Runner label override (defaults to vars.CI_RUNNER or ubuntu-latest)"
+        type: string
+        required: false
+        default: ""
+    outputs:
+      passed:
+        description: "Whether all audit gates passed"
+        value: ${{ jobs.audit.outputs.passed }}
+      atif_path:
+        description: "Path to emitted uncompressed ATIF-v1.8 JSON"
+        value: ${{ jobs.audit.outputs.atif_path }}
+      evidence_url:
+        description: "Published evidence bundle URL (when publish_evidence=true)"
+        value: ${{ jobs.audit.outputs.evidence_url }}
+      sitemap_urls:
+        description: "Number of URLs discovered in sitemap.xml"
+        value: ${{ jobs.audit.outputs.sitemap_urls }}
+      lastmod_coverage_pct:
+        description: "Percentage of sitemap URLs with valid <lastmod>"
+        value: ${{ jobs.audit.outputs.lastmod_coverage_pct }}
+
+  # Note: Forgejo 17's workflow parser rejects `on.workflow_call.secrets` blocks on push/PR scans;
+  # callers pass optional RUSTFS_* / FOUNDRY_BOT_TOKEN secrets via `secrets: inherit` (matching map-reduce.yaml).
+  workflow_dispatch:
+    inputs:
+      target_url:
+        description: "Live or preview HTTP(S) URL to audit"
+        required: false
+        default: ""
+      target_type:
+        description: "Target deployment mode (auto, url, static-dir)"
+        required: false
+        default: "auto"
+      source_dir:
+        description: "Local built static directory to audit directly"
+        required: false
+        default: ""
+      routes:
+        description: "Comma-separated routes to audit alongside sitemap.xml entries"
+        required: false
+        default: "/"
+      max_pages:
+        description: "Maximum pages crawled during discovery audit"
+        required: false
+        default: "25"
+      out_dir:
+        description: "Output directory for uncompressed evidence artifacts"
+        required: false
+        default: "dist-audit"
+      run_playwright:
+        description: "Playwright mode (auto, required, skip)"
+        required: false
+        default: "auto"
+      run_lighthouse:
+        description: "Lighthouse mode (auto, required, skip)"
+        required: false
+        default: "auto"
+      require_sitemap:
+        description: "Fail when sitemap.xml is missing or invalid (true/false)"
+        required: false
+        default: "true"
+      require_lastmod:
+        description: "Fail when sitemap URLs omit valid ISO-8601 <lastmod> (true/false)"
+        required: false
+        default: "false"
+      require_canonical:
+        description: "Fail when crawled HTML pages omit self-matching canonical link (true/false)"
+        required: false
+        default: "false"
+      require_discovery_files:
+        description: "Comma-separated required discovery files"
+        required: false
+        default: "robots.txt,sitemap.xml"
+      publish_evidence:
+        description: "Publish uncompressed audit evidence to RustFS/Pages (true/false)"
+        required: false
+        default: "false"
+      dry_run:
+        description: "Force deterministic offline dry-run mode (true/false)"
+        required: false
+        default: "false"
+      runner:
+        description: "Runner label override"
+        required: false
+        default: ""
+
+jobs:
+  audit:
+    name: "Website Evidence Audit"
+    runs-on: ${{ inputs.runner || vars.CI_RUNNER || 'ubuntu-latest' }}
+    enable-openid-connect: true
+    outputs:
+      passed: ${{ steps.audit.outputs.passed }}
+      atif_path: ${{ steps.audit.outputs.atif_path }}
+      evidence_url: ${{ steps.publish.outputs.url || '' }}
+      sitemap_urls: ${{ steps.audit.outputs.sitemap_urls }}
+      lastmod_coverage_pct: ${{ steps.audit.outputs.lastmod_coverage_pct }}
+    steps:
+      - name: Fetch Foundry actions
+        env:
+          SERVER_URL: ${{ github.server_url }}
+        run: git clone --depth 1 --branch main "$SERVER_URL/ncrmro/foundry.git" .foundry
+
+      - name: Resolve paths
+        id: paths
+        shell: bash
+        env:
+          INPUT_OUT_DIR: ${{ inputs.out_dir || 'dist-audit' }}
+          INPUT_SOURCE_DIR: ${{ inputs.source_dir || '' }}
+        run: |
+          set -euo pipefail
+          if [ -n "${ACT_OUT_DIR:-}" ]; then
+            OUT_DIR="${ACT_OUT_DIR}/website-audit"
+          else
+            OUT_DIR="${INPUT_OUT_DIR}"
+          fi
+          SOURCE_DIR="${INPUT_SOURCE_DIR}"
+          if [ -n "$SOURCE_DIR" ] && [ ! -d "$SOURCE_DIR" ] && [ -n "${FOUNDRY_REPO_ROOT:-}" ] && [ -d "${FOUNDRY_REPO_ROOT}/${SOURCE_DIR}" ]; then
+            SOURCE_DIR="${FOUNDRY_REPO_ROOT}/${SOURCE_DIR}"
+          fi
+          echo "out_dir=${OUT_DIR}" >> "$GITHUB_OUTPUT"
+          echo "source_dir=${SOURCE_DIR}" >> "$GITHUB_OUTPUT"
+
+      - name: Run standardized website audit
+        id: audit
+        uses: ./.foundry/actions/website-audit
+        with:
+          target_url: ${{ inputs.target_url || '' }}
+          target_type: ${{ inputs.target_type || 'auto' }}
+          source_dir: ${{ steps.paths.outputs.source_dir }}
+          start_command: ${{ inputs.start_command || '' }}
+          ready_path: ${{ inputs.ready_path || '/' }}
+          ready_timeout_ms: ${{ inputs.ready_timeout_ms || '30000' }}
+          test_command: ${{ inputs.test_command || '' }}
+          test_timeout_ms: ${{ inputs.test_timeout_ms || '600000' }}
+          routes: ${{ inputs.routes || '/' }}
+          max_pages: ${{ inputs.max_pages || '25' }}
+          out_dir: ${{ steps.paths.outputs.out_dir }}
+          run_playwright: ${{ inputs.run_playwright || 'auto' }}
+          run_lighthouse: ${{ inputs.run_lighthouse || 'auto' }}
+          min_performance: ${{ inputs.min_performance || '0' }}
+          min_accessibility: ${{ inputs.min_accessibility || '0' }}
+          min_best_practices: ${{ inputs.min_best_practices || '0' }}
+          min_seo: ${{ inputs.min_seo || '0' }}
+          require_sitemap: ${{ inputs.require_sitemap != false && inputs.require_sitemap != 'false' }}
+          require_lastmod: ${{ inputs.require_lastmod == true || inputs.require_lastmod == 'true' }}
+          require_canonical: ${{ inputs.require_canonical == true || inputs.require_canonical == 'true' }}
+          require_discovery_files: ${{ inputs.require_discovery_files || 'robots.txt,sitemap.xml' }}
+          release_id: ${{ inputs.release_id || github.sha }}
+          pr_number: ${{ inputs.pr_number || '' }}
+          dry_run: ${{ inputs.dry_run == true || inputs.dry_run == 'true' }}
+
+      - name: Publish uncompressed evidence bundle to RustFS
+        id: publish
+        if: always() && (inputs.publish_evidence == true || inputs.publish_evidence == 'true') && env.ACT_OUT_DIR == '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+        uses: ./.foundry/actions/pages-publish
+        with:
+          action: publish
+          auth_mode: ${{ vars.PAGES_AUTH_MODE || 's3' }}
+          endpoint: ${{ (vars.PAGES_AUTH_MODE == 'oidc-pages' && vars.PAGES_BASE_URL) || secrets.RUSTFS_ENDPOINT || vars.PAGES_BASE_URL || '' }}
+          access_key: ${{ secrets.RUSTFS_ACCESS_KEY || '' }}
+          secret_key: ${{ secrets.RUSTFS_SECRET_KEY || '' }}
+          pages_base_url: ${{ vars.PAGES_BASE_URL || '' }}
+          source_dir: ${{ steps.paths.outputs.out_dir }}
+          kind: ${{ inputs.pages_kind || 'runs' }}
+          ref: ${{ inputs.pages_ref || inputs.pr_number || github.run_id || 'latest' }}
+          subpath: audit
+          forgejo_token: ${{ secrets.FOUNDRY_BOT_TOKEN || '' }}
+          pr_number: ${{ inputs.pr_number || '' }}
+          commit_sha: ${{ inputs.release_id || github.sha }}

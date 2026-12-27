@@ -1,0 +1,79 @@
+# Purpose: Standardized Website Audit & Playwright Evidence Bundle (`USC-0028`).
+# Supports both static S3/RustFS preview bundles and Astro / Cloudflare Worker targets.
+# Safe knobs: look for `# TUNE:` comments below.
+
+name: Website Evidence Audit
+
+concurrency:
+  group: website-audit-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      target_url:
+        description: "Optional live/preview URL override (leave empty to audit local build)"
+        type: string
+        default: ""
+
+jobs:
+  audit:
+    name: website-audit
+    # TUNE: Use `ubuntu-latest` for Playwright/Lighthouse or `ubuntu-slim` for discovery-only audits.
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
+    enable-openid-connect: true
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      # TUNE: Build your static bundle (Astro/Vite/HTML) or install dependencies for local preview.
+      - name: Build site
+        if: inputs.target_url == ''
+        run: |
+          echo "Replace with your build command (e.g., pnpm install --frozen-lockfile && pnpm build)"
+
+      # Option A (Static S3/RustFS or built static dir): set `source_dir: dist` (or `site`)
+      # Option B (Astro / Cloudflare Worker): set `start_command: "pnpm preview --host 127.0.0.1 --port 4321"` and `target_url: "http://127.0.0.1:4321/"`
+      # Option C (Live Cloudflare preview or prod URL): set `target_url: "https://example.com/"`
+      - name: Run Foundry website evidence audit
+        id: audit
+        uses: example-org/foundry/actions/website-audit@main
+        with:
+          target_url: ${{ inputs.target_url || '' }}
+          source_dir: dist
+          routes: "/"
+          max_pages: "25"
+          out_dir: dist-audit
+          run_playwright: auto
+          run_lighthouse: auto
+          require_sitemap: "true"
+          require_lastmod: "true"
+          require_canonical: "true"
+          require_discovery_files: "robots.txt,sitemap.xml,rss.xml,llms.txt,index.json"
+          pr_number: ${{ github.event.pull_request.number || '' }}
+          release_id: ${{ github.sha }}
+
+      # Optional: publish uncompressed evidence bundle (`atif.json`, `network.har`,
+      # `lighthouse-report.json`, `discovery-audit.json`, `screenshots/*.png`) to RustFS.
+      # Gated to same-repo branches so untrusted fork PRs never receive publish credentials.
+      - name: Publish audit evidence to RustFS Pages
+        if: always() && vars.PAGES_BASE_URL != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+        uses: example-org/foundry/actions/pages-publish@main
+        with:
+          action: publish
+          auth_mode: ${{ vars.PAGES_AUTH_MODE || 'oidc-pages' }}
+          endpoint: ${{ (vars.PAGES_AUTH_MODE == 's3' && secrets.RUSTFS_ENDPOINT) || vars.PAGES_BASE_URL }}
+          access_key: ${{ secrets.RUSTFS_ACCESS_KEY || '' }}
+          secret_key: ${{ secrets.RUSTFS_SECRET_KEY || '' }}
+          pages_base_url: ${{ vars.PAGES_BASE_URL }}
+          source_dir: dist-audit
+          kind: ${{ github.event.pull_request.number != '' && 'pr' || 'runs' }}
+          ref: ${{ github.event.pull_request.number || github.run_id }}
+          subpath: audit
+          pr_number: ${{ github.event.pull_request.number || '' }}
+          commit_sha: ${{ github.sha }}
+          forgejo_token: ${{ secrets.FOUNDRY_BOT_TOKEN || '' }}

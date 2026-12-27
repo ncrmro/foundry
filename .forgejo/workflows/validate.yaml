@@ -25,7 +25,7 @@ jobs:
       - name: Verify reusable workflows, reconciler, and action contracts
         run: |
           node scripts/check-workflows.mjs
-          node --test actions/agent-cell/index.test.mjs actions/map-reduce/*/index.test.mjs actions/s3-raw-artifact/index.test.mjs scripts/reconcile-repos.test.mjs
+          node --test actions/agent-cell/index.test.mjs actions/map-reduce/*/index.test.mjs actions/s3-raw-artifact/index.test.mjs actions/pages-publish/index.test.mjs actions/website-audit/index.test.mjs scripts/reconcile-repos.test.mjs
 
       - name: Install verified DuckDB CLI for Linux x86_64
         run: |

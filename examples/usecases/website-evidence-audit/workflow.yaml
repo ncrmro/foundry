@@ -1,0 +1,91 @@
+name: PR Preview & Website Evidence Audit
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, closed]
+
+concurrency:
+  group: website-audit-${{ github.repository }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  audit-static-preview:
+    if: github.event.action != 'closed' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Publish PR preview to RustFS Pages
+        id: preview
+        uses: example-org/foundry/actions/pages-publish@main
+        with:
+          action: publish
+          auth_mode: ${{ vars.PAGES_AUTH_MODE || 's3' }}
+          endpoint: ${{ secrets.RUSTFS_ENDPOINT }}
+          access_key: ${{ secrets.RUSTFS_ACCESS_KEY }}
+          secret_key: ${{ secrets.RUSTFS_SECRET_KEY }}
+          pages_base_url: ${{ vars.PAGES_BASE_URL }}
+          source_dir: examples/usecases/website-evidence-audit/site
+          kind: pr
+          ref: ${{ github.event.pull_request.number }}
+
+      - name: Run Playwright + Lighthouse + Sitemap Evidence Audit
+        id: audit
+        uses: example-org/foundry/actions/website-audit@main
+        with:
+          target_url: ${{ steps.preview.outputs.url }}
+          routes: "/,/about"
+          out_dir: dist-audit
+          run_playwright: auto
+          run_lighthouse: auto
+          require_sitemap: "true"
+          require_lastmod: "true"
+          require_canonical: "true"
+          require_discovery_files: "robots.txt,sitemap.xml,rss.xml,llms.txt,index.json,version.json"
+          pr_number: ${{ github.event.pull_request.number }}
+          release_id: ${{ github.event.pull_request.head.sha }}
+
+      - name: Resolve audit screenshot URL
+        id: shot
+        shell: bash
+        env:
+          PREVIEW_URL: ${{ steps.preview.outputs.url }}
+        run: |
+          BASE_URL="${PREVIEW_URL%index.html}"
+          echo "desktop=${BASE_URL%/}/audit/screenshots/desktop-home.png" >> "$GITHUB_OUTPUT"
+
+      - name: Publish uncompressed audit evidence bundle
+        if: always()
+        uses: example-org/foundry/actions/pages-publish@main
+        with:
+          action: publish
+          auth_mode: ${{ vars.PAGES_AUTH_MODE || 's3' }}
+          endpoint: ${{ (vars.PAGES_AUTH_MODE == 'oidc-pages' && vars.PAGES_BASE_URL) || secrets.RUSTFS_ENDPOINT }}
+          access_key: ${{ secrets.RUSTFS_ACCESS_KEY }}
+          secret_key: ${{ secrets.RUSTFS_SECRET_KEY }}
+          pages_base_url: ${{ vars.PAGES_BASE_URL }}
+          source_dir: dist-audit
+          kind: pr
+          ref: ${{ github.event.pull_request.number }}
+          subpath: audit
+          forgejo_token: ${{ secrets.FOUNDRY_BOT_TOKEN }}
+          commit_sha: ${{ github.event.pull_request.head.sha }}
+          screenshot_urls: "${{ steps.shot.outputs.desktop }}"
+
+  cleanup:
+    if: github.event.action == 'closed' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-slim' }}
+    steps:
+      - name: Delete PR preview and audit evidence
+        uses: example-org/foundry/actions/pages-publish@main
+        with:
+          action: delete
+          auth_mode: ${{ vars.PAGES_AUTH_MODE || 's3' }}
+          endpoint: ${{ secrets.RUSTFS_ENDPOINT }}
+          access_key: ${{ secrets.RUSTFS_ACCESS_KEY }}
+          secret_key: ${{ secrets.RUSTFS_SECRET_KEY }}
+          pages_base_url: ${{ vars.PAGES_BASE_URL }}
+          kind: pr
+          ref: ${{ github.event.pull_request.number }}
+          forgejo_token: ${{ secrets.FOUNDRY_BOT_TOKEN }}

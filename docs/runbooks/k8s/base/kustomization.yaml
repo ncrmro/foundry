@@ -31,6 +31,7 @@ configMapGenerator:
       - adversarial-review.yaml=files/adversarial-review.yaml
       - persona-panel.yaml=files/persona-panel.yaml
       - pages-publish.yaml=files/pages-publish.yaml
+      - website-audit.yaml=files/website-audit.yaml
       - buildx-oci.yaml=files/buildx-oci.yaml
       - nix-build-and-cache.yaml=files/nix-build-and-cache.yaml
       - agent-intake.yaml=files/agent-intake.yaml

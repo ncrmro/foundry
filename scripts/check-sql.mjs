@@ -163,6 +163,7 @@ const sql = `
 .read ${SQL_DIR}/30_ops.sql
 .read ${SQL_DIR}/40_workflows.sql
 .read ${SQL_DIR}/45_atif_lineage.sql
+.read ${SQL_DIR}/50_website_audit.sql
 
 SELECT 'atif_sessions' AS check_name, COUNT(*) AS rows
 FROM atif_sessions('examples/atif/*.atif.json');
@@ -236,6 +237,19 @@ FROM atif_compare_by_issue('${lineageGlob}', '%');
 
 SELECT 'n2k_ablation_summary' AS check_name, COUNT(*) AS rows
 FROM n2k_ablation_summary('examples/atif/*.atif.json');
+
+SELECT
+  'website_audit_runs' AS check_name,
+  COUNT(*) AS rows,
+  MAX(sitemap_urls) AS sitemap_urls,
+  MAX(lh_seo) AS max_lh_seo
+FROM website_audit_runs('examples/atif/*.atif.json');
+
+SELECT
+  'website_audit_pages' AS check_name,
+  COUNT(*) AS rows,
+  COUNT(*) FILTER (WHERE canonical_matches_self) AS canonical_ok
+FROM website_audit_pages('examples/atif/*.atif.json');
 `;
 
 try {
@@ -297,6 +311,11 @@ try {
   assert.equal(byName.atif_lineage_graph.descendants, 1);
 
   assert.equal(byName.atif_compare_by_issue.rows, 3);
+  assert.equal(byName.website_audit_runs.rows, 1);
+  assert.equal(byName.website_audit_runs.sitemap_urls, 2);
+  assert.equal(byName.website_audit_runs.max_lh_seo, 100);
+  assert.equal(byName.website_audit_pages.rows, 2);
+  assert.equal(byName.website_audit_pages.canonical_ok, 2);
 
   console.log(JSON.stringify({ status: "ok", sqlDir: SQL_DIR, checks: rows }, null, 2));
 } finally {

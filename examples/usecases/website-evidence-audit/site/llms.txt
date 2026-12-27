@@ -1,0 +1,8 @@
+# Example Foundry Site
+
+> Self-contained static fixture demonstrating single-source discovery files for USC-0028.
+
+## Pages
+
+- [Home](https://example.com/): Landing page
+- [About](https://example.com/about): Overview of the fixture

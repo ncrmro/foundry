@@ -1,0 +1,16 @@
+{
+  "inputs": {
+    "target_type": "static-dir",
+    "source_dir": "examples/usecases/website-evidence-audit/site",
+    "routes": "/,/about",
+    "max_pages": "10",
+    "run_playwright": "skip",
+    "run_lighthouse": "skip",
+    "require_sitemap": true,
+    "require_lastmod": true,
+    "require_canonical": true,
+    "require_discovery_files": "robots.txt,sitemap.xml,rss.xml,llms.txt,index.json,version.json",
+    "publish_evidence": false,
+    "dry_run": false
+  }
+}

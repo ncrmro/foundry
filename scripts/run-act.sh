@@ -104,6 +104,11 @@ case "$FLOW" in
     WORKFLOW_FILE="actions/workflows/pages-publish.yaml"
     VALIDATE_FILES=(".act-out/${FLOW}/atif.json")
     ;;
+  website-audit)
+    EVENT_NAME="workflow_dispatch"
+    WORKFLOW_FILE="actions/workflows/website-audit.yaml"
+    VALIDATE_FILES=(".act-out/${FLOW}/atif.json")
+    ;;
   adversarial-review)
     EVENT_NAME="workflow_dispatch"
     WORKFLOW_FILE="actions/workflows/adversarial-review.yaml"
