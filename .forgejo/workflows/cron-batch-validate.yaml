@@ -1,0 +1,49 @@
+name: Cron Batch Contract Validation
+
+on:
+  schedule:
+    - cron: '0 4 * * *'
+  workflow_dispatch:
+    inputs:
+      priority_tier:
+        description: Requested Kueue priority tier when manually promoted (cron-low, batch-deferrable, ci-batch)
+        type: choice
+        options:
+          - cron-low
+          - batch-deferrable
+          - ci-batch
+        default: batch-deferrable
+      runner:
+        description: Optional runner label override (defaults to vars.CI_RUNNER or ubuntu-slim)
+        type: string
+        required: false
+        default: ''
+
+concurrency:
+  group: cron-batch-validate-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  validate-batch:
+    runs-on: ${{ inputs.runner || vars.CI_RUNNER || 'ubuntu-slim' }}
+    enable-openid-connect: true
+    timeout-minutes: 10
+    env:
+      ARBITER_PRIORITY_HINT: ${{ github.event_name == 'schedule' && 'cron-low' || (inputs.priority_tier || 'batch-deferrable') }}
+    steps:
+      - uses: https://data.forgejo.org/actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+
+      - name: Report verified workflow provenance & Kueue tier
+        run: |
+          set -euo pipefail
+          echo "workflow=cron-batch-validate.yaml event=${GITHUB_EVENT_NAME:-unknown} priority_hint=${ARBITER_PRIORITY_HINT}"
+
+      - name: Verify image BOM, workflow invariants, and ATIF-v1.8 fixtures
+        run: |
+          set -euo pipefail
+          node scripts/images-bom.mjs --check
+          node scripts/check-workflows.mjs
+          node scripts/validate-atif.mjs examples/atif/*.json
+          node --test actions/agent-cell/index.test.mjs
