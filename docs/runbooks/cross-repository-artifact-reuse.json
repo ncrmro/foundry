@@ -1,0 +1,45 @@
+[
+  {
+    "push": "initial-a",
+    "oid": "3b4f162b0b5d613d97a5fb3f7ac581728f38ffe7895f607be27bcc4095a11d29",
+    "methods": [
+      "POST",
+      "POST",
+      "PUT",
+      "POST"
+    ],
+    "last_progress": [
+      "upload 1/1 4194304/4194304 mission.bin"
+    ],
+    "success": true
+  },
+  {
+    "push": "initial-b",
+    "oid": "3b4f162b0b5d613d97a5fb3f7ac581728f38ffe7895f607be27bcc4095a11d29",
+    "methods": [
+      "POST",
+      "POST"
+    ],
+    "last_progress": [],
+    "success": true
+  },
+  {
+    "push": "change-a",
+    "oid": "390799a25df989e98490de5e481bc9b30ca7bfe4c4329638c4118325b393532a",
+    "methods": [
+      "POST",
+      "POST",
+      "PUT",
+      "POST"
+    ],
+    "last_progress": [
+      "upload 1/1 4194304/4194304 mission.bin"
+    ],
+    "success": true
+  },
+  {
+    "after": "delete-a",
+    "download": "download 1/1 4194304/4194304 renamed.bin",
+    "restored_sha256": "3b4f162b0b5d613d97a5fb3f7ac581728f38ffe7895f607be27bcc4095a11d29"
+  }
+]

@@ -218,6 +218,7 @@ These visuals are planned for `docs/assets/readme/` (and the Foundry lab page) s
 - [docs/rfc-2119-requirements.md](docs/rfc-2119-requirements.md) — Core requirements
 - [docs/action-platforms.md](docs/action-platforms.md) — Workflow portability and platform differences
 - [docs/storage.md](docs/storage.md) — Bucket layout, compression, and ZFS guidance
+- [Cross-repository artifact reuse](docs/runbooks/cross-repository-artifact-reuse.md) — Git LFS transfer tests and RustFS research object manifests
 - [docs/runbook.md](docs/runbook.md) — Telemetry, AI gateway, and measurement operations
 - [Connect coding harnesses to Forgejo MCP](docs/runbooks/mcp-coding-harnesses.md) — client configuration, authentication and a read-only smoke test
 - [docs/runbooks/openbao-github-integration.md](docs/runbooks/openbao-github-integration.md) — OpenBao-backed Foundry ↔ GitHub mirroring (`auth/jwt-forgejo`), unified PAT/GitHub App secret contract, outbound GitHub Releases & OCI mirroring from private Foundry (zero GitHub Actions), and inbound webhook verification

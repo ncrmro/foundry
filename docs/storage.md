@@ -68,6 +68,10 @@ Real `zfs list -o compression,recordsize,compressratio,used,logicalused` measure
 
 ---
 
+### D. Cross-repository artifact reuse
+
+[Git LFS and RustFS transfer tests](runbooks/cross-repository-artifact-reuse.md) cover renames, one-byte edits and recovery after deleting the first repository. Forgejo reused an accessible LFS object across private repositories. The separate RustFS prototype used per-file SHA-256 keys and versioned manifests.
+
 ## 2.5. Single-Bucket `foundry` + Scoped `pages/*` & Private `studio/*` Prefix Contract
 
 Foundry defaults to **one RustFS bucket (`foundry`)** with **no zipping and no app-layer text compression (`ASSET_COMPRESS_TEXT=none`)** in favor of ZFS `zstd` at rest and Envoy Gateway `zstd`/`br`/`gzip` on the wire. Instead of maintaining a separate `foundry-pages` bucket or standalone Pages RustFS instance, the Pages ingress (`HTTPRoute` + downstream OIDC/SSO `SecurityPolicy` + `BackendTrafficPolicy` compression) rewrites `https://pages.foundry.example.internal/<path>` directly to `rustfs:9000/foundry/pages/<path>`.
