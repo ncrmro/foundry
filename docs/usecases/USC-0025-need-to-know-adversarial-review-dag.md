@@ -19,6 +19,12 @@ The **exact same request contract** (`schemas/workflows/adversarial-review.schem
 | **`local-only`** | `local-only` | Validates contract, keeps full local context (`tier0-full-context`), blocks external egress (`egress_allowed=false`), scans for raw secrets/symlinks. | Runs strictly on self-hosted runner + self-hosted gateway; verifies `manifest_sha256`. | Runs local judge + required deterministic verifier, emits `result.json` (`data_boundary: local-only`), `ATIF-v1.8`, `eval-dag-v1`. |
 | **`n2k-delegated`** | `sanitized-external-ok` | Validates contract, narrows prompt + rubric, copies **only** `allowlisted_files` into isolated `stage2-payload/`, scrubs env into `stage2-env.json`, vaults Tier 2 `token_map` inside disjoint `local-vault/stage1-vault.json`, enforces fail-closed `actions/n2k-preflight` (deleting `stage2-payload/` on any violation). | Runs tokenless with **only** `stage2-payload/` (verified against `manifest_sha256`; zero parent repo checkout, zero forge tokens, zero `local-vault/` access). | Deterministically re-hydrates Tier 2 tokens (`rehydration_fidelity = rehydrated / required`), runs local deterministic verifier (fail-closed if required and missing), adjudicates locally, labels re-hydrated artifacts `data_boundary: local-only`. |
 
+### Editorial pass in every live critique
+
+The Stage 2 critic reviews reader-facing prose alongside the caller’s technical rubric, including custom rubrics. It checks whether readers can follow the motivation, identify who did what and distinguish observations from assumptions. [Wikipedia’s Signs of AI writing](https://en.wikipedia.org/wiki/Wikipedia:Signs_of_AI_writing) supplies editing cues. Style alone cannot establish authorship or justify rejection.
+
+The critic reports the editorial result in its summary. A `prose-` finding locates a passage, describes a reader consequence and offers a supported edit. If there is no relevant prose, the critic says so. This is a prompt instruction shared by live gateway and CLI critics. The offline fixture does not evaluate prose. No extra model request, file access or scoring weight is required.
+
 ### Monotonic Boundary, Purpose & Preflight Invariants
 
 1. **Most-restrictive-wins lattice:** `local-only < sanitized-external-ok`. Joining any `local-only` source file (`classification: "local-only"`), request field, or override tightens to `local-only` and rejects `execution_mode=n2k-delegated`—overrides can never weaken `local-only` to `sanitized-external-ok`.

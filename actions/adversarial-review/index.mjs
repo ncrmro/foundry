@@ -1071,6 +1071,10 @@ export async function runCritiqueStage(opts) {
   const rubricLines = (bundle.rubric ?? []).map((/** @type {any} */ r) => `- ${r.id} (${r.weight}): ${r.label}`).join("\n");
   const fullPrompt = [
     'You are an independent Stage 2 Adversarial Critic. Return a single JSON object matching {"verdict": "approve"|"reject"|"needs_review"|"error", "score": number (0..1), "confidence": number (0..1), "summary": string, "findings": [{"id": string, "severity": "blocker"|"major"|"minor", "detail": string}]} (empty findings array if none).',
+    "Include a general prose review alongside the supplied rubric. In summary, state the main editorial finding, or say why no reader-facing prose applies.",
+    "Read as the intended audience. Does the opening explain what happened, why it matters and what prompted the work? Name vague actors, unexplained terms and missing causal steps. Separate observation, simulation and conjecture. Preserve uncertainty and the author's voice.",
+    "Use Wikipedia's Signs of AI writing as editing prompts only. Look for inflated significance, vague attribution, formulaic contrasts, repetitive rhetorical questions and generic conclusions. Never infer authorship from style or penalize a pattern without a concrete reader impact.",
+    "For each material prose issue, use a prose- prefixed finding id. In detail, locate the passage, explain the reader impact and supply a specific cut or rewrite supported by the visible evidence. Do not invent facts, claim to inspect unseen files or manufacture findings.",
     "Preserve all opaque tokens verbatim.",
     "",
     `Rubric:\n${rubricLines}`,

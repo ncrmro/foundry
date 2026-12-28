@@ -426,6 +426,7 @@ test("strict live critic/judge contracts, string 'false' verifier rejection, off
       purpose: "usage",
       subject: {
         prompt: "Design a reversible enclosure matching spec.json with explicit tolerances.",
+        rubric: [{ id: "fit", label: "Dimensional fit", weight: 1 }],
         workspace_files: ["spec.json"],
       },
       models: {
@@ -487,6 +488,12 @@ test("strict live critic/judge contracts, string 'false' verifier rejection, off
       fetchImpl: makeGatewayFetch("Looks fine, no issues found!", { capturedPrompts: criticPrompts }),
     });
     assert.match(criticPrompts[0], /"verdict".*"score".*"confidence".*"summary".*"findings"/);
+    // This fixture supplies its own technical rubric. The prose pass must still run.
+    assert.match(criticPrompts[0], /fit \(1\): Dimensional fit/);
+    assert.match(criticPrompts[0], /general prose review alongside the supplied rubric/);
+    assert.match(criticPrompts[0], /observation, simulation and conjecture/);
+    assert.match(criticPrompts[0], /Never infer authorship from style/);
+    assert.match(criticPrompts[0], /reader impact and supply a specific cut or rewrite/);
     assert.equal(badCrit.schema_valid, false);
     assert.equal(badCrit.risk_count, 1);
     assert.equal(badCrit.findings[0].id, "critic-schema-invalid");
