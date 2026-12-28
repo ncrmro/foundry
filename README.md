@@ -4,7 +4,7 @@
 
 Agent sessions end, chat scrolls away, and the reasoning behind a change disappears with them. Foundry keeps that context in an open Git forge you run yourself: issues hold the request, pull requests hold the work and its review, and S3-compatible object storage holds the evidence. Anyone—human or agent—can pick up the thread hours or months later.
 
-Foundry's maintained runtime is [Forgejo](https://forgejo.org), a Forgejo Actions runner, and [RustFS](https://rustfs.com) object storage on Docker Compose. Use it as your primary forge or alongside a hosted forge like GitHub. Chat tools such as Slack or Chatto can trigger work through a [dedicated Foundry bot account](docs/usecases/USC-0014-chatops-slack-chatto-bots.md), while issues and pull requests remain the single durable record. Runs save plain `ATIF-v1.8` JSON artifacts in RustFS so you can optionally compare models and run [automated skill ablations](docs/usecases/USC-0015-automated-skill-ablation-evals.md) as new models ship.
+Foundry's maintained runtime is [Forgejo](https://forgejo.org), a Forgejo Actions runner, and [RustFS](https://rustfs.com) object storage on Docker Compose. Use it as your primary forge or alongside a hosted forge like GitHub. Chat tools such as Slack or Chatto can trigger work through a [dedicated Foundry bot account](docs/usecases/USC-0014-chatops-slack-chatto-bots.md), while issues and pull requests remain the single durable record. Runs save plain `ATIF-v1.8` JSON artifacts in RustFS so you can compare models, run [document ablation evals](docs/usecases/USC-0015-automated-skill-ablation-evals.md), and execute [code ablation via `code-reaper`](docs/usecases/USC-0010-code-reaper.md) as new models and codebases evolve.
 
 ## Design Guidelines
 
@@ -70,10 +70,14 @@ Point a JSON manifest at the topics or wiki pages you care about. Every week, Fo
 Before shipping a PR, landing page, or research paper, fan out 3–5 independent reviewer personas (skeptical buyer, principal engineer, design critic) in parallel. Each cell emits an `ATIF-v1.8` trajectory with a structured score (`0.0–1.0`) and confidence; [`map-reduce/reduce`](actions/map-reduce/reduce/action.yml) computes the weighted mean and inter-judge spread to return `APPROVE`, `NEEDS_REVIEW` (high disagreement), or `REJECT`.
 - **Example payloads & live walkthrough:** [`examples/usecases/persona-panel-review/`](examples/usecases/persona-panel-review/) · [`examples/leader-walkthrough/`](examples/leader-walkthrough/) · [`USC-0017`](docs/usecases/USC-0017-composable-dag-matrix-reduce.md)
 
-### 3. Model & Skill Shootout (A/B Ablations in Git)
-Run the exact same task with vs. without a skill—or compare a fast local model against a hosted frontier baseline—on the same reusable workflow. Because every cell emits uncompressed `ATIF-v1.8` straight to S3/RustFS, DuckDB's [`ablation_lift()`](docs/runbooks/duckdb/evals/20_evals.sql) macro queries the runs directly into [`examples/eval-report/index.html`](examples/eval-report/index.html).
+### 3. Document Ablation & Model Shootout (A/B Ablations in Git)
+Run the exact same task with vs. without a document section, rule, or skill—or compare a fast local model against a hosted frontier baseline—on the same reusable workflow. Because every cell emits uncompressed `ATIF-v1.8` straight to S3/RustFS, DuckDB's [`ablation_lift()`](docs/runbooks/duckdb/evals/20_evals.sql) macro queries accuracy, token/context efficiency, and latency directly into [`examples/eval-report/index.html`](examples/eval-report/index.html).
 - **Quickstart with `OPENAI_API_KEY`:** set `OPENAI_API_KEY` (and optionally `OPENAI_BASE_URL` for local vLLM/Ollama; omit `OPENAI_API_KEY` on Forgejo 17+ to use transparent per-attempt OIDC JWT refresh).
 - **Reference spec:** [`USC-0015`](docs/usecases/USC-0015-automated-skill-ablation-evals.md)
+
+## Foundry Sub-Products
+
+- **`code-reaper` ([`USC-0010`](docs/usecases/USC-0010-code-reaper.md)):** First-class Foundry sub-product that executes and measures both **document ablation** (removing/isolating doc sections, rules, and skills to measure agent accuracy, token/context efficiency, and latency) and **code ablation** (removing/simplifying dead or redundant code measured against **test coverage**, **CI speed**, and **deploy/release speed** via DuckDB Kimball facts + Grafana metrics), opening reversible pruning PRs with `ATIF-v1.8` evidence.
 
 ## Creating an Issue: UI vs. Prompt (Without vs. With the Foundry Skill)
 
@@ -164,11 +168,11 @@ These visuals are planned for `docs/assets/readme/` (and the Foundry lab page) s
 - [Verified Core Use Cases](docs/usecases/USC-0001-core-use-cases.md)
 - [Research DAG Map-Reduce as a "Free Eval"](docs/usecases/USC-0003-research-dag-map-reduce.md)
 - [Composable Workflow Primitives: Persona Panel Map-Reduce & Freshness Hooks](docs/usecases/USC-0017-composable-dag-matrix-reduce.md)
-- [Automated Skill Ablation & New-Model Regression Evals](docs/usecases/USC-0015-automated-skill-ablation-evals.md)
+- [Document Ablation & New-Model Regression Evals](docs/usecases/USC-0015-automated-skill-ablation-evals.md)
 - [Standardized Foundry Measurement Benchmarks](docs/usecases/USC-0005-measurement-benchmarks.md)
 - [Constrained Hill Climbing & Automated RSI Guardrails](docs/usecases/USC-0008-constrained-hill-climbing-rsi.md)
 - [Monotonic Eval Issue Templates & Tool-Surface Matrix (`MCP` × `tea` × `fj`)](docs/usecases/USC-0020-monotonic-eval-issue-tool-matrix.md)
-- [Code Reaper — Scheduled & Manual Dead-Code Hygiene](docs/usecases/USC-0010-code-reaper.md)
+- [`code-reaper` — Foundry Sub-Product for Code & Document Ablation](docs/usecases/USC-0010-code-reaper.md)
 
 </details>
 
