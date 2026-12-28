@@ -4,9 +4,9 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Foundry Eval Report</title>
-  <script src="https://cdn.jsdelivr.net/npm/vega@5"></script>
-  <script src="https://cdn.jsdelivr.net/npm/vega-lite@5"></script>
-  <script src="https://cdn.jsdelivr.net/npm/vega-embed@6"></script>
+  <script src="https://cdn.jsdelivr.net/npm/vega@6"></script>
+  <script src="https://cdn.jsdelivr.net/npm/vega-lite@6"></script>
+  <script src="https://cdn.jsdelivr.net/npm/vega-embed@7"></script>
   <style>
     * { box-sizing: border-box; }
     body {
@@ -379,7 +379,7 @@
           time: fmtTime(r.skill_duration_ms),
         }));
         spec = {
-          $schema: "https://vega.github.io/schema/vega-lite/v5.json",
+          $schema: "https://vega.github.io/schema/vega-lite/v6.json",
           width: "container",
           height: 210,
           background: "transparent",
@@ -445,7 +445,7 @@
         });
 
         spec = {
-          $schema: "https://vega.github.io/schema/vega-lite/v5.json",
+          $schema: "https://vega.github.io/schema/vega-lite/v6.json",
           width: "container",
           height: Math.max(150, rows.length * 42),
           background: "transparent",
@@ -584,7 +584,7 @@
         document.getElementById("chart-title").textContent =
           meta.chart_title || (isTrajectory ? "Iteration Score Trajectory (%)" : "Baseline vs. With-Skill Recall Score (%)");
         document.getElementById("chart-meta").textContent =
-          meta.chart_meta || (isTrajectory ? "Vega-Lite v5 · Multi-iteration RSI trajectory" : "Vega-Lite v5 · Dumbbell comparison · n=1 pilot per model");
+          meta.chart_meta || (isTrajectory ? "Vega-Lite v6 · Multi-iteration RSI trajectory" : "Vega-Lite v6 · Dumbbell comparison · n=1 pilot per model");
 
         renderVegaChart(allRows, meta);
 
