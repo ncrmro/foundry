@@ -77,7 +77,7 @@ Run the exact same task with vs. without a document section, rule, or skill—or
 
 ## Foundry Sub-Products
 
-- **`code-reaper` ([`USC-0010`](docs/usecases/USC-0010-code-reaper.md)):** First-class Foundry sub-product that executes and measures both **document ablation** (removing/isolating doc sections, rules, and skills to measure agent accuracy, token/context efficiency, and latency) and **code ablation** (removing/simplifying dead or redundant code measured against **test coverage**, **CI speed**, and **deploy/release speed** via DuckDB Kimball facts + Grafana metrics), opening reversible pruning PRs with `ATIF-v1.8` evidence.
+- **`code-reaper` ([`USC-0010`](docs/usecases/USC-0010-code-reaper.md)):** First-class Foundry sub-product that executes and measures both **document ablation** (removing/isolating doc sections, rules, and skills to measure agent accuracy, token/context efficiency, and latency) and **code ablation** (removing/simplifying dead or redundant code measured against **test coverage**, **CI speed**, **deploy/release speed**, and **hermetic agent token trajectory**—running a hermetically sealed agent on codebase Q&A evals to verify tokens reduce over time—via DuckDB Kimball facts + Grafana metrics), opening reversible pruning PRs with `ATIF-v1.8` evidence.
 
 ## Creating an Issue: UI vs. Prompt (Without vs. With the Foundry Skill)
 
