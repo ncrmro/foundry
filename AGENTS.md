@@ -42,8 +42,3 @@ Every capability MUST meet all four rules:
 - Store ATIF, HAR, HTML, and PNG evidence **uncompressed** so DuckDB `httpfs` can read it directly. Leave compression to the filesystem and HTTP edge.
 - Record HAR with `{ mode: "minimal", content: "omit" }`. Objects under `pages/` are publicly readable; never write secrets there.
 - Keep reusable DuckDB queries as macros in `docs/runbooks/duckdb/evals/*.sql`.
-
-## 5. Changelog & Observability Documentation
-
-- Every pull request MUST include a UTC changelog record at `docs/changelog/YYYY-MM-DDTHHMMSSZ-<slug>.md`.
-- Every changelog entry MUST document all relevant Grafana metrics, dashboard panels, and alert or event annotations with clickable links to their canonical definitions (such as [`docs/runbooks/grafana/foundry-observability-dashboard.json`](docs/runbooks/grafana/foundry-observability-dashboard.json) and [`docs/runbooks/grafana/foundry-reconciler-alerts.yaml`](docs/runbooks/grafana/foundry-reconciler-alerts.yaml)) and dashboard UIDs/paths (using generic placeholders where external URLs are referenced, per §2 rule 3).
