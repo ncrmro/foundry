@@ -22,7 +22,7 @@ Do not expand the supported surface area in PRs unless the scope change is expli
 2. Start the stack with `pnpm bootstrap`. It is safe to re-run.
 3. Load credentials into your shell when you need the API or S3: `source .local/dev-auth.env`.
 4. Make your change and run the matching checks below.
-5. Open a pull request using [Conventional Commits](https://www.conventionalcommits.org/) (`<type>(<scope>): <subject>`) and list the checks you ran.
+5. Open a pull request using [Conventional Commits](https://www.conventionalcommits.org/) (`<type>(<scope>): <subject>`) and list the checks you ran. Pull requests trigger the repository's configured Forgejo Actions review workflow automatically.
 
 To stop or reset the stack, see [Stop or reset](README.md#4-stop-or-reset).
 
