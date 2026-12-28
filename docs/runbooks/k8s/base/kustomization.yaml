@@ -38,3 +38,4 @@ configMapGenerator:
       - leader-dispatch.yaml=files/leader-dispatch.yaml
       - map-reduce-analysis.yaml=files/map-reduce-analysis.yaml
       - repos-audit.yaml=files/repos-audit.yaml
+      - signed-gitops-verify.yaml=files/signed-gitops-verify.yaml

@@ -79,3 +79,34 @@ profiles:
       require_cron_concurrency: true
       require_oidc_tlog_disabled: true
       require_server_signing_keys: true
+
+  signed-gitops:
+    settings:
+      has_actions: true
+      allow_squash_merge: true
+      allow_merge_commits: false
+      allow_rebase: false
+      allow_rebase_explicit: false
+      allow_rebase_update: true
+      default_merge_style: squash
+      default_delete_branch_after_merge: true
+    actions_variables:
+      FOUNDRY_SIGNING_FORMAT: "ssh"
+      FOUNDRY_REQUIRE_SIGNED_COMMITS: "true"
+    branch_protection:
+      branch_name: main
+      enable_push: true
+      apply_to_admins: true
+      required_approvals: 1
+      dismiss_stale_approvals: true
+      block_on_rejected_reviews: true
+      block_on_outdated_branch: true
+      block_on_official_review_requests: true
+      require_signed_commits: true
+      protected_file_patterns: "CODEOWNERS;docs/CODEOWNERS;.gitea/CODEOWNERS;.forgejo/CODEOWNERS;.forgejo/workflows/**;.gitea/workflows/**;.github/workflows/**;sources.yaml;releases/**"
+    audit:
+      require_globstar_workflow_protection: true
+      require_cron_concurrency: true
+      require_oidc_tlog_disabled: true
+      require_server_signing_keys: true
+      require_verified_signing_keys: true

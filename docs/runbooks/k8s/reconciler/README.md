@@ -19,6 +19,7 @@ Exit codes: `0` (in sync), `2` (drift detected or `--fail-on-warnings`), `1` (er
 - **Fail-closed parser + JSON parity:** `parseYaml()` rejects unsupported YAML syntax (`|-`, `>-`, `&`, `*`, `<<:`, flow maps `{...}`, multi-document `---`, tab indentation, and unparsed/mis-indented trailing lines) and unknown config keys before any Forgejo API call. All-digit 40/64-char commit SHAs stay strings, quoted commas inside `[...]` are preserved, and canonical `.json` specs are supported identically.
 - **Lexical directory layering (`--spec /spec`):** When `--spec` points to a directory (such as a Kubernetes ConfigMap volume mounted at `/spec`), `loadSpecs()` discovers `*.spec.{yaml,yml,json}` in strict lexical order (`00-*.spec.yaml` → `50-*.spec.yaml` → `90-*.spec.yaml`) and composes `defaults`, `profiles`, and `repositories` through `applyLayer()` (falling back to `repos.{yaml,yml,json}` when no `*.spec.*` files exist). `specDir` is resolved via `fs.realpathSync` on the first layer file so Kubernetes ConfigMap `..data/` symlinks never trip `readContainedSpecFile()` containment checks.
 - **Explicit-only `settings:` passthrough:** Repository settings are only patched when explicitly declared in `settings:` (or legacy top-level `description`, `private`, `default_branch`, `has_actions`). Omitted fields are **never** defaulted or clobbered. Declared keys are validated against Forgejo's `GET /repos/{owner}/{name}` response before patching (covering `allow_squash_merge`, `allow_merge_commits`, `allow_rebase`, `allow_rebase_explicit`, `allow_rebase_update`, `default_merge_style`, `default_delete_branch_after_merge`, `has_actions`, etc.).
+- **Declarative Org, User & Repo Actions Variables:** Top-level `organizations.<org>.actions_variables`, `users.<username>.actions_variables`, and per-repo/default `actions_variables` declaratively reconcile Forgejo Actions variables (`AGENT_RUNNER`, `CI_RUNNER`, `AI_GATEWAY_MODEL`, `SOFTWARE_FACTORY_ENABLED`, etc.) in both `--mode audit` (read-only drift detection, exit `2` on drift) and `--mode reconcile`. Use `null` in a higher layer to opt out of an inherited default without deleting existing variables, or declare `delete_actions_variables: [...]` to remove stale overrides. Because Forgejo's `/api/v1/user/actions/variables` endpoint manages only the authenticated token owner, mismatched `users.<name>` entries and missing `organizations.<org>` entries fail closed (`status=error`, CLI exit `1`) so declared variables are never silently unchecked or unapplied.
 - **Scale & fault isolation:** List endpoints (`labels`, `branch_protections`, `tag_protections`, `pulls`) are paginated automatically; `archived`, `mirror`, and `empty` repositories are skipped cleanly; fleet execution uses bounded concurrency (`--concurrency` / `RECONCILE_CONCURRENCY`, default `4`) with per-repo `try/catch` fault isolation.
 
 ## 3. Critical Forgejo Governance Gotchas
@@ -43,11 +44,16 @@ Forgejo's `/contents` API enforces `protected_file_patterns` even for admins (`E
 
 Before flipping `require_signed_commits: true` on a branch protection rule, `reconcile-repos.mjs` probes `/api/v1/signing-key.gpg` and `/api/v1/signing-key.ssh` (cached once per run). If neither instance signing key is configured, it refuses to enable `require_signed_commits: true` and emits a structured `signing_key_unconfigured:*` warning (overrideable only via `--allow-unconfigured-signing-key` or `allow_unconfigured_signing_key: true` for client-only SSH signing tests).
 
-When enabling Forgejo server-side signing in production, configure:
+When enabling Forgejo server-side SSH signing in production (or Docker Compose), configure:
 
-- `FORGEJO__repository_0X2E_signing__SIGNING_KEY` (GPG key ID or SSH key path)
+- `FORGEJO__repository_0X2E_signing__FORMAT=ssh` (uses OpenSSH `SSHSIG` instead of GPG)
+- `FORGEJO__repository_0X2E_signing__SIGNING_KEY=/data/gitea/signing/signing_key.pub` (**Important:** for `FORMAT=ssh`, Forgejo expects the `.pub` public key path and resolves the private key alongside it without `.pub`)
+- `FORGEJO__repository_0X2E_signing__INITIAL_COMMIT=always` (signs initial repository commits)
 - `FORGEJO__repository_0X2E_signing__CRUD_ACTIONS=always` (signs web UI / Contents API commits)
 - `FORGEJO__repository_0X2E_signing__MERGES=always` (**Caveat:** setting `MERGES=approved` leaves self-merges and merges without prior formal approval unsigned, which causes Forgejo's pre-receive hook to reject merges whenever `require_signed_commits: true` is active.)
+- `FORGEJO__repository_0X2E_signing__DEFAULT_TRUST_MODEL=collaborator`
+
+To verify that declared human or bot accounts have registered (and verified) SSH signing keys, declare `required_signing_users: ["foundry-bot"]` in a profile or repository entry. `reconcile-repos.mjs` probes `/api/v1/users/{username}/keys` once per user (`probeUserSshKeys`) and fails closed with structured warnings: `signing_user_key_missing:<user>`, `signing_user_key_unverified:<user>`, or `signing_user_key_verification_unknown:<user>` when Forgejo omits the `verified` field.
 
 ## 4. Cluster Prerequisites & 3-Layer Flux / Kustomize Composition
 

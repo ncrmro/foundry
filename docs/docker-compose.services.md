@@ -7,7 +7,8 @@
 | Service | Default Endpoint | Role |
 | --- | --- | --- |
 | `rustfs` | `http://127.0.0.1:9000` (S3 API, no web console) | S3-compatible object store; single `foundry` bucket for Forgejo assets, published pages, traces, and build cache |
-| `forgejo` | `http://127.0.0.1:3000` (HTTP) · `127.0.0.1:2222` (SSH) | Git hosting, issues, pull requests, packages, and Actions; uses SQLite and stores assets in RustFS |
+| `forgejo-signing-init` | One-shot init | Generates the instance Ed25519 SSH signing key at `/data/gitea/signing/signing_key` (if missing) before `forgejo` starts |
+| `forgejo` | `http://127.0.0.1:3000` (HTTP) · `127.0.0.1:2222` (SSH) | Git hosting, issues, pull requests, packages, Actions, OIDC, and server-side SSH commit signing (`/api/v1/signing-key.ssh`); uses SQLite and stores assets in RustFS |
 | `forgejo-runner` | Internal (no exposed port) | Executes Forgejo Actions jobs; registered automatically by `./compose/bootstrap.mjs` |
 | `registry-mirror` | `127.0.0.1:5000` | Optional OCI pull-through cache backed by RustFS (`foundry-mirror` bucket); enabled with `--profile mirror` |
 | `gitea-mcp` | `http://127.0.0.1:8080/mcp` (`/healthz` probe) | Optional Forgejo MCP server (`ncrmro/gitea-mcp` fork with `--tools tool:method` allowlist and UTF-8 default text decode) targeting `http://forgejo:3000`; enabled with `--profile mcp` |

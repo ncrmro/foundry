@@ -17,7 +17,9 @@ import { parseArgs } from "node:util";
 const BLOCK_SCALAR_HEADER_RE = /^[|>](?:[+-]\d*|\d+[+-]?)?$/;
 const FULL_COMMIT_SHA_RE = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 const LEGACY_SETTING_KEYS = ["description", "private", "default_branch", "has_actions"];
-const ALLOWED_TOP_LEVEL_KEYS = new Set(["profiles", "defaults", "repositories"]);
+const ALLOWED_TOP_LEVEL_KEYS = new Set(["profiles", "defaults", "organizations", "users", "repositories"]);
+const ALLOWED_SCOPE_KEYS = new Set(["actions_variables", "delete_actions_variables"]);
+const ACTIONS_VAR_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const ALLOWED_LAYER_KEYS = new Set([
   "name",
   "owner",
@@ -39,6 +41,7 @@ const ALLOWED_LAYER_KEYS = new Set([
   "branch_protections",
   "tag_protections",
   "actions_variables",
+  "delete_actions_variables",
   "allowed_workflows",
   "extra_allowed_workflows",
   "prune_disallowed_workflows",
@@ -48,6 +51,7 @@ const ALLOWED_LAYER_KEYS = new Set([
   "trusted_workflow_hosts",
   "fail_on_drift_warnings",
   "allow_unconfigured_signing_key",
+  "required_signing_users",
   "audit",
 ]);
 
@@ -494,16 +498,80 @@ function validateLayer(layer, context) {
     "labels",
     "branch_protections",
     "tag_protections",
+    "delete_actions_variables",
     "allowed_workflows",
     "extra_allowed_workflows",
     "trusted_workflow_hosts",
+    "required_signing_users",
   ]) {
     if (layer[listKey] !== undefined && !Array.isArray(layer[listKey])) {
       throw new Error(`"${listKey}" must be an array in ${context}`);
     }
   }
+  if (layer.actions_variables !== undefined) {
+    validateActionsVariablesMap(layer.actions_variables, `${context}.actions_variables`);
+  }
+  if (layer.delete_actions_variables !== undefined) {
+    validateDeleteActionsVariablesList(
+      layer.delete_actions_variables,
+      `${context}.delete_actions_variables`
+    );
+  }
   if (layer.pinned_workflows !== undefined) {
     normalizePinnedWorkflows(layer.pinned_workflows);
+  }
+}
+
+function validateActionsVariablesMap(varsMap, context) {
+  if (!isPlainObject(varsMap)) {
+    throw new Error(`"actions_variables" must be an object in ${context}`);
+  }
+  for (const [varName, rawVal] of Object.entries(varsMap)) {
+    if (!ACTIONS_VAR_NAME_RE.test(varName)) {
+      throw new Error(`Invalid Actions variable name "${varName}" in ${context}`);
+    }
+    if (
+      rawVal !== null &&
+      rawVal !== undefined &&
+      typeof rawVal !== "string" &&
+      typeof rawVal !== "number" &&
+      typeof rawVal !== "boolean"
+    ) {
+      throw new Error(
+        `Actions variable "${varName}" must be a string, number, boolean, or null in ${context}`
+      );
+    }
+  }
+}
+
+function validateDeleteActionsVariablesList(list, context) {
+  if (!Array.isArray(list)) {
+    throw new Error(`"delete_actions_variables" must be an array in ${context}`);
+  }
+  for (const item of list) {
+    if (typeof item !== "string" || !ACTIONS_VAR_NAME_RE.test(item)) {
+      throw new Error(`Invalid Actions variable name "${item}" in ${context}`);
+    }
+  }
+}
+
+function validateScopeSpec(scopeSpec, context) {
+  if (!isPlainObject(scopeSpec)) {
+    throw new Error(`Expected mapping/object for ${context}`);
+  }
+  for (const key of Object.keys(scopeSpec)) {
+    if (!ALLOWED_SCOPE_KEYS.has(key)) {
+      throw new Error(`Unknown scope key "${key}" in ${context}`);
+    }
+  }
+  if (scopeSpec.actions_variables !== undefined) {
+    validateActionsVariablesMap(scopeSpec.actions_variables, `${context}.actions_variables`);
+  }
+  if (scopeSpec.delete_actions_variables !== undefined) {
+    validateDeleteActionsVariablesList(
+      scopeSpec.delete_actions_variables,
+      `${context}.delete_actions_variables`
+    );
   }
 }
 
@@ -526,6 +594,19 @@ export function validateSpecDoc(doc, sourceLabel = "<spec>") {
     }
     for (const [profileName, profileLayer] of Object.entries(doc.profiles)) {
       validateLayer(profileLayer, `${sourceLabel}:profiles.${profileName}`);
+    }
+  }
+  for (const scopeKind of ["organizations", "users"]) {
+    if (doc[scopeKind] !== undefined) {
+      if (!isPlainObject(doc[scopeKind])) {
+        throw new Error(`"${scopeKind}" must be an object in ${sourceLabel}`);
+      }
+      for (const [scopeName, scopeSpec] of Object.entries(doc[scopeKind])) {
+        if (!scopeName || scopeName.trim() === "") {
+          throw new Error(`Empty name in ${sourceLabel}:${scopeKind}`);
+        }
+        validateScopeSpec(scopeSpec, `${sourceLabel}:${scopeKind}.${scopeName}`);
+      }
     }
   }
   if (doc.repositories !== undefined) {
@@ -622,8 +703,24 @@ export function applyLayer(base, layer) {
       ]),
     ];
   }
+  if (base.required_signing_users || layer.required_signing_users) {
+    merged.required_signing_users = [
+      ...new Set([
+        ...(base.required_signing_users ?? []),
+        ...(layer.required_signing_users ?? []),
+      ]),
+    ];
+  }
   if (base.actions_variables || layer.actions_variables) {
     merged.actions_variables = { ...(base.actions_variables ?? {}), ...(layer.actions_variables ?? {}) };
+  }
+  if (base.delete_actions_variables || layer.delete_actions_variables) {
+    merged.delete_actions_variables = [
+      ...new Set([
+        ...(base.delete_actions_variables ?? []),
+        ...(layer.delete_actions_variables ?? []),
+      ]),
+    ];
   }
   if (base.labels || layer.labels) {
     merged.labels = mergeByKey(base.labels, layer.labels, (l) => l.name);
@@ -737,8 +834,32 @@ export function loadSpecs(specPath) {
 
   let defaults = {};
   const profiles = {};
+  const organizations = {};
+  const users = {};
   const repoOrder = [];
   const reposByKey = new Map();
+
+  const mergeScopeMap = (target, incoming) => {
+    for (const [scopeName, scopeSpec] of Object.entries(incoming ?? {})) {
+      const prev = target[scopeName] ?? {};
+      const next = { ...prev };
+      if (prev.actions_variables || scopeSpec.actions_variables) {
+        next.actions_variables = {
+          ...(prev.actions_variables ?? {}),
+          ...(scopeSpec.actions_variables ?? {}),
+        };
+      }
+      if (prev.delete_actions_variables || scopeSpec.delete_actions_variables) {
+        next.delete_actions_variables = [
+          ...new Set([
+            ...(prev.delete_actions_variables ?? []),
+            ...(scopeSpec.delete_actions_variables ?? []),
+          ]),
+        ];
+      }
+      target[scopeName] = next;
+    }
+  };
 
   for (const filePath of layerFiles) {
     const doc = loadSpecDoc(filePath);
@@ -748,6 +869,8 @@ export function loadSpecs(specPath) {
     for (const [profileName, profileLayer] of Object.entries(doc.profiles ?? {})) {
       profiles[profileName] = applyLayer(profiles[profileName] ?? {}, profileLayer);
     }
+    mergeScopeMap(organizations, doc.organizations);
+    mergeScopeMap(users, doc.users);
     for (const repo of doc.repositories ?? []) {
       const ownerKey = repo.owner ?? defaults.owner ?? "";
       const key = `${ownerKey}::${repo.name}`;
@@ -776,6 +899,8 @@ export function loadSpecs(specPath) {
     files: layerFiles,
     defaults,
     profiles,
+    organizations,
+    users,
     repositories,
   };
 }
@@ -874,6 +999,54 @@ export async function listWorkflowFiles(client, owner, repo, ref = "main") {
 }
 
 const signingKeyCache = new WeakMap();
+const userSshKeysCache = new WeakMap();
+
+/**
+ * Probe a Forgejo user's registered public SSH keys (`/api/v1/users/{username}/keys`),
+ * cached per `(client, username)` pair so fleet-wide signing checks stay O(users).
+ */
+export async function probeUserSshKeys(client, username) {
+  let byUser = userSshKeysCache.get(client);
+  if (!byUser) {
+    byUser = new Map();
+    userSshKeysCache.set(client, byUser);
+  }
+  if (byUser.has(username)) {
+    return byUser.get(username);
+  }
+  const promise = (async () => {
+    try {
+      const keys = await client.paginate(`/users/${encodeURIComponent(username)}/keys`);
+      const list = Array.isArray(keys) ? keys : [];
+      const hasVerifiedField = list.some((k) => typeof k?.verified === "boolean");
+      const verifiedKeys = list.filter((k) => k?.verified === true);
+      return {
+        username,
+        exists: true,
+        keys: list,
+        hasKeys: list.length > 0,
+        hasVerifiedField,
+        verifiedKeys,
+        hasVerifiedKey: verifiedKeys.length > 0,
+      };
+    } catch (err) {
+      if (err?.status === 404) {
+        return {
+          username,
+          exists: false,
+          keys: [],
+          hasKeys: false,
+          hasVerifiedField: false,
+          verifiedKeys: [],
+          hasVerifiedKey: false,
+        };
+      }
+      throw err;
+    }
+  })();
+  byUser.set(username, promise);
+  return promise;
+}
 
 /**
  * Probe Forgejo's instance public signing keys (`/api/v1/signing-key.gpg` and
@@ -1598,6 +1771,27 @@ export async function reconcileRepo(client, spec, currentUser, mode, specDir, op
     }
   }
 
+  // 3b. Required bot/user SSH signing key verification (fail-closed read-only audit warning)
+  const requiredSigningUsers = Array.isArray(spec.required_signing_users)
+    ? spec.required_signing_users.filter(Boolean)
+    : [];
+  for (const signingUser of requiredSigningUsers) {
+    const info = await probeUserSshKeys(client, String(signingUser));
+    if (!info.exists || !info.hasKeys) {
+      result.warnings.push(
+        `signing_user_key_missing:${signingUser} (user has no registered SSH public keys in Forgejo)`
+      );
+    } else if (!info.hasVerifiedField) {
+      result.warnings.push(
+        `signing_user_key_verification_unknown:${signingUser} (Forgejo API omitted SSH key verification status; cannot confirm verified commit signing key)`
+      );
+    } else if (!info.hasVerifiedKey) {
+      result.warnings.push(
+        `signing_user_key_unverified:${signingUser} (registered SSH keys are not verified for commit signing)`
+      );
+    }
+  }
+
   // 4. Tag protections (paginated)
   const desiredTps = spec.tag_protections ?? [];
   if (desiredTps.length > 0) {
@@ -1633,27 +1827,16 @@ export async function reconcileRepo(client, spec, currentUser, mode, specDir, op
     }
   }
 
-  // 5. Actions variables
-  const desiredVars = spec.actions_variables ?? {};
-  for (const [varName, rawVal] of Object.entries(desiredVars)) {
-    if (rawVal === undefined || rawVal === null) continue;
-    const wantVal = String(rawVal);
-    const vp = `${rp}/actions/variables/${encodeURIComponent(varName)}`;
-    const existingVar = await client.request("GET", vp, null, { allow404: true });
-    if (existingVar === null) {
-      result.drift.push(`actions_var_missing:${varName}`);
-      if (mode === "reconcile") {
-        await client.request("POST", vp, { name: varName, value: wantVal });
-        result.actions.push(`created_actions_var:${varName}`);
-      }
-    } else if (String(existingVar.data ?? existingVar.value ?? "") !== wantVal) {
-      result.drift.push(`actions_var_drifted:${varName}`);
-      if (mode === "reconcile") {
-        await client.request("PUT", vp, { name: varName, value: wantVal });
-        result.actions.push(`updated_actions_var:${varName}`);
-      }
-    }
-  }
+  // 5. Actions variables (repo scope)
+  await reconcileActionsVariablesAtPrefix(
+    client,
+    rp,
+    "",
+    spec.actions_variables ?? {},
+    spec.delete_actions_variables ?? [],
+    mode,
+    result
+  );
 
   // 6. Workflow allowlist, concurrency policies, and pinned workflow SHAs
   //    Reuses a single `listWorkflowFiles()` directory listing (zero redundant 404 probes).
@@ -1848,6 +2031,122 @@ export async function reconcileRepo(client, spec, currentUser, mode, specDir, op
   return result;
 }
 
+/**
+ * Shared helper for reconciling Forgejo Actions variables at any scope prefix
+ * (`/repos/{owner}/{repo}`, `/orgs/{org}`, or `/user`).
+ * Supports setting/updating declared variables (`actions_variables`, with `null`
+ * acting as a layer-inheritance opt-out tombstone) and removing stale overrides
+ * (`delete_actions_variables`).
+ */
+export async function reconcileActionsVariablesAtPrefix(
+  client,
+  apiPrefix,
+  scopePrefix,
+  desiredVars = {},
+  deleteVars = [],
+  mode = "reconcile",
+  result = { drift: [], warnings: [], actions: [] }
+) {
+  const activeNames = new Set();
+  for (const [varName, rawVal] of Object.entries(desiredVars ?? {})) {
+    if (rawVal === undefined || rawVal === null) continue;
+    activeNames.add(varName);
+    const wantVal = String(rawVal);
+    const vp = `${apiPrefix}/actions/variables/${encodeURIComponent(varName)}`;
+    const existingVar = await client.request("GET", vp, null, { allow404: true });
+    if (existingVar === null) {
+      result.drift.push(`${scopePrefix}actions_var_missing:${varName}`);
+      if (mode === "reconcile") {
+        await client.request("POST", vp, { name: varName, value: wantVal });
+        result.actions.push(`created_${scopePrefix}actions_var:${varName}`);
+      }
+    } else if (String(existingVar.data ?? existingVar.value ?? "") !== wantVal) {
+      result.drift.push(`${scopePrefix}actions_var_drifted:${varName}`);
+      if (mode === "reconcile") {
+        await client.request("PUT", vp, { name: varName, value: wantVal });
+        result.actions.push(`updated_${scopePrefix}actions_var:${varName}`);
+      }
+    }
+  }
+
+  for (const varName of deleteVars ?? []) {
+    if (!varName || activeNames.has(varName)) continue;
+    const vp = `${apiPrefix}/actions/variables/${encodeURIComponent(varName)}`;
+    const existingVar = await client.request("GET", vp, null, { allow404: true });
+    if (existingVar !== null) {
+      result.drift.push(`${scopePrefix}actions_var_unexpected:${varName}`);
+      if (mode === "reconcile") {
+        await client.request("DELETE", vp);
+        result.actions.push(`deleted_${scopePrefix}actions_var:${varName}`);
+      }
+    }
+  }
+  return result;
+}
+
+/** Reconcile organization-scoped Forgejo Actions variables (`/orgs/{org}/actions/variables/*`). */
+export async function reconcileOrg(client, orgName, orgSpec = {}, mode = "reconcile") {
+  const label = `org:${orgName}`;
+  const result = { repo: label, scope: "organization", drift: [], warnings: [], actions: [], status: "in_sync" };
+  const orgObj = await client.request("GET", `/orgs/${encodeURIComponent(orgName)}`, null, {
+    allow404: true,
+  });
+  if (orgObj === null) {
+    result.status = "error";
+    result.error = `org_missing:${orgName} (organization does not exist on Forgejo)`;
+    return result;
+  }
+  const canonicalOrg = String(orgObj.username ?? orgObj.name ?? orgName);
+  await reconcileActionsVariablesAtPrefix(
+    client,
+    `/orgs/${encodeURIComponent(canonicalOrg)}`,
+    "org_",
+    orgSpec.actions_variables ?? {},
+    orgSpec.delete_actions_variables ?? [],
+    mode,
+    result
+  );
+  if (result.warnings.length > 0) {
+    result.status = mode === "reconcile" ? "reconciled_with_warnings" : "drift_detected";
+  } else if (result.drift.length > 0) {
+    result.status = mode === "reconcile" ? "reconciled" : "drift_detected";
+  }
+  return result;
+}
+
+/**
+ * Reconcile user-scoped Forgejo Actions variables (`/user/actions/variables/*`).
+ * Forgejo only exposes `/user/actions/variables` for the authenticated token owner,
+ * so mismatched usernames fail closed (`status: "error"`, CLI exit 1) rather than
+ * silently skipping declared variables.
+ */
+export async function reconcileUser(client, username, userSpec = {}, currentUser = "", mode = "reconcile") {
+  const label = `user:${username}`;
+  const result = { repo: label, scope: "user", drift: [], warnings: [], actions: [], status: "in_sync" };
+  if (String(username).toLowerCase() !== String(currentUser).toLowerCase()) {
+    result.status = "error";
+    result.error =
+      `user_actions_var_owner_mismatch:${username} ` +
+      `(authenticated as ${currentUser}; Forgejo /user/actions/variables only manages the authenticated user)`;
+    return result;
+  }
+  await reconcileActionsVariablesAtPrefix(
+    client,
+    "/user",
+    "user_",
+    userSpec.actions_variables ?? {},
+    userSpec.delete_actions_variables ?? [],
+    mode,
+    result
+  );
+  if (result.warnings.length > 0) {
+    result.status = mode === "reconcile" ? "reconciled_with_warnings" : "drift_detected";
+  } else if (result.drift.length > 0) {
+    result.status = mode === "reconcile" ? "reconciled" : "drift_detected";
+  }
+  return result;
+}
+
 async function main() {
   const { values } = parseArgs({
     options: {
@@ -1882,8 +2181,10 @@ async function main() {
   }
 
   const loaded = loadSpecs(values.spec);
-  if (loaded.repositories.length === 0) {
-    console.error(`ERROR: No repositories defined in ${values.spec}.`);
+  const orgEntries = Object.entries(loaded.organizations ?? {});
+  const userEntries = Object.entries(loaded.users ?? {});
+  if (loaded.repositories.length === 0 && orgEntries.length === 0 && userEntries.length === 0) {
+    console.error(`ERROR: No repositories, organizations, or users defined in ${values.spec}.`);
     process.exit(1);
   }
 
@@ -1899,7 +2200,39 @@ async function main() {
     allowUnconfiguredSigningKey: values["allow-unconfigured-signing-key"],
   };
 
-  const results = await mapWithConcurrency(loaded.repositories, concurrency, async (r) => {
+  const userResults = await mapWithConcurrency(userEntries, concurrency, async ([username, uSpec]) => {
+    try {
+      return await reconcileUser(client, username, uSpec, currentUser, values.mode);
+    } catch (err) {
+      return {
+        repo: `user:${username}`,
+        scope: "user",
+        status: "error",
+        error: err?.message ?? String(err),
+        drift: [],
+        warnings: [],
+        actions: [],
+      };
+    }
+  });
+
+  const orgResults = await mapWithConcurrency(orgEntries, concurrency, async ([orgName, oSpec]) => {
+    try {
+      return await reconcileOrg(client, orgName, oSpec, values.mode);
+    } catch (err) {
+      return {
+        repo: `org:${orgName}`,
+        scope: "organization",
+        status: "error",
+        error: err?.message ?? String(err),
+        drift: [],
+        warnings: [],
+        actions: [],
+      };
+    }
+  });
+
+  const repoResults = await mapWithConcurrency(loaded.repositories, concurrency, async (r) => {
     try {
       return await reconcileRepo(client, r, currentUser, values.mode, loaded.specDir, runOpts);
     } catch (err) {
@@ -1914,6 +2247,7 @@ async function main() {
     }
   });
 
+  const results = [...userResults, ...orgResults, ...repoResults];
   const errorCount = results.filter((r) => r.status === "error").length;
   const skippedCount = results.filter((r) => r.status === "skipped").length;
   const driftCount = results.filter((r) => r.drift.length > 0).length;
@@ -1923,7 +2257,8 @@ async function main() {
   const isActions = Boolean(process.env.GITHUB_ACTIONS || process.env.FORGEJO_ACTIONS);
 
   console.log(
-    `[foundry-reconcile] mode=${values.mode} user=${currentUser} repos=${results.length} ` +
+    `[foundry-reconcile] mode=${values.mode} user=${currentUser} repos=${repoResults.length} ` +
+      `orgs=${orgResults.length} users=${userResults.length} ` +
       `drift=${driftCount} warnings=${warningCount} skipped=${skippedCount} errors=${errorCount} concurrency=${concurrency}`
   );
   for (const r of results) {

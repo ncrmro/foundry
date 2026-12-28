@@ -21,15 +21,19 @@ import {
   mergeSpec,
   parseYaml,
   probeServerSigningKeys,
+  probeUserSshKeys,
   readContainedSpecFile,
+  reconcileOrg,
   reconcilePinnedWorkflowsContent,
   reconcileRepo,
+  reconcileUser,
   reconcileWorkflowConcurrencyContent,
   resolveRepoSpec,
   validateSpecDoc,
   workflowMatchesPattern,
 } from "./reconcile-repos.mjs";
 import { runReadOnlyAudit } from "../docs/runbooks/k8s/reconciler/examples/audit-example.mjs";
+import { hasRequiredOrgWriteScope } from "../compose/bootstrap.mjs";
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -1190,4 +1194,337 @@ test("examples/kustomization.yaml composes 3-layer behavior: merge overlay and p
   } finally {
     fs.rmSync(tmpOverlay, { recursive: true, force: true });
   }
+});
+
+test("probeUserSshKeys caches per user and required_signing_users flags missing/unverified keys alongside actions_variables", async () => {
+  const vars = new Map([["FOUNDRY_SIGNING_FORMAT", "gpg"]]);
+  const keyHits = new Map();
+
+  await withMockForgejo(
+    (req) => {
+      if (req.method === "GET" && req.pathname === "/api/v1/repos/org/signed-app") {
+        return {
+          json: {
+            name: "signed-app",
+            default_branch: "main",
+            has_actions: true,
+            allow_squash_merge: true,
+            allow_merge_commits: false,
+            allow_rebase: false,
+            allow_rebase_explicit: false,
+            allow_rebase_update: true,
+            default_merge_style: "squash",
+            default_delete_branch_after_merge: true,
+          },
+        };
+      }
+      if (req.method === "GET" && req.pathname === "/api/v1/repos/org/signed-app/branch_protections") {
+        return { json: [] };
+      }
+      if (req.method === "POST" && req.pathname === "/api/v1/repos/org/signed-app/branch_protections") {
+        return { status: 201, json: req.body };
+      }
+      if (req.method === "GET" && req.pathname === "/api/v1/signing-key.gpg") {
+        return { status: 404, raw: "" };
+      }
+      if (req.method === "GET" && req.pathname === "/api/v1/signing-key.ssh") {
+        return {
+          status: 200,
+          contentType: "text/plain",
+          raw: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleServerKey forgejo@example.com\n",
+        };
+      }
+      if (req.method === "GET" && req.pathname.startsWith("/api/v1/users/")) {
+        const user = decodeURIComponent(req.pathname.split("/")[4]);
+        keyHits.set(user, (keyHits.get(user) ?? 0) + 1);
+        if (user === "bot-verified") {
+          return { json: [{ id: 1, key: "ssh-ed25519 AAAA...", verified: true }] };
+        }
+        if (user === "bot-unverified") {
+          return { json: [{ id: 2, key: "ssh-ed25519 AAAA...", verified: false }] };
+        }
+        if (user === "bot-unknown") {
+          return { json: [{ id: 3, key: "ssh-ed25519 CCCC..." }] };
+        }
+        return { json: [] };
+      }
+      if (req.method === "GET" && req.pathname.startsWith("/api/v1/repos/org/signed-app/actions/variables/")) {
+        const name = decodeURIComponent(req.pathname.split("/").pop());
+        if (!vars.has(name)) return { status: 404, json: { message: "not found" } };
+        return { json: { name, data: vars.get(name) } };
+      }
+      if (req.method === "POST" && req.pathname.startsWith("/api/v1/repos/org/signed-app/actions/variables/")) {
+        const name = decodeURIComponent(req.pathname.split("/").pop());
+        vars.set(name, req.body.value);
+        return { status: 201, json: { name, data: req.body.value } };
+      }
+      if (req.method === "PUT" && req.pathname.startsWith("/api/v1/repos/org/signed-app/actions/variables/")) {
+        const name = decodeURIComponent(req.pathname.split("/").pop());
+        vars.set(name, req.body.value);
+        return { status: 204 };
+      }
+      return { status: 404, json: { message: `unhandled ${req.method} ${req.pathname}` } };
+    },
+    async ({ baseUrl }) => {
+      const client = createClient({ baseUrl, token: "test-token" });
+      const loaded = loadSpecs(path.join(REPO_ROOT, "docs/runbooks/k8s/reconciler/examples/00-profiles.spec.yaml"));
+      assert.ok(loaded.profiles["signed-gitops"], "00-profiles.spec.yaml must define signed-gitops profile");
+
+      const spec = resolveRepoSpec(
+        { owner: "org" },
+        {
+          name: "signed-app",
+          profile: "signed-gitops",
+          required_signing_users: ["bot-verified", "bot-unverified", "bot-unknown", "bot-missing"],
+        },
+        loaded.profiles
+      );
+
+      const res = await reconcileRepo(client, spec, "org", "reconcile", REPO_ROOT);
+      assert.equal(res.status, "reconciled_with_warnings");
+      assert.ok(res.actions.includes("created_branch_protection:main"));
+      assert.ok(res.actions.includes("updated_actions_var:FOUNDRY_SIGNING_FORMAT"));
+      assert.ok(res.actions.includes("created_actions_var:FOUNDRY_REQUIRE_SIGNED_COMMITS"));
+      assert.equal(vars.get("FOUNDRY_SIGNING_FORMAT"), "ssh");
+      assert.equal(vars.get("FOUNDRY_REQUIRE_SIGNED_COMMITS"), "true");
+
+      assert.ok(!res.warnings.some((w) => w.includes("bot-verified")));
+      assert.ok(res.warnings.some((w) => w.startsWith("signing_user_key_unverified:bot-unverified")));
+      assert.ok(res.warnings.some((w) => w.startsWith("signing_user_key_verification_unknown:bot-unknown")));
+      assert.ok(res.warnings.some((w) => w.startsWith("signing_user_key_missing:bot-missing")));
+
+      // Verify per-client caching of probeUserSshKeys
+      await probeUserSshKeys(client, "bot-verified");
+      assert.equal(keyHits.get("bot-verified"), 1);
+    }
+  );
+});
+
+test("organizations and users scopes reconcile AGENT_RUNNER/CI_RUNNER/AI_GATEWAY_MODEL/SOFTWARE_FACTORY_ENABLED in audit & reconcile modes with layering", async () => {
+  const orgVars = new Map([
+    ["org-a", new Map([["AGENT_RUNNER", "stale-runner"], ["LEGACY_VAR", "old"]])],
+  ]);
+  const userVars = new Map([["CI_RUNNER", "ubuntu-nano"]]);
+  const repoVars = new Map([["SOFTWARE_FACTORY_ENABLED", "true"]]);
+  const mutations = [];
+
+  await withMockForgejo(
+    (req) => {
+      if (req.method !== "GET") mutations.push(`${req.method} ${req.pathname}`);
+      if (req.method === "GET" && req.pathname === "/api/v1/user") {
+        return { json: { login: "alice" } };
+      }
+      if (req.method === "GET" && req.pathname === "/api/v1/orgs/org-a") {
+        return { json: { username: "org-a" } };
+      }
+      if (req.method === "GET" && req.pathname === "/api/v1/orgs/org-missing") {
+        return { status: 404, json: { message: "not found" } };
+      }
+      if (req.pathname.startsWith("/api/v1/orgs/org-a/actions/variables/")) {
+        const name = decodeURIComponent(req.pathname.split("/").pop());
+        const m = orgVars.get("org-a");
+        if (req.method === "GET") {
+          return m.has(name) ? { json: { name, data: m.get(name) } } : { status: 404, json: {} };
+        }
+        if (req.method === "POST" || req.method === "PUT") {
+          m.set(name, req.body.value);
+          return { status: 204 };
+        }
+        if (req.method === "DELETE") {
+          m.delete(name);
+          return { status: 204 };
+        }
+      }
+      if (req.pathname.startsWith("/api/v1/user/actions/variables/")) {
+        const name = decodeURIComponent(req.pathname.split("/").pop());
+        if (req.method === "GET") {
+          return userVars.has(name) ? { json: { name, data: userVars.get(name) } } : { status: 404, json: {} };
+        }
+        if (req.method === "POST" || req.method === "PUT") {
+          userVars.set(name, req.body.value);
+          return { status: 204 };
+        }
+        if (req.method === "DELETE") {
+          userVars.delete(name);
+          return { status: 204 };
+        }
+      }
+      if (req.method === "GET" && req.pathname === "/api/v1/repos/org-a/app") {
+        return { json: { name: "app", default_branch: "main", has_actions: true } };
+      }
+      if (req.pathname.startsWith("/api/v1/repos/org-a/app/actions/variables/")) {
+        const name = decodeURIComponent(req.pathname.split("/").pop());
+        if (req.method === "GET") {
+          return repoVars.has(name) ? { json: { name, data: repoVars.get(name) } } : { status: 404, json: {} };
+        }
+        if (req.method === "POST" || req.method === "PUT") {
+          repoVars.set(name, req.body.value);
+          return { status: 204 };
+        }
+        if (req.method === "DELETE") {
+          repoVars.delete(name);
+          return { status: 204 };
+        }
+      }
+      return { status: 404, json: { message: `unhandled ${req.method} ${req.pathname}` } };
+    },
+    async ({ baseUrl }) => {
+      const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "foundry-scoped-vars-"));
+      try {
+        fs.writeFileSync(
+          path.join(tmpDir, "10-base.spec.yaml"),
+          [
+            "organizations:",
+            "  org-a:",
+            "    actions_variables:",
+            "      AGENT_RUNNER: ubuntu-slim-spark",
+            "      CI_RUNNER: ubuntu-slim",
+            "      AI_GATEWAY_MODEL: model-a",
+            "users:",
+            "  alice:",
+            "    actions_variables:",
+            "      AGENT_RUNNER: ubuntu-slim-spark",
+            "      CI_RUNNER: ubuntu-slim",
+            "",
+          ].join("\n"),
+          "utf-8"
+        );
+        fs.writeFileSync(
+          path.join(tmpDir, "90-override.spec.yaml"),
+          [
+            "organizations:",
+            "  org-a:",
+            "    actions_variables:",
+            "      AGENT_RUNNER: ubuntu-slim",
+            "      AI_GATEWAY_MODEL: model-b",
+            "    delete_actions_variables: [LEGACY_VAR]",
+            "repositories:",
+            "  - owner: org-a",
+            "    name: app",
+            "    actions_variables:",
+            "      SOFTWARE_FACTORY_ENABLED: false",
+            "",
+          ].join("\n"),
+          "utf-8"
+        );
+
+        const loaded = loadSpecs(tmpDir);
+        assert.equal(loaded.organizations["org-a"].actions_variables.AGENT_RUNNER, "ubuntu-slim");
+        assert.equal(loaded.organizations["org-a"].actions_variables.AI_GATEWAY_MODEL, "model-b");
+        assert.equal(loaded.organizations["org-a"].actions_variables.CI_RUNNER, "ubuntu-slim");
+        assert.equal(loaded.repositories[0].actions_variables.SOFTWARE_FACTORY_ENABLED, false);
+
+        const client = createClient({ baseUrl, token: "test-token" });
+
+        // Audit mode: zero mutations, detects drift across org/user/repo
+        const orgAudit = await reconcileOrg(client, "org-a", loaded.organizations["org-a"], "audit");
+        assert.equal(orgAudit.status, "drift_detected");
+        assert.ok(orgAudit.drift.includes("org_actions_var_drifted:AGENT_RUNNER"));
+        assert.ok(orgAudit.drift.includes("org_actions_var_missing:CI_RUNNER"));
+        assert.ok(orgAudit.drift.includes("org_actions_var_missing:AI_GATEWAY_MODEL"));
+        assert.ok(orgAudit.drift.includes("org_actions_var_unexpected:LEGACY_VAR"));
+
+        const missingOrgRes = await reconcileOrg(
+          client,
+          "org-missing",
+          { actions_variables: { CI_RUNNER: "ubuntu-slim" } },
+          "audit"
+        );
+        assert.equal(missingOrgRes.status, "error");
+        assert.match(missingOrgRes.error, /^org_missing:org-missing/);
+
+        const mismatchUserRes = await reconcileUser(
+          client,
+          "other-user",
+          { actions_variables: { AGENT_RUNNER: "ubuntu-slim" } },
+          "alice",
+          "audit"
+        );
+        assert.equal(mismatchUserRes.status, "error");
+        assert.match(mismatchUserRes.error, /^user_actions_var_owner_mismatch:other-user/);
+
+        const userAudit = await reconcileUser(client, "alice", loaded.users.alice, "alice", "audit");
+        assert.equal(userAudit.status, "drift_detected");
+        assert.ok(userAudit.drift.includes("user_actions_var_missing:AGENT_RUNNER"));
+        assert.ok(userAudit.drift.includes("user_actions_var_drifted:CI_RUNNER"));
+        assert.equal(mutations.length, 0, "audit mode must perform zero mutating requests");
+
+        // CLI audit exits 2 on drift
+        const reconcilerBin = path.join(REPO_ROOT, "scripts", "reconcile-repos.mjs");
+        let auditExit = 0;
+        try {
+          await execFileAsync("node", [reconcilerBin, "--spec", tmpDir, "--mode", "audit", "--url", baseUrl, "--token", "test-token"]);
+        } catch (err) {
+          auditExit = err.code;
+        }
+        assert.equal(auditExit, 2, "CLI --mode audit must exit 2 when org/user/repo vars drift");
+        assert.equal(mutations.length, 0, "CLI --mode audit must perform zero mutations");
+
+        // CLI reconcile converges all 3 scopes
+        const { stdout: recOut } = await execFileAsync("node", [
+          reconcilerBin, "--spec", tmpDir, "--mode", "reconcile", "--url", baseUrl, "--token", "test-token",
+        ]);
+        assert.match(recOut, /orgs=1 users=1/);
+        assert.equal(orgVars.get("org-a").get("AGENT_RUNNER"), "ubuntu-slim");
+        assert.equal(orgVars.get("org-a").get("CI_RUNNER"), "ubuntu-slim");
+        assert.equal(orgVars.get("org-a").get("AI_GATEWAY_MODEL"), "model-b");
+        assert.equal(orgVars.get("org-a").has("LEGACY_VAR"), false);
+        assert.equal(userVars.get("AGENT_RUNNER"), "ubuntu-slim-spark");
+        assert.equal(userVars.get("CI_RUNNER"), "ubuntu-slim");
+        assert.equal(repoVars.get("SOFTWARE_FACTORY_ENABLED"), "false");
+
+        // Subsequent CLI audit exits 0 with drift=0
+        const { stdout: cleanAudit } = await execFileAsync("node", [
+          reconcilerBin, "--spec", tmpDir, "--mode", "audit", "--url", baseUrl, "--token", "test-token",
+        ]);
+        assert.match(cleanAudit, /drift=0/);
+
+        // Fail-closed CLI exit 1 tests (zero other drift) for missing org and mismatched user scopes
+        const missingOrgSpec = path.join(tmpDir, "missing-org.yaml");
+        fs.writeFileSync(
+          missingOrgSpec,
+          "organizations:\n  org-missing:\n    actions_variables:\n      CI_RUNNER: ubuntu-slim\n",
+          "utf-8"
+        );
+        for (const mode of ["audit", "reconcile"]) {
+          let exitCode = 0;
+          try {
+            await execFileAsync("node", [reconcilerBin, "--spec", missingOrgSpec, "--mode", mode, "--url", baseUrl, "--token", "test-token"]);
+          } catch (err) {
+            exitCode = err.code;
+          }
+          assert.equal(exitCode, 1, `CLI --mode ${mode} must exit 1 on missing org scope`);
+        }
+
+        const mismatchUserSpec = path.join(tmpDir, "mismatch-user.yaml");
+        fs.writeFileSync(
+          mismatchUserSpec,
+          "users:\n  other-user:\n    actions_variables:\n      AGENT_RUNNER: ubuntu-slim\n",
+          "utf-8"
+        );
+        for (const mode of ["audit", "reconcile"]) {
+          let exitCode = 0;
+          try {
+            await execFileAsync("node", [reconcilerBin, "--spec", mismatchUserSpec, "--mode", mode, "--url", baseUrl, "--token", "test-token"]);
+          } catch (err) {
+            exitCode = err.code;
+          }
+          assert.equal(exitCode, 1, `CLI --mode ${mode} must exit 1 on mismatched user scope`);
+        }
+      } finally {
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+      }
+    }
+  );
+});
+
+test("compose/bootstrap.mjs hasRequiredOrgWriteScope rejects read-only org tokens (403) and accepts write:organization (404)", async () => {
+  const makeStubFetch = (status) => async (url, init) => {
+    assert.equal(init.method, "DELETE");
+    assert.match(String(url), /\/api\/v1\/orgs\/__foundry_scope_probe_nonexistent__$/);
+    return { status };
+  };
+  assert.equal(await hasRequiredOrgWriteScope("http://127.0.0.1:3000", "ro-token", makeStubFetch(403)), false);
+  assert.equal(await hasRequiredOrgWriteScope("http://127.0.0.1:3000", "expired-token", makeStubFetch(401)), false);
+  assert.equal(await hasRequiredOrgWriteScope("http://127.0.0.1:3000", "rw-token", makeStubFetch(404)), true);
 });

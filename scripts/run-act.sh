@@ -119,6 +119,11 @@ case "$FLOW" in
     WORKFLOW_FILE="actions/workflows/persona-panel.yaml"
     VALIDATE_FILES=(".act-out/${FLOW}/atif.json")
     ;;
+  signed-gitops-verify)
+    EVENT_NAME="workflow_dispatch"
+    WORKFLOW_FILE="actions/workflows/signed-gitops-verify.yaml"
+    VALIDATE_FILES=(".act-out/${FLOW}/atif.json")
+    ;;
   *)
     echo "ERROR: Unknown flow '${FLOW}'." >&2
     exit 1

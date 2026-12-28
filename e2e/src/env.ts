@@ -19,6 +19,7 @@ export function getEvidenceRoot(): string {
 
 export function loadAuthEnv(): {
   url: string;
+  sshPort: string;
   user: string;
   password: string;
   token: string;
@@ -35,6 +36,7 @@ export function loadAuthEnv(): {
   }
   return {
     url: process.env.FORGEJO_URL ?? parsed.FORGEJO_URL ?? "http://127.0.0.1:3000",
+    sshPort: process.env.FORGEJO_SSH_PORT ?? parsed.FORGEJO_SSH_PORT ?? "2222",
     user: process.env.FORGEJO_ADMIN_USER ?? parsed.FORGEJO_ADMIN_USER ?? "foundry-admin",
     password: process.env.FORGEJO_ADMIN_PASSWORD ?? parsed.FORGEJO_ADMIN_PASSWORD ?? "",
     token: process.env.FORGEJO_TOKEN ?? parsed.FORGEJO_TOKEN ?? "",

@@ -30,12 +30,35 @@ services:
       timeout: 5s
       retries: 20
 
+  forgejo-signing-init:
+    image: codeberg.org/forgejo/forgejo:17.0.2@sha256:879f4f10a98e3e167b32cde5f7ae3af0163d50bfacf567559a27a0e95a95670c
+    restart: "no"
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        set -eu
+        mkdir -p /data/gitea/signing
+        if [ ! -f /data/gitea/signing/signing_key ]; then
+          ssh-keygen -t ed25519 -N "" -C "forgejo-server@foundry.localhost" -f /data/gitea/signing/signing_key
+        fi
+        chown -R 1000:1000 /data/gitea/signing
+        chmod 0700 /data/gitea/signing
+        chmod 0600 /data/gitea/signing/signing_key
+        chmod 0644 /data/gitea/signing/signing_key.pub
+    volumes:
+      - forgejo_data:/data
+
   forgejo:
     image: codeberg.org/forgejo/forgejo:17.0.2@sha256:879f4f10a98e3e167b32cde5f7ae3af0163d50bfacf567559a27a0e95a95670c
     restart: unless-stopped
     depends_on:
       rustfs:
         condition: service_healthy
+      forgejo-signing-init:
+        condition: service_completed_successfully
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     environment:
       USER_UID: "1000"
       USER_GID: "1000"
@@ -43,10 +66,21 @@ services:
       FORGEJO__database__PATH: /data/gitea/forgejo.db
       FORGEJO__server__ROOT_URL: ${FORGEJO_ROOT_URL:-http://127.0.0.1:3000/}
       FORGEJO__server__HTTP_PORT: "3000"
+      FORGEJO__server__SSH_DOMAIN: ${BIND_HOST:-127.0.0.1}
+      FORGEJO__server__SSH_PORT: ${FORGEJO_SSH_PORT:-2222}
       FORGEJO__actions__ENABLED: "true"
       FORGEJO__actions__DEFAULT_ACTIONS_URL: "self"
       FORGEJO__security__INSTALL_LOCK: "true"
       FORGEJO__service__DISABLE_REGISTRATION: "true"
+      FORGEJO__repository_0X2E_signing__FORMAT: ssh
+      FORGEJO__repository_0X2E_signing__SIGNING_KEY: /data/gitea/signing/signing_key.pub
+      FORGEJO__repository_0X2E_signing__SIGNING_NAME: "Forgejo"
+      FORGEJO__repository_0X2E_signing__SIGNING_EMAIL: "forgejo@foundry.localhost"
+      FORGEJO__repository_0X2E_signing__INITIAL_COMMIT: always
+      FORGEJO__repository_0X2E_signing__CRUD_ACTIONS: always
+      FORGEJO__repository_0X2E_signing__MERGES: always
+      FORGEJO__repository_0X2E_signing__DEFAULT_TRUST_MODEL: collaborator
+      FORGEJO__webhook__ALLOWED_HOST_LIST: ${FORGEJO_WEBHOOK_ALLOWED_HOST_LIST:-loopback,private,host.docker.internal}
       FORGEJO__storage__STORAGE_TYPE: minio
       FORGEJO__storage__MINIO_ENDPOINT: rustfs:9000
       FORGEJO__storage__MINIO_ACCESS_KEY_ID: ${RUSTFS_ACCESS_KEY:-foundry}

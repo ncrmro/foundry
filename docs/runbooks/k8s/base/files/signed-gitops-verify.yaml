@@ -1,0 +1,173 @@
+name: signed-gitops-verify
+
+on:
+  workflow_dispatch:
+    inputs:
+      forgejo_url:
+        description: "Target Forgejo base URL for live ingress/signing endpoint probes"
+        required: false
+        default: "https://git.example.com"
+      target_repo:
+        description: "Optional owner/repo to verify a live target-signed commit when dry_run=false"
+        required: false
+        default: ""
+      target_commit_sha:
+        description: "Optional commit SHA in target_repo to verify Forgejo signature status when dry_run=false"
+        required: false
+        default: ""
+      signing_format:
+        description: "Expected Forgejo commit signing format (ssh)"
+        required: false
+        default: "ssh"
+      dry_run:
+        description: "Run hermetic offline SSHSIG + HMAC-SHA256 self-tests only without live target probes"
+        required: false
+        default: "true"
+
+jobs:
+  verify:
+    runs-on: self-hosted
+    steps:
+      - name: Run offline SSHSIG/HMAC self-tests and optional live target signing/OIDC probes
+        shell: bash
+        env:
+          FORGEJO_TARGET_URL: ${{ inputs.forgejo_url || 'https://git.example.com' }}
+          TARGET_REPO: ${{ inputs.target_repo || '' }}
+          TARGET_COMMIT_SHA: ${{ inputs.target_commit_sha || '' }}
+          SIGNING_FORMAT: ${{ inputs.signing_format || 'ssh' }}
+          DRY_RUN: ${{ inputs.dry_run || 'true' }}
+        run: |
+          set -euo pipefail
+          cd "${FOUNDRY_REPO_ROOT:-.}"
+
+          OUT_DIR="${ACT_OUT_DIR:-.act-out}/signed-gitops-verify"
+          mkdir -p "$OUT_DIR"
+
+          TMP_DIR="$(mktemp -d)"
+          trap 'rm -rf "$TMP_DIR"' EXIT
+
+          # 1. Offline local self-test: ephemeral Ed25519 SSHSIG sign + verify round-trip
+          ssh-keygen -q -t ed25519 -N "" -C "signer@example.com" -f "$TMP_DIR/signing_key"
+          PUB_KEY="$(cat "$TMP_DIR/signing_key.pub")"
+          printf 'signer@example.com %s\n' "$PUB_KEY" > "$TMP_DIR/allowed_signers"
+          printf 'usc-0030-signed-gitops-selftest\n' > "$TMP_DIR/payload.txt"
+          ssh-keygen -Y sign -f "$TMP_DIR/signing_key" -n git "$TMP_DIR/payload.txt" >/dev/null 2>&1
+          ssh-keygen -Y verify -f "$TMP_DIR/allowed_signers" -I "signer@example.com" -n git \
+            -s "$TMP_DIR/payload.txt.sig" < "$TMP_DIR/payload.txt" >/dev/null 2>&1
+
+          # 2. Offline local self-test: HMAC-SHA256 constant-time verification primitive
+          # (End-to-end target webhook delivery is exercised in e2e/tests/signed-gitops-ingress.spec.ts.)
+          HMAC_HEX="$(node -e '
+            const crypto = require("node:crypto");
+            const secret = "example-webhook-secret";
+            const body = JSON.stringify({ ref: "refs/heads/main", verified: true });
+            const expected = crypto.createHmac("sha256", secret).update(body).digest("hex");
+            const recomputed = crypto.createHmac("sha256", secret).update(body).digest("hex");
+            if (!crypto.timingSafeEqual(Buffer.from(expected), Buffer.from(recomputed))) process.exit(1);
+            console.log(expected);
+          ')"
+          test -n "$HMAC_HEX"
+
+          MODE="dry-run"
+          LIVE_SUMMARY="offline SSHSIG & HMAC-SHA256 self-tests passed (no live target probed)"
+          TARGET_COMMIT_VERIFIED="false"
+          if [ "$DRY_RUN" != "true" ]; then
+            MODE="live-endpoint-probe"
+            BASE="${FORGEJO_TARGET_URL%/}"
+            curl -fsS "${BASE}/api/v1/signing-key.ssh" | grep -Eq '^(ssh-|ecdsa-sha2-|sk-ssh-|sk-ecdsa-)'
+            curl -fsS "${BASE}/.well-known/openid-configuration" | grep -q '"jwks_uri"'
+
+            # Validate Actions OIDC discovery and its advertised jwks_uri (RS256 RSA key with kid, n, e)
+            FORGEJO_BASE="$BASE" node -e '
+              (async () => {
+                const base = process.env.FORGEJO_BASE;
+                const discRes = await fetch(`${base}/api/actions/.well-known/openid-configuration`);
+                if (!discRes.ok) throw new Error(`Actions OIDC discovery HTTP ${discRes.status}`);
+                const disc = await discRes.json();
+                if (!disc.issuer || !disc.jwks_uri) throw new Error("Missing issuer or jwks_uri");
+                const jwksUrl = new URL(disc.jwks_uri);
+                if (jwksUrl.origin !== new URL(base).origin) {
+                  throw new Error(`Advertised jwks_uri origin mismatch: ${disc.jwks_uri}`);
+                }
+                const jwksRes = await fetch(jwksUrl.href);
+                if (!jwksRes.ok) throw new Error(`Advertised JWKS HTTP ${jwksRes.status}`);
+                const jwks = await jwksRes.json();
+                const ok = Array.isArray(jwks.keys) && jwks.keys.some(
+                  (k) => k && k.kty === "RSA" && k.alg === "RS256" && k.kid && k.n && k.e
+                );
+                if (!ok) throw new Error("Advertised JWKS lacks usable RS256 RSA key (kid, n, e)");
+              })().catch((err) => { console.error(err.message); process.exit(1); });
+            '
+
+            OCI_CODE="$(curl -sS -o /dev/null -w '%{http_code}' "${BASE}/v2/")"
+            test "$OCI_CODE" = "200" -o "$OCI_CODE" = "401"
+
+            if [ -n "$TARGET_REPO" ] && [ -n "$TARGET_COMMIT_SHA" ]; then
+              FORGEJO_BASE="$BASE" TARGET_REPO="$TARGET_REPO" TARGET_COMMIT_SHA="$TARGET_COMMIT_SHA" node -e '
+                (async () => {
+                  const headers = { Accept: "application/json" };
+                  if (process.env.FORGEJO_TOKEN) headers.Authorization = `token ${process.env.FORGEJO_TOKEN}`;
+                  const url = `${process.env.FORGEJO_BASE}/api/v1/repos/${process.env.TARGET_REPO}/git/commits/${process.env.TARGET_COMMIT_SHA}`;
+                  const res = await fetch(url, { headers });
+                  if (!res.ok) throw new Error(`Commit verification probe HTTP ${res.status}`);
+                  const data = await res.json();
+                  const v = data?.commit?.verification;
+                  if (!v?.verified || !String(v?.signature ?? "").includes("-----BEGIN SSH SIGNATURE-----")) {
+                    throw new Error(`Target commit ${process.env.TARGET_COMMIT_SHA} not verified SSHSIG (reason=${v?.reason})`);
+                  }
+                })().catch((err) => { console.error(err.message); process.exit(1); });
+              '
+              TARGET_COMMIT_VERIFIED="true"
+              LIVE_SUMMARY="live signing-key.ssh, advertised RS256 JWKS, /v2/ OCI, and target commit ${TARGET_COMMIT_SHA} verified against ${BASE} (webhook delivery tested separately in Compose E2E)"
+            else
+              LIVE_SUMMARY="live signing-key.ssh, advertised RS256 JWKS, and /v2/ OCI endpoints verified against ${BASE} (no target commit or webhook delivery probed in this run)"
+            fi
+          fi
+
+          NOW="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          cat > "$OUT_DIR/atif.json" <<EOF
+          {
+            "schema_version": "ATIF-v1.8",
+            "session_id": "signed-gitops-verify-${MODE}",
+            "agent": {
+              "name": "foundry-signed-gitops-verify",
+              "version": "0.1.0",
+              "model_name": null
+            },
+            "steps": [
+              {
+                "step_id": 1,
+                "timestamp": "${NOW}",
+                "source": "user",
+                "message": "Run signed-gitops-verify (format=${SIGNING_FORMAT}, mode=${MODE})"
+              },
+              {
+                "step_id": 2,
+                "timestamp": "${NOW}",
+                "source": "agent",
+                "message": "Passed offline self-tests: ephemeral Ed25519 SSHSIG sign/verify and local HMAC-SHA256 primitive (${HMAC_HEX})"
+              },
+              {
+                "step_id": 3,
+                "timestamp": "${NOW}",
+                "source": "system",
+                "message": "Completed signed-gitops-verify: ${LIVE_SUMMARY}"
+              }
+            ],
+            "final_metrics": {
+              "total_prompt_tokens": 0,
+              "total_completion_tokens": 0,
+              "total_cost_usd": 0,
+              "total_steps": 3
+            },
+            "extra": {
+              "usecase": "USC-0030",
+              "mode": "${MODE}",
+              "signing_format": "${SIGNING_FORMAT}",
+              "offline_selftests_passed": true,
+              "target_commit_verified": ${TARGET_COMMIT_VERIFIED},
+              "target_webhook_tested": false
+            }
+          }
+          EOF
+          echo "signed-gitops-verify completed (mode=${MODE})"

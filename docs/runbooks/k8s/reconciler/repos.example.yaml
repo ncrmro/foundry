@@ -21,6 +21,7 @@ profiles:
       require_signed_commits: false
 
   release:
+    extra_allowed_workflows: [pr-policy-gate]
     settings:
       allow_squash_merge: true
       allow_merge_commits: false
