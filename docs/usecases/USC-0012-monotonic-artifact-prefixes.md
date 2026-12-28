@@ -84,27 +84,27 @@ Keep `#43` alongside the typed ID: forges auto-link `#43`, while `WSA-0043` is w
 
 ## Query by ID
 
-Use one minimal, prefix-agnostic regex across local files, RustFS paths, and free-text logs:
+Use one minimal, accept-wide regex across local files, RustFS paths, and free-text logs, then restrict declaratively in SQL:
 
 ```regex
-\b[A-Z]{2,5}-[0-9]{3,6}\b
+\b[A-Z]{2,5}-[0-9]{1,6}\b
 ```
 
-- **Prefix routing stays declarative in SQL** (join `split_part(id, '-', 1)` against a registered prefix table so noise like `SHA-256` or `ISO-8601` is excluded without growing the regex).
-- **Widened digit width (`3–6`):** zero-pad legacy 3-digit IDs to 4 digits (`CASE WHEN len(num) < 4 THEN lpad(num, 4, '0') ELSE num END`) while preserving 5–6 digit IDs verbatim.
+- **Accept wide, return restricted:** join `split_part(id, '-', 1)` against a registered prefix table so noise like `GPT-5`, `SHA-256`, or `ISO-8601` is excluded without growing the regex.
+- **Widened digit width (`1–6`):** zero-pad short legacy IDs (`< 4` digits, e.g. `MAIN-14`, `MKT-21`) to 4 digits (`CASE WHEN len(num) < 4 THEN lpad(num, 4, '0') ELSE num END`) while preserving 5–6 digit IDs (`MAIN-10249`) verbatim.
 
 `ATIF-v1.8` traces are stored uncompressed in the single RustFS bucket, `foundry`. With `httpfs` and S3 credentials configured, DuckDB recovers both repository and artifact ID in a single pass:
 
 ```sql
 SELECT
   regexp_extract(filename, 'pages/([^/]+/[^/]+)/', 1) AS repo,
-  regexp_extract(filename, '/([A-Z]{2,5}-[0-9]{3,6})/', 1) AS artifact_id,
+  regexp_extract(filename, '/([A-Z]{2,5}-[0-9]{1,6})/', 1) AS artifact_id,
   count(*) AS traces
 FROM read_json_auto(
   's3://foundry/pages/**/atif*.json',
   filename = true, union_by_name = true
 )
-WHERE regexp_matches(filename, '/[A-Z]{2,5}-[0-9]{3,6}/')
+WHERE regexp_matches(filename, '/[A-Z]{2,5}-[0-9]{1,6}/')
 GROUP BY repo, artifact_id
 ORDER BY repo, artifact_id;
 ```
