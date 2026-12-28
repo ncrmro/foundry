@@ -25,3 +25,4 @@ Foundry ships a lowest-common-denominator maintenance workflow ([`code-reaper.ya
 
 - **Runner cost:** Pure POSIX `sh` + `git` + BusyBox `wget` runs on `ubuntu-slim` (`100m` CPU / `512 MiB` RAM request) in `< 5 s` with zero third-party `uses:` dependencies and `$0` LLM inference cost for deterministic code-ablation scans.
 - **Reusability:** The exact same two-actor (`bot` opens PR + writes `ATIF-v1.8`, `reviewer` independently verifies artifacts and Kimball/Grafana gates, human merges) pattern generalizes cleanly across dead-code pruning, dependency removal, stale-flag cleanup, and document/skill ablation across all managed repositories.
+- **Shadow-Copy Dry-Run Example:** See [`examples/usecases/code-reaper-shadow-dry-run/`](../../examples/usecases/code-reaper-shadow-dry-run/README.md) for a scheduled weekly dry run targeting an isolated shadow copy of `ncrmro/website`.

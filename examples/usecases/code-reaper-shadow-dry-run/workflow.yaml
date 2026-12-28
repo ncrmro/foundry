@@ -1,0 +1,81 @@
+name: Code Reaper — Shadow Copy Dry Run (ncrmro/website)
+
+# Scheduled dry-run example for Foundry's `code-reaper` sub-product (USC-0010).
+# Clones a read-only shadow copy of `ncrmro/website`, strips its git remote so it
+# can never push or mutate upstream, scans for code & document ablation candidates,
+# estimates hermetic agent token trajectory savings, and emits uncompressed ATIF-v1.8.
+
+on:
+  schedule:
+    - cron: "15 4 * * 1"
+  workflow_dispatch:
+    inputs:
+      source_repo:
+        description: Source repository slug to shadow-clone
+        type: string
+        default: "ncrmro/website"
+      source_ref:
+        description: Git ref (branch or tag) to shadow-clone
+        type: string
+        default: "main"
+      target_dir:
+        description: Subdirectory to scan for code ablation candidates
+        type: string
+        default: "code/web/src"
+      dry_run:
+        description: Dry-run mode (never pushes branches or opens PRs)
+        type: boolean
+        default: true
+      reason:
+        description: Trigger reason label recorded in ATIF-v1.8
+        type: string
+        default: "scheduled-shadow-dry-run"
+
+jobs:
+  shadow-dry-run:
+    name: "Code Reaper Shadow Dry Run (ncrmro/website)"
+    runs-on: ubuntu-slim
+    steps:
+      - name: Checkout workflow tooling
+        uses: actions/checkout@v4
+
+      - name: Clone isolated shadow copy and run code-reaper dry run
+        env:
+          SOURCE_REPO: ${{ inputs.source_repo || 'ncrmro/website' }}
+          SOURCE_REF: ${{ inputs.source_ref || 'main' }}
+          TARGET_DIR: ${{ inputs.target_dir || 'code/web/src' }}
+          DRY_RUN: ${{ inputs.dry_run != false && 'true' || 'false' }}
+          REASON: ${{ inputs.reason || 'scheduled-shadow-dry-run' }}
+          EVENT_NAME: ${{ github.event_name }}
+          RUN_ID: ${{ github.run_id || 'local' }}
+          SOURCE_URL: ${{ vars.SHADOW_SOURCE_URL || 'https://github.com/ncrmro/website.git' }}
+        run: |
+          set -eu
+          WORK="$(mktemp -d)"
+          trap 'rm -rf "$WORK"' EXIT
+
+          SHADOW_DIR="${WORK}/shadow-repo"
+          OUT_DIR="${ACT_OUT_DIR:-${GITHUB_WORKSPACE:-.}/.act-out}/code-reaper-shadow-dry-run"
+          mkdir -p "${OUT_DIR}"
+
+          git clone --depth 1 --branch "${SOURCE_REF}" "${SOURCE_URL}" "${SHADOW_DIR}"
+          # Guarantee hermetic isolation: remove origin so no step can ever push upstream.
+          git -C "${SHADOW_DIR}" remote remove origin
+
+          node examples/usecases/code-reaper-shadow-dry-run/reaper-dry-run.mjs \
+            --shadow-dir "${SHADOW_DIR}" \
+            --source-repo "${SOURCE_REPO}" \
+            --target-dir "${TARGET_DIR}" \
+            --reason "${REASON}" \
+            --trigger "${EVENT_NAME}" \
+            --run-id "${RUN_ID}" \
+            --out-dir "${OUT_DIR}"
+
+          if [ -f scripts/validate-atif.mjs ]; then
+            node scripts/validate-atif.mjs "${OUT_DIR}/atif.json"
+          else
+            grep -q '"schema_version": "ATIF-v1.8"' "${OUT_DIR}/atif.json"
+            grep -q '"flow": "code-reaper"' "${OUT_DIR}/atif.json"
+          fi
+
+          cat "${OUT_DIR}/dry-run-summary.md"
