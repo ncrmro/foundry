@@ -1,9 +1,9 @@
-# USC-0015: Automated Skill Ablation & New-Model Regression Evals
+# USC-0015: Document Ablation & New-Model Regression Evals
 
-As new models ship every few weeks, teams need a model-agnostic way to answer two questions without rebuilding an eval platform:
+**Document ablation** is an agent evaluation technique that systematically removes or isolates document sections, rules (`AGENTS.md`), skills (`SKILL.md`), and context artifacts to measure their causal impact on agent **accuracy**, **token/context efficiency**, and **latency**. Executed by Foundry's **`code-reaper`** sub-product ([`USC-0010`](USC-0010-code-reaper.md)), it gives teams a model-agnostic way to answer two questions as new models ship every few weeks—without rebuilding an eval platform:
 
-1. **Does a skill still earn its tokens?** (Compare `baseline` vs. `skill` arms on the same prompts.)
-2. **Does a newly released model pass our skills without regressions?** (Append the new model to the repository's model roster and re-run the same DAG.)
+1. **Does a document or skill still earn its tokens?** (Compare `baseline` / ablated vs. `skill` / full arms on the same `fact-suite-v1` prompts.)
+2. **Does a newly released model pass our docs and skills without regressions?** (Append the new model to the repository's model roster and re-run the same DAG.)
 
 Foundry keeps this intentionally simple via progressive disclosure: workflows emit uncompressed **`ATIF-v1.8`** traces to RustFS (`s3://foundry/pages/...`), and **DuckDB** queries them directly in place over `httpfs`—no separate eval database required.
 
