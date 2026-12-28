@@ -23,7 +23,8 @@ This self-contained example shows how a repository deploys an ephemeral static P
 | **Astro (static)** | `pnpm astro build --base "$BASE_PATH"` (set `trailingSlash: "always"` if linking directory URLs) |
 | **Vite / SPA** | `pnpm vite build --base "$BASE_PATH"` |
 | **Markdown Wiki / Docs** | Render only allowlisted public Markdown pages into `dist/` (never include private notes or secrets) |
-| **Dynamic / SSR Apps** | Deploy to a downstream `previews` Kubernetes namespace (see [`USC-0016`](../../../docs/usecases/USC-0016-k3s-oidc-push-deploy.md)), pass its live `PREVIEW_URL` to `capture.mjs`, and upload only the static screenshots to `foundry/pages/*`. |
+| **Astro SSR / Worker Apps** | Serve inside a consolidated `workerd-preview` V8 isolate pool (`< 5 ms` cold start, zero per-PR Deployments; see [`workerd-capability-hosting/`](../workerd-capability-hosting/README.md)), pass its live `PREVIEW_URL` to `capture.mjs`, and upload screenshots to `foundry/pages/*`. |
+| **Full-Container Dynamic Apps** | Deploy a `replicas: 0` preview via [`USC-0016`](../../../docs/usecases/USC-0016-k3s-oidc-push-deploy.md) behind Envoy Gateway + **Sablier** (no KEDA; see [`sablier-scale-to-zero-preview/`](../sablier-scale-to-zero-preview/README.md)), wake and pass `PREVIEW_URL` to `capture.mjs`, and upload screenshots to `foundry/pages/*`. |
 
 ## Local Verification (Docker Compose + Playwright)
 

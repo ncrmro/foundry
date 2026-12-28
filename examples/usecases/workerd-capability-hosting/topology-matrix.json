@@ -1,0 +1,55 @@
+{
+  "schema_version": "foundry-hosting-topology-v1",
+  "usecase_ids": ["USC-0007", "USC-0024"],
+  "principle": "Consolidate within a trust and lifecycle boundary; isolate Kubernetes pods across trust and lifecycle boundaries.",
+  "patterns": [
+    {
+      "id": "static-pages-and-platform-edge",
+      "runtime": "workerd",
+      "topology": "consolidated-cluster",
+      "min_replicas": 2,
+      "isolation_boundary": "Trusted platform code only; Cap'n Proto bindings inside pod",
+      "best_for": "RustFS SigV4 static pages proxy, auth glue, redirects, and shared edge middleware"
+    },
+    {
+      "id": "org-astro-ssr-and-sites",
+      "runtime": "workerd",
+      "topology": "consolidated-per-org",
+      "min_replicas": 2,
+      "isolation_boundary": "Per-org PSA restricted Namespace + NetworkPolicy + Secret; jailed Service Bindings between app isolates",
+      "best_for": "Multiple first-party Astro SSR sites, wikis, and internal docs belonging to one organization"
+    },
+    {
+      "id": "ephemeral-worker-pr-previews",
+      "runtime": "workerd",
+      "topology": "per-org-preview-pool",
+      "min_replicas": 1,
+      "isolation_boundary": "Separate workerd-preview Deployment + mandatory Envoy OIDC SecurityPolicy + zero raw secrets + no-egress isolates",
+      "best_for": "High-churn static and Astro/Worker PR previews without per-PR Kubernetes Deployment churn"
+    },
+    {
+      "id": "untrusted-third-party-workers",
+      "runtime": "workerd",
+      "topology": "kata-microvm-pool",
+      "min_replicas": 2,
+      "isolation_boundary": "RuntimeClass kata microVM kernel boundary + zero mounted Secrets + out-of-process egress proxy",
+      "best_for": "Multi-tenant SaaS or untrusted third-party user scripts (Workers for Platforms pattern)"
+    },
+    {
+      "id": "full-container-dynamic-previews",
+      "runtime": "sablier",
+      "topology": "scale-to-zero-deployment",
+      "min_replicas": 0,
+      "isolation_boundary": "PSA restricted Namespace + Envoy Gateway OIDC SecurityPolicy + Sablier HTTP session TTL (no KEDA)",
+      "best_for": "Python, Go, Rust, native Node, or DB-backed previews and infrequently used web UIs that cannot run in V8"
+    },
+    {
+      "id": "resident-agents-and-batch-gpu",
+      "runtime": "kueue",
+      "topology": "kueue-clusterqueue",
+      "min_replicas": 0,
+      "isolation_boundary": "Pod resource requests + Kueue WorkloadPriorityClass preemption + ks.boundary NetworkPolicy",
+      "best_for": "Interactive resident agents, CI runners, and GPU/ETL batch jobs competing for cluster compute"
+    }
+  ]
+}

@@ -1,0 +1,71 @@
+name: Sablier Scale-to-Zero PR Preview
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, closed]
+
+concurrency:
+  group: sablier-preview-${{ github.repository }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  deploy-preview:
+    if: github.event.action != 'closed' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
+    enable-openid-connect: true
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build and push digest-pinned preview image
+        id: build
+        shell: bash
+        env:
+          PR_NUM: ${{ github.event.pull_request.number }}
+          REGISTRY_REPO: ${{ vars.PREVIEW_IMAGE_REPO || 'registry.example.com/example-org/app-preview' }}
+        run: |
+          set -euo pipefail
+          # Replace with your Buildx push using type=s3 cache (USC-0009) and capture the immutable digest:
+          # DIGEST="$(docker buildx build --push --metadata-file meta.json ... && jq -r '."containerimage.digest"' meta.json)"
+          DIGEST="sha256:0000000000000000000000000000000000000000000000000000000000000000"
+          echo "image_ref=${REGISTRY_REPO}:pr-${PR_NUM}@${DIGEST}" >> "$GITHUB_OUTPUT"
+
+      - name: Reconcile replicas=0 Deployment and Sablier HTTPRoute via OIDC (USC-0016)
+        shell: bash
+        env:
+          PR_NUM: ${{ github.event.pull_request.number }}
+          PREVIEW_HOST: pr-${{ github.event.pull_request.number }}.preview.example.com
+          PREVIEW_IMAGE_REF: ${{ steps.build.outputs.image_ref }}
+        run: |
+          set -euo pipefail
+          envsubst '${PR_NUM} ${PREVIEW_HOST} ${PREVIEW_IMAGE_REF}' \
+            < sablier-route-contract.yaml > /tmp/pr-preview.yaml
+          # Authenticate to kube-apiserver with short-lived Forgejo OIDC token (USC-0016):
+          # kubectl apply --server-side -f /tmp/pr-preview.yaml
+          echo "Rendered scale-to-zero preview manifest for https://${PREVIEW_HOST}"
+
+      - name: Wake preview through Sablier and capture Playwright screenshots (USC-0024)
+        shell: bash
+        env:
+          PREVIEW_URL: https://pr-${{ github.event.pull_request.number }}.preview.example.com/
+        run: |
+          set -euo pipefail
+          # First HTTP hit wakes replicas 0 -> 1 via Sablier; pass PREVIEW_URL to capture.mjs:
+          # curl -fsS --retry 15 --retry-delay 2 "${PREVIEW_URL}healthz"
+          # PREVIEW_URL="$PREVIEW_URL" OUT_DIR="dist-screenshots" node ../pr-preview-screenshots/capture.mjs
+          echo "Ready to capture visual evidence from ${PREVIEW_URL}"
+
+  cleanup-preview:
+    if: github.event.action == 'closed' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-slim' }}
+    enable-openid-connect: true
+    steps:
+      - name: Delete ephemeral preview Deployment, Service, HTTPRoute, and screenshots
+        shell: bash
+        env:
+          PR_NUM: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          # kubectl -n app-previews delete deployment,service,httproute,securitypolicy \
+          #   -l "foundry.example.com/pr=${PR_NUM}" --ignore-not-found
+          echo "Cleaned up scale-to-zero preview resources for PR #${PR_NUM}"
