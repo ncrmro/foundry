@@ -29,3 +29,41 @@ Canonical alert definitions: [`docs/runbooks/grafana/foundry-reconciler-alerts.y
 | `FoundryRepoReconcileFailed` | `critical` | `kube_job_failed{namespace="foundry",condition="true",job_name=~"foundry-repo-reconcile(-scheduled-[0-9]+)?"}` | `summary`: Repository reconciliation failed for `{{ $labels.namespace }}/{{ $labels.job_name }}` · `description`: Inspect the failed Job logs for repository errors and Forgejo HTTP responses. | [Lines 5-13](../runbooks/grafana/foundry-reconciler-alerts.yaml#L5-L13) |
 | `FoundryReconcilerNotReady` | `critical` | `gotk_reconcile_condition{kind="Kustomization",name="foundry-reconciler",type="Ready",status="False"}` | `summary`: Flux reports that the Foundry reconciler is not ready · `description`: Check the Kustomization conditions and events for apply or health check failures. | [Lines 14-22](../runbooks/grafana/foundry-reconciler-alerts.yaml#L14-L22) |
 | `FoundryReconcilerMetricsAbsent` | `warning` | `absent(gotk_reconcile_condition{kind="Kustomization",name="foundry-reconciler",type="Ready"})` | `summary`: Foundry reconciler readiness metrics are missing · `description`: Verify the Kustomization exists and check the Flux metrics scrape target. | [Lines 23-31](../runbooks/grafana/foundry-reconciler-alerts.yaml#L23-L31) |
+
+## Amended: Observability, Annotations & Links
+
+**Observability.** For the 24 hours ending 2026-12-29 18:22 UTC fleet gzip reduced reported bytes by 77.2% with positive uncompressed volume. The [panel 8 correction](2026-12-29T182400Z-gzip-panel.md) uses emitted gzip counters. This does not establish route-specific savings. Select the original gateway route before grouping output traffic by normalized model. Over the final hour one subscription route served about 10.72 output tokens/s. This measures aggregate traffic. Subscription token cost and physical placement remain unknown. The full window contained 1,811 matching batch HTTP 200 responses. Compare log counts within traffic class and HTTP status. Use the operator register for deployment-specific stream selectors.
+
+**Product metrics.** [Factory SQL](../runbooks/duckdb/evals/35_factory.sql) deduplicates by repository, event kind and immutable ID. Use UTC date, repository and effective user role. Count native verdicts by reviewer, including unknown actors. Compute share over attributed verdicts, first verdict seconds from PR opening and recovery over terminal episodes. The following [private replay](../runbooks/grafana/factory-replay.md#private-staging-and-replay) uses a synthetic split and identities. Replace them with a verified cutover and pinned snapshot before interpreting any difference. No historical bot activation can be inferred.
+
+Annotations — `event:codeowners-activation` is pending. No verified activation receipt or comparison window exists. The repository below is a placeholder. See the [receipt and link contract](../runbooks/grafana/factory-replay.md#annotation-and-metric-projection).
+
+<!-- foundry-annotation {"repo":"example/project","event":"codeowners-activation","receipt":"pending","outcome":"pending","time":"pending","verified":false,"text":"Reviewer ownership activation"} -->
+
+```promql
+# measure=gzip-savings datasource=prometheus panel=foundry-changelog/8
+1 - sum(increase(envoy_http_compressor_envoy_compression_gzip_compressor_gzip_total_compressed_bytes[24h])) / (sum(increase(envoy_http_compressor_envoy_compression_gzip_compressor_gzip_total_uncompressed_bytes[24h])) > 0)
+```
+
+```promql
+# measure=subscription-output datasource=prometheus panel=foundry-changelog/9
+sum by(gen_ai_original_model,gen_ai_request_model)(rate(gen_ai_client_token_usage_sum{gen_ai_original_model=~".*codex-subscription/.*",gen_ai_token_type="output"}[1h]))
+```
+
+```logql
+# measure=subscription-status datasource=loki panel=foundry-changelog/10
+sum by(traffic_class,model,status)(count_over_time({container="envoy"} | json | __error__="" | model=~".*codex-subscription/.*" [24h]))
+```
+
+```sql
+-- measure=cutover grain=repo-period macro=factory_cutover
+SELECT * FROM factory_cutover('source.jsonl',
+  TIMESTAMPTZ '2026-11-29 18:00:00+00', TIMESTAMPTZ '2026-12-14 18:00:00+00',
+  TIMESTAMPTZ '2026-12-29 18:00:00+00', 'builder-a', 'judge-b')
+```
+
+```sql
+-- measure=reviewers grain=repo-reviewer macro=factory_reviewers
+SELECT * FROM factory_reviewers('source.jsonl',
+  TIMESTAMPTZ '2026-11-29 18:00:00+00', TIMESTAMPTZ '2026-12-29 18:00:00+00')
+```

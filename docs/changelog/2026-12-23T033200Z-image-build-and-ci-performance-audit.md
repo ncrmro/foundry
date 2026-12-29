@@ -90,3 +90,45 @@ sum by (namespace, pod) (increase(container_fs_writes_bytes_total{namespace=~"fo
 # 3. Single-asset DAG write-amplification target: <= 1.2x canonical asset bytes across all stages
 ```
 
+
+## Amended: Observability, Annotations & Links
+
+**Observability.** The 24 hours ending 2026-12-29 18:22 UTC establish a later baseline for comparison with the December 23 build. One host recorded 725.94 GB at the block layer and 730.29 GB in SMART host writes. Compare matching devices and sampling coverage. Neither measures NAND writes. ZFS logical dataset bytes and container counters overlap these layers. Never add them or attribute host writes to a job without a volume mapping and payload denominator. Missing container samples stay unknown.
+
+The active registry had about 14% classified hits (approximately 14 hits and 87 misses). Require positive hit-plus-miss volume and compare similar completed builds. See [reference panels 5, 6, 9 and 18](../runbooks/grafana/foundry-observability-dashboard.json) and the [pilot panel index](../usecases/USC-0033-changelog-observability.md). Panel 18 is a source reference.
+
+**Product metrics.** No per-run storage fact exists. Match runs by repository and ATIF session in [workflow_ledger](../runbooks/duckdb/evals/40_workflows.sql) before comparing bytes per completed build.
+
+Annotations — `event:storage-cutover` is pending. No verified activation receipt or comparison window exists. The repository below is a placeholder. See the [receipt and link contract](../runbooks/grafana/factory-replay.md#annotation-and-metric-projection).
+
+<!-- foundry-annotation {"repo":"example/project","event":"storage-cutover","receipt":"pending","outcome":"pending","time":"pending","verified":false,"text":"Storage policy activation"} -->
+
+```promql
+# measure=block-writes datasource=prometheus panel=foundry-changelog/1
+sum by(instance,device)(increase(node_disk_written_bytes_total{device=~"nvme[0-9]+n[0-9]+"}[24h]))
+```
+
+```promql
+# measure=smart-writes datasource=prometheus panel=foundry-changelog/2
+increase(smartctl_device_nvme_data_units_written_bytes[24h])
+```
+
+```promql
+# measure=dataset-writes datasource=prometheus panel=foundry-changelog/3
+sum by(instance,dataset)(increase(node_zfs_zpool_dataset_nwritten[24h]))
+```
+
+```promql
+# measure=container-writes datasource=prometheus panel=foundry-changelog/4
+sum by(namespace,container)(increase(container_fs_writes_bytes_total{container!="",container!="POD"}[24h]))
+```
+
+```promql
+# measure=mirror-hit-share datasource=prometheus panel=foundry-changelog/5
+sum by(registry)(increase(spegel_mirror_requests_total{cache="hit"}[24h])) / (sum by(registry)(increase(spegel_mirror_requests_total{cache=~"hit|miss"}[24h])) > 0)
+```
+
+```promql
+# measure=mirror-volume datasource=prometheus panel=foundry-changelog/6
+sum by(registry,cache)(increase(spegel_mirror_requests_total{cache=~"hit|miss"}[24h]))
+```

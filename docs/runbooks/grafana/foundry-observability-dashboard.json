@@ -11,6 +11,7 @@
   ],
   "timezone": "utc",
   "schemaVersion": 39,
+  "editable": false,
   "version": 2,
   "refresh": "30s",
   "time": {
@@ -41,6 +42,7 @@
       },
       "fieldConfig": {
         "defaults": {
+          "custom": { "spanNulls": false },
           "unit": "bytes"
         }
       },
@@ -69,6 +71,7 @@
       },
       "fieldConfig": {
         "defaults": {
+          "custom": { "spanNulls": false },
           "unit": "cores"
         }
       },
@@ -108,6 +111,7 @@
       },
       "fieldConfig": {
         "defaults": {
+          "custom": { "spanNulls": false },
           "unit": "bytes"
         }
       },
@@ -131,6 +135,7 @@
       },
       "fieldConfig": {
         "defaults": {
+          "custom": { "spanNulls": false },
           "unit": "bytes"
         }
       },
@@ -165,6 +170,7 @@
       },
       "fieldConfig": {
         "defaults": {
+          "custom": { "spanNulls": false },
           "unit": "Bps"
         }
       },
@@ -193,6 +199,7 @@
       },
       "fieldConfig": {
         "defaults": {
+          "custom": { "spanNulls": false },
           "unit": "percent"
         }
       },
@@ -227,6 +234,7 @@
       },
       "fieldConfig": {
         "defaults": {
+          "custom": { "spanNulls": false },
           "unit": "short"
         }
       },
@@ -250,6 +258,7 @@
       },
       "fieldConfig": {
         "defaults": {
+          "custom": { "spanNulls": false },
           "unit": "s"
         }
       },
@@ -273,6 +282,7 @@
       "title": "Free pod slots before taints and affinity",
       "fieldConfig": {
         "defaults": {
+          "custom": { "spanNulls": false },
           "unit": "short"
         }
       },
@@ -296,6 +306,7 @@
       "title": "Reconciler · job and scheduling failures",
       "fieldConfig": {
         "defaults": {
+          "custom": { "spanNulls": false },
           "unit": "short"
         }
       },
@@ -324,6 +335,7 @@
       "title": "Flux Ready condition and scrape gap",
       "fieldConfig": {
         "defaults": {
+          "custom": { "spanNulls": false },
           "unit": "short"
         }
       },
@@ -352,6 +364,7 @@
       "title": "Gateway ETL · retained jobs with failed pods",
       "fieldConfig": {
         "defaults": {
+          "custom": { "spanNulls": false },
           "unit": "short"
         }
       },
@@ -375,6 +388,7 @@
       "title": "Factory events · rolling hour (requires receipt collector)",
       "fieldConfig": {
         "defaults": {
+          "custom": { "spanNulls": false },
           "unit": "short"
         }
       },
@@ -398,6 +412,7 @@
       "title": "Spegel classified requests · rolling hour",
       "fieldConfig": {
         "defaults": {
+          "custom": { "spanNulls": false },
           "unit": "short"
         }
       },
