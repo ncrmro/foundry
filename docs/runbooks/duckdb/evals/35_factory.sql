@@ -104,7 +104,7 @@ CREATE OR REPLACE MACRO factory_linear_history(files, window_start, window_end) 
       org:'VARCHAR', repo:'VARCHAR', sha:'VARCHAR', parent_count:'INTEGER',
       committed_at:'TIMESTAMPTZ', captured:'TIMESTAMPTZ'
     })
-    WHERE repo IS NOT NULL AND sha IS NOT NULL AND committed_at IS NOT NULL
+    WHERE repo IS NOT NULL AND sha IS NOT NULL AND committed_at IS NOT NULL AND parent_count IS NOT NULL
     QUALIFY row_number() OVER (PARTITION BY repo, sha ORDER BY captured DESC NULLS LAST, filename DESC) = 1
   )
   SELECT
