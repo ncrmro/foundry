@@ -1528,3 +1528,23 @@ test("compose/bootstrap.mjs hasRequiredOrgWriteScope rejects read-only org token
   assert.equal(await hasRequiredOrgWriteScope("http://127.0.0.1:3000", "expired-token", makeStubFetch(401)), false);
   assert.equal(await hasRequiredOrgWriteScope("http://127.0.0.1:3000", "rw-token", makeStubFetch(404)), true);
 });
+
+test("explicit collaborator grants audit without writes and converge once", async () => {
+  let permission = "none";
+  let writes = 0;
+  const client = {request: async (method, path, body) => {
+    if (path === "/repos/org/app") return {default_branch: "main"};
+    if (path.endsWith("/permission")) return {permission};
+    assert.equal(method, "PUT");
+    assert.equal(path, "/repos/org/app/collaborators/foundry-review");
+    writes++;
+    permission = body.permission;
+  }};
+  const spec = {owner:"org", name:"app", collaborators:{"foundry-review":"read"}};
+  const audit = await reconcileRepo(client, spec, "org", "audit", REPO_ROOT);
+  assert.ok(audit.drift.includes("collaborator:foundry-review:read"));
+  assert.equal(writes, 0);
+  await reconcileRepo(client, spec, "org", "reconcile", REPO_ROOT);
+  await reconcileRepo(client, spec, "org", "reconcile", REPO_ROOT);
+  assert.equal(writes, 1);
+});

@@ -1,0 +1,85 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "run",
+    "url",
+    "policy",
+    "guidance",
+    "branch",
+    "base",
+    "type",
+    "version",
+    "issue",
+    "assignees",
+    "links",
+    "hooks"
+  ],
+  "properties": {
+    "run": {
+      "type": "string",
+      "minLength": 1
+    },
+    "url": {
+      "type": "string",
+      "minLength": 1
+    },
+    "policy": {
+      "type": "string",
+      "minLength": 1
+    },
+    "guidance": {
+      "type": "string",
+      "minLength": 1
+    },
+    "branch": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^(feat|fix|chore|doc|release|spike|milestone)/issue-[1-9][0-9]*-[a-z0-9-]{1,60}$"
+    },
+    "base": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^([a-f0-9]{40}|[a-f0-9]{64})$"
+    },
+    "type": {
+      "type": "string",
+      "minLength": 1,
+      "enum": [
+        "feat",
+        "fix",
+        "chore",
+        "doc",
+        "release",
+        "spike",
+        "milestone"
+      ]
+    },
+    "version": {
+      "const": 1
+    },
+    "issue": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "assignees": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "links": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "hooks": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  }
+}

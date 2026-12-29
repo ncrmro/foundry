@@ -12,6 +12,8 @@ const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..
  * 2. Mirror copies in `docs/runbooks/k8s/base/files/` must stay byte-identical.
  */
 const PAIRS = [
+  [".forgejo/workflows/approved-research.yaml", "docs/runbooks/k8s/base/files/approved-research.yaml"],
+  [".forgejo/workflows/issue-preflight.yaml", "docs/runbooks/k8s/base/files/issue-preflight.yaml"],
   [".forgejo/workflows/map-reduce.yaml", "docs/runbooks/k8s/base/files/map-reduce.yaml"],
   [".forgejo/workflows/adversarial-review.yaml", "docs/runbooks/k8s/base/files/adversarial-review.yaml"],
   [".forgejo/workflows/website-audit.yaml", "docs/runbooks/k8s/base/files/website-audit.yaml"],

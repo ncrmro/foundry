@@ -1,0 +1,75 @@
+name: Deep Research (Foundry Map-Reduce)
+
+on:
+  workflow_call:
+    inputs:
+      rq_dir:
+        description: Question folder (e.g. questions/RQ-0042-example)
+        type: string
+        required: true
+      stage:
+        description: Run the complete approved plan
+        type: string
+        default: all
+      data_boundary:
+        description: Requested disclosure ceiling. Requires separate packet approval.
+        type: string
+        default: sanitized-external-ok
+
+  workflow_dispatch: {}
+
+jobs:
+  packet:
+    if: github.event_name == 'workflow_dispatch' || (inputs.rq_dir != '' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch))
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-slim' }}
+    outputs:
+      question: ${{ steps.validate.outputs.question }}
+      items: ${{ steps.validate.outputs.items }}
+      model: ${{ steps.validate.outputs.model }}
+      digest: ${{ steps.validate.outputs.digest }}
+    steps:
+      - name: Fetch trusted packet validator
+        if: github.event_name != 'workflow_dispatch' || inputs.rq_dir != ''
+        env:
+          SERVER_URL: ${{ github.server_url }}
+        run: git clone --depth 1 --branch main "$SERVER_URL/ncrmro/foundry.git" .foundry
+      - id: validate
+        env:
+          FOUNDRY_TOKEN: ${{ github.token }}
+          RQ_DIR: ${{ inputs.rq_dir }}
+          BOUNDARY: ${{ inputs.data_boundary }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          STAGE: ${{ inputs.stage }}
+          APPROVALS: ${{ vars.RESEARCH_PACKET_APPROVALS }}
+        run: |
+          if [ "$ACT" = true ] && [ -z "$RQ_DIR" ]; then
+            node "$FOUNDRY_REPO_ROOT/scripts/fixture-approved-research.mjs"
+          else
+            node .foundry/actions/issue-preflight/research.mjs
+          fi
+  research:
+    needs: [packet]
+    if: needs.packet.result == 'success' && needs.packet.outputs.digest != ''
+    uses: ncrmro/foundry/.forgejo/workflows/map-reduce.yaml@main
+    with:
+      use_case: deep-research
+      target: ${{ needs.packet.outputs.question }}
+      items: ${{ needs.packet.outputs.items }}
+      data_boundary: public
+      client_name: evals
+      prompt: >-
+        Answer this question for your assigned area only.
+        ${{ needs.packet.outputs.question }}
+        Cite grounded source URLs, report gaps and return structured JSON with score, confidence, verdict, summary and findings.
+      reduce_prompt: >-
+        Synthesize evidence for ${{ needs.packet.outputs.question }}
+        Preserve citations, missing areas, disagreements and packet SHA-256 ${{ needs.packet.outputs.digest }}.
+      model: ${{ needs.packet.outputs.model }}
+      runner: ${{ vars.AGENT_RUNNER || vars.CI_RUNNER || 'ubuntu-slim' }}
+      priority_class: actions-medium
+      require_live: ${{ inputs.rq_dir != '' }}
+      dry_run: ${{ inputs.rq_dir == '' }}
+      enable_search: ${{ inputs.rq_dir != '' }}
+      artifact_transport: ${{ inputs.rq_dir && 'oidc-pages' || 'shared-disk' }}
+      artifact_url: ${{ vars.FOUNDRY_ARTIFACT_URL }}
+      gateway_url: ${{ vars.AI_GATEWAY_URL }}

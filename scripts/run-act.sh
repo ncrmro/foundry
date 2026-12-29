@@ -89,6 +89,17 @@ case "$FLOW" in
     WORKFLOW_FILE="actions/workflows/pr-policy-gate.yaml"
     VALIDATE_FILES=(".act-out/${FLOW}/atif.json")
     ;;
+  approved-research)
+    EVENT_NAME="workflow_dispatch"
+    WORKFLOW_FILE="actions/workflows/approved-research.yaml"
+    VALIDATE_FILES=(".act-out/${FLOW}/atif.json")
+    SCHEMA_VALIDATE_FILES=(".act-out/${FLOW}/conclusion.json")
+    ;;
+  issue-preflight)
+    EVENT_NAME="workflow_dispatch"
+    WORKFLOW_FILE="actions/workflows/${FLOW}.yaml"
+    VALIDATE_FILES=()
+    ;;
   agent-intake)
     EVENT_NAME="workflow_dispatch"
     WORKFLOW_FILE="actions/workflows/agent-intake.yaml"
@@ -145,7 +156,7 @@ sanitize_map_reduce_for_act() {
     -e '/^      - name: Fetch Foundry actions$/,/^        run: git clone /d' \
     -e 's|uses: \./\.foundry/actions/\(.*\)$|uses: ncrmro/foundry/actions/\1@main|' \
     -e '/^[[:space:]]*enable-openid-connect:/d' \
-    -e 's|max-parallel: \${{ fromJSON(needs\.plan\.outputs\.max_parallel) }}|max-parallel: 4|g' \
+    -e 's/max-parallel: .*fromJSON(needs.plan.outputs.max_parallel.*$/max-parallel: 4/g' \
     -e '/^      - name: Upload conclusion artifact$/,/^          if-no-files-found: error$/d' \
     ".forgejo/workflows/map-reduce.yaml" > ".act-out/.workflows/map-reduce.yaml"
 }
@@ -190,6 +201,7 @@ fi
   --local-repository "ncrmro/foundry@main=${REPO_ROOT}" \
   --env "FOUNDRY_REPO_ROOT=${REPO_ROOT}" \
   --env "ACT_OUT_DIR=${REPO_ROOT}/.act-out" \
+  --env "REJECT_PACKET=${REJECT_PACKET:-false}" \
   --env "ACT_FLOW_NAME=${FLOW}" \
   --action-offline-mode
 
@@ -200,6 +212,8 @@ if [ "${#VALIDATE_FILES[@]}" -gt 0 ]; then
     echo "==> Validating emitted strict JSON-schema payloads..."
     node scripts/validate-agent-schemas.mjs "${SCHEMA_VALIDATE_FILES[@]}"
   fi
+elif [ "$FLOW" = "issue-preflight" ]; then
+  echo "Verified preflight fixtures"
 elif [ "$FLOW" = "agent" ]; then
   echo "==> Verifying emitted agent-cell ATIF-v1.8 trajectory and JSON-schema output..."
   node scripts/validate-atif.mjs ".act-out/1/cells/cell-agent-1.atif.json"

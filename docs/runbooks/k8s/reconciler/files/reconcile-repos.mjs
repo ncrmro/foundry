@@ -33,6 +33,7 @@ const ALLOWED_LAYER_KEYS = new Set([
   "settings",
   "files",
   "file_refs",
+  "collaborators",
   "seed_files",
   "seed_file_refs",
   "delivery",
@@ -483,6 +484,7 @@ function validateLayer(layer, context) {
   for (const mapKey of [
     "files",
     "file_refs",
+    "collaborators",
     "seed_files",
     "seed_file_refs",
     "actions_variables",
@@ -680,6 +682,9 @@ export function applyLayer(base, layer) {
   }
   if (base.file_refs || layer.file_refs) {
     merged.file_refs = { ...(base.file_refs ?? {}), ...(layer.file_refs ?? {}) };
+  }
+  if (base.collaborators || layer.collaborators) {
+    merged.collaborators = { ...base.collaborators, ...layer.collaborators };
   }
   if (base.seed_files || layer.seed_files) {
     merged.seed_files = { ...(base.seed_files ?? {}), ...(layer.seed_files ?? {}) };
@@ -1538,6 +1543,22 @@ export async function reconcileRepo(client, spec, currentUser, mode, specDir, op
   }
 
   const defaultBranch = desiredSettings.default_branch ?? repo.default_branch ?? "main";
+
+  // Only explicitly managed grants may change. Never remove unrelated owners.
+  for (const [login, permission] of Object.entries(spec.collaborators ?? {})) {
+    if (!/^[a-z0-9][a-z0-9_.-]*$/i.test(login) || !["read", "write"].includes(permission))
+      throw Error("Expected a named collaborator with read or write access");
+    const endpoint = `${rp}/collaborators/${login}`;
+    const actual = await client.request("GET", endpoint + "/permission", null, { allow404: true });
+    if (actual?.permission === permission) continue;
+    result.drift.push(`collaborator:${login}:${permission}`);
+    if (mode === "reconcile") {
+      await client.request("PUT", endpoint, { permission });
+      const verified = await client.request("GET", endpoint + "/permission");
+      if (verified.permission !== permission) throw Error(`Unexpected effective access for ${login}`);
+      result.actions.push(`granted:${login}:${permission}`);
+    }
+  }
 
   // 1. Explicit-only repository settings passthrough (never defaults omitted keys)
   const patch = {};

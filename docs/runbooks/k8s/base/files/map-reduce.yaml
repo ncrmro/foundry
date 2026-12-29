@@ -248,13 +248,14 @@ jobs:
 
   map:
     needs: [plan]
+    if: needs.plan.result == 'success' && needs.plan.outputs.items_json != ''
     runs-on: ${{ inputs.runner || vars.CI_RUNNER || vars.AGENT_RUNNER }}
     enable-openid-connect: true
     strategy:
       fail-fast: false
-      max-parallel: ${{ fromJSON(needs.plan.outputs.max_parallel) }}
+      max-parallel: ${{ fromJSON(needs.plan.outputs.max_parallel || '1') }}
       matrix:
-        cell: ${{ fromJSON(needs.plan.outputs.items_json) }}
+        cell: ${{ fromJSON(needs.plan.outputs.items_json || '[]') }}
     steps:
       - name: Fetch Foundry actions
         env:

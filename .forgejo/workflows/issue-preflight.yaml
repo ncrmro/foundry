@@ -1,0 +1,32 @@
+name: Issue preflight
+on:
+  workflow_call:
+    outputs:
+      branch:
+        value: ${{ jobs.prepare.outputs.branch }}
+      pending:
+        value: ${{ jobs.prepare.outputs.pending }}
+  workflow_dispatch: {}
+concurrency:
+  group: preflight-${{ github.repository }}-${{ github.event.issue.number }}
+  cancel-in-progress: false
+jobs:
+  prepare:
+    runs-on: ${{ vars.CI_RUNNER || 'self-hosted' }}
+    outputs:
+      branch: ${{ steps.prepare.outputs.branch }}
+      pending: ${{ steps.prepare.outputs.pending }}
+    steps:
+      - name: Offline fixture
+        if: env.ACT == 'true'
+        run: node --test "$FOUNDRY_REPO_ROOT/actions/issue-preflight/index.test.mjs"
+      - name: Fetch Foundry actions
+        if: github.event_name == 'issues'
+        env:
+          SERVER_URL: ${{ github.server_url }}
+        run: git clone --depth 1 --branch main "$SERVER_URL/ncrmro/foundry.git" .foundry
+      - id: prepare
+        if: github.event_name == 'issues'
+        env:
+          FOUNDRY_TOKEN: ${{ github.token }}
+        run: node .foundry/actions/issue-preflight/index.mjs
