@@ -1474,7 +1474,7 @@ export function isProtectedPathError(err) {
   if (status !== 403 && status !== 422) {
     return /ErrFilePathProtected|protected file|file path.*protected/i.test(text);
   }
-  return /ErrFilePathProtected|protected|cannot be edited|cannot push|not allowed|forbidden/i.test(text);
+  return /ErrFilePathProtected|protected|cannot be edited|cannot push|cannot commit|not allowed|forbidden/i.test(text);
 }
 
 /** Run async mapper over `items` with bounded concurrency, preserving input ordering. */

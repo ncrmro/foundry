@@ -1642,7 +1642,7 @@ test("reconcileRepo projects teams to personal-owner collaborators and idempoten
       }
       if (req.method === "PUT" && req.pathname === "/api/v1/repos/ncrmro/research/contents/CODEOWNERS") {
         if (req.body.branch === "main") {
-          return { status: 422, json: { message: "ErrFilePathProtected: CODEOWNERS is protected" } };
+          return { status: 403, json: { message: "user cannot commit to repo [user: ncrmro]" } };
         }
         prBranchCodeowners = Buffer.from(req.body.content, "base64").toString("utf-8");
         return { json: { content: { sha: "sha-co-2" } } };
