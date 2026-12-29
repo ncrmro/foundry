@@ -20,14 +20,17 @@ import {
   mapWithConcurrency,
   mergeSpec,
   parseYaml,
+  probeOwnerKind,
   probeServerSigningKeys,
   probeUserSshKeys,
   readContainedSpecFile,
+  reconcileCodeownersContent,
   reconcileOrg,
   reconcilePinnedWorkflowsContent,
   reconcileRepo,
   reconcileUser,
   reconcileWorkflowConcurrencyContent,
+  resolveCodeownersRules,
   resolveRepoSpec,
   validateSpecDoc,
   workflowMatchesPattern,
@@ -1547,4 +1550,319 @@ test("explicit collaborator grants audit without writes and converge once", asyn
   await reconcileRepo(client, spec, "org", "reconcile", REPO_ROOT);
   await reconcileRepo(client, spec, "org", "reconcile", REPO_ROOT);
   assert.equal(writes, 1);
+});
+
+test("reconcileCodeownersContent preserves unmanaged path rules after managed block and converges in one pass", () => {
+  const existing = ".* @ncrmro\n# Repo-specific docs owner\ndocs/** @alice\n";
+  const desired = [{ pattern: ".*", owners: ["@ncrmro", "@foundry-review"] }];
+
+  const first = reconcileCodeownersContent(existing, desired);
+  assert.equal(first.status, "drifted");
+  assert.equal(
+    first.content,
+    [
+      "# BEGIN FOUNDRY MANAGED CODEOWNERS",
+      ".* @ncrmro @foundry-review",
+      "# END FOUNDRY MANAGED CODEOWNERS",
+      "",
+      "# Repo-specific docs owner",
+      "docs/** @alice",
+      "",
+    ].join("\n")
+  );
+
+  // Second pass must be byte-identical with zero churn
+  const second = reconcileCodeownersContent(first.content, desired);
+  assert.equal(second.status, "in_sync");
+  assert.equal(second.content, first.content);
+
+  // Missing file creation
+  const created = reconcileCodeownersContent(null, desired);
+  assert.equal(created.status, "missing");
+  assert.equal(
+    created.content,
+    [
+      "# BEGIN FOUNDRY MANAGED CODEOWNERS",
+      ".* @ncrmro @foundry-review",
+      "# END FOUNDRY MANAGED CODEOWNERS",
+      "",
+    ].join("\n")
+  );
+});
+
+test("resolveCodeownersRules expands teams to @org/team for orgs and @member for personal users", () => {
+  const teams = {
+    maintainers: { members: ["ncrmro"], codeowners_mode: "members" },
+    "foundry-reviewers": { permission: "read", members: ["foundry-review"] },
+  };
+  const rules = [{ pattern: ".*", teams: ["maintainers", "foundry-reviewers"] }];
+
+  assert.deepEqual(resolveCodeownersRules(rules, teams, "ncrmro", "user"), [
+    { pattern: ".*", owners: ["@ncrmro", "@foundry-review"] },
+  ]);
+  assert.deepEqual(resolveCodeownersRules(rules, teams, "ks", "organization"), [
+    { pattern: ".*", owners: ["@ncrmro", "@ks/foundry-reviewers"] },
+  ]);
+});
+
+test("reconcileRepo projects teams to personal-owner collaborators and idempotent PR fallback for protected CODEOWNERS", async () => {
+  const perms = new Map([["foundry", "none"], ["foundry-review", "none"]]);
+  let mainCodeowners = ".* @ncrmro\n";
+  let prBranchCodeowners = null;
+  let prBranchExists = false;
+  let openPrs = [];
+  let permWrites = 0;
+  let prOpens = 0;
+
+  await withMockForgejo(
+    (req) => {
+      if (req.method === "GET" && req.pathname === "/api/v1/orgs/ncrmro") {
+        return { status: 404, json: { message: "not an org" } };
+      }
+      if (req.method === "GET" && req.pathname === "/api/v1/repos/ncrmro/research") {
+        return { json: { name: "research", default_branch: "main", archived: false, mirror: false, empty: false } };
+      }
+      if (req.pathname.startsWith("/api/v1/repos/ncrmro/research/collaborators/")) {
+        const parts = req.pathname.split("/");
+        const login = decodeURIComponent(parts[7]);
+        if (req.method === "GET" && parts[8] === "permission") {
+          return { json: { permission: perms.get(login) ?? "none" } };
+        }
+        if (req.method === "PUT") {
+          permWrites++;
+          perms.set(login, req.body.permission);
+          return { status: 204 };
+        }
+      }
+      if (req.method === "GET" && req.pathname === "/api/v1/repos/ncrmro/research/contents/CODEOWNERS") {
+        const ref = req.searchParams.get("ref");
+        const text = ref === "chore/foundry-reconcile-codeowners" ? prBranchCodeowners : mainCodeowners;
+        if (text === null) return { status: 404, json: { message: "not found" } };
+        return { json: { sha: "sha-co", content: Buffer.from(text).toString("base64") } };
+      }
+      if (req.method === "PUT" && req.pathname === "/api/v1/repos/ncrmro/research/contents/CODEOWNERS") {
+        if (req.body.branch === "main") {
+          return { status: 422, json: { message: "ErrFilePathProtected: CODEOWNERS is protected" } };
+        }
+        prBranchCodeowners = Buffer.from(req.body.content, "base64").toString("utf-8");
+        return { json: { content: { sha: "sha-co-2" } } };
+      }
+      if (req.method === "GET" && req.pathname === "/api/v1/repos/ncrmro/research/branches/chore/foundry-reconcile-codeowners") {
+        return prBranchExists ? { json: { name: "chore/foundry-reconcile-codeowners" } } : { status: 404, json: {} };
+      }
+      if (req.method === "POST" && req.pathname === "/api/v1/repos/ncrmro/research/branches") {
+        prBranchExists = true;
+        prBranchCodeowners = mainCodeowners;
+        return { status: 201, json: { name: req.body.new_branch_name } };
+      }
+      if (req.method === "GET" && req.pathname === "/api/v1/repos/ncrmro/research/pulls") {
+        return { json: openPrs };
+      }
+      if (req.method === "POST" && req.pathname === "/api/v1/repos/ncrmro/research/pulls") {
+        prOpens++;
+        const pr = { number: 42, head: { ref: req.body.head } };
+        openPrs = [pr];
+        return { status: 201, json: pr };
+      }
+      return { status: 404, json: { message: `unhandled ${req.method} ${req.pathname}` } };
+    },
+    async ({ baseUrl }) => {
+      const client = createClient({ baseUrl, token: "tok" });
+      const teams = {
+        maintainers: { members: ["ncrmro"], permission: "admin", codeowners_mode: "members" },
+        "foundry-authors": { members: ["foundry"], permission: "write" },
+        "foundry-reviewers": { members: ["foundry-review"], permission: "read" },
+      };
+      const spec = {
+        owner: "ncrmro",
+        name: "research",
+        teams: ["foundry-authors", "foundry-reviewers"],
+        codeowners: {
+          rules: [{ pattern: ".*", teams: ["maintainers", "foundry-reviewers"] }],
+        },
+      };
+
+      // 1. Audit mode detects drift with zero writes
+      const audit = await reconcileRepo(client, spec, "ncrmro", "audit", REPO_ROOT, { teams });
+      assert.equal(audit.status, "drift_detected");
+      assert.ok(audit.drift.includes("collaborator:foundry:write"));
+      assert.ok(audit.drift.includes("collaborator:foundry-review:read"));
+      assert.ok(audit.drift.includes("codeowners:CODEOWNERS_drifted"));
+      assert.equal(permWrites, 0);
+      assert.equal(prOpens, 0);
+
+      // 2. First reconcile grants bots (skipping repo owner ncrmro) and opens 1 PR on protected CODEOWNERS
+      const first = await reconcileRepo(client, spec, "ncrmro", "reconcile", REPO_ROOT, { teams });
+      assert.equal(first.status, "reconciled");
+      assert.equal(perms.get("foundry"), "write");
+      assert.equal(perms.get("foundry-review"), "read");
+      assert.equal(perms.has("ncrmro"), false, "must never add personal owner as collaborator");
+      assert.equal(permWrites, 2);
+      assert.equal(prOpens, 1);
+      assert.ok(first.actions.includes("opened_codeowners_pr:#42"));
+      assert.match(prBranchCodeowners, /\.\* @ncrmro @foundry-review/);
+
+      // 3. Re-running while PR is open produces 0 collaborator writes and 0 duplicate PRs
+      const whileOpen = await reconcileRepo(client, spec, "ncrmro", "reconcile", REPO_ROOT, { teams });
+      assert.equal(permWrites, 2);
+      assert.equal(prOpens, 1);
+      assert.equal(whileOpen.actions.length, 0);
+
+      // 4. Once PR merges to main, subsequent run is completely in_sync (0 drift, 0 writes)
+      mainCodeowners = prBranchCodeowners;
+      openPrs = [];
+      const converged = await reconcileRepo(client, spec, "ncrmro", "reconcile", REPO_ROOT, { teams });
+      assert.equal(converged.status, "in_sync");
+      assert.deepEqual(converged.drift, []);
+      assert.deepEqual(converged.actions, []);
+    }
+  );
+});
+
+test("reconcileRepo creates native Forgejo org teams, attaches repos, writes @org/team CODEOWNERS, and is idempotent", async () => {
+  const orgTeams = [];
+  const membersByTeam = new Map();
+  const reposByTeam = new Map();
+  let codeowners = null;
+  let writes = 0;
+
+  await withMockForgejo(
+    (req) => {
+      if (req.method !== "GET") writes++;
+      if (req.method === "GET" && req.pathname === "/api/v1/orgs/ks") {
+        return { json: { username: "ks" } };
+      }
+      if (req.method === "GET" && req.pathname === "/api/v1/orgs/ks/teams") {
+        return { json: orgTeams };
+      }
+      if (req.method === "POST" && req.pathname === "/api/v1/orgs/ks/teams") {
+        const team = { id: orgTeams.length + 100, ...req.body };
+        orgTeams.push(team);
+        membersByTeam.set(team.id, new Set());
+        reposByTeam.set(team.id, new Set());
+        return { status: 201, json: team };
+      }
+      if (req.pathname.startsWith("/api/v1/teams/")) {
+        const parts = req.pathname.split("/");
+        const tid = Number(parts[4]);
+        if (parts[5] === "members" && req.method === "GET") {
+          return { json: [...(membersByTeam.get(tid) ?? [])].map((login) => ({ login })) };
+        }
+        if (parts[5] === "members" && req.method === "PUT") {
+          membersByTeam.get(tid).add(decodeURIComponent(parts[6]));
+          return { status: 204 };
+        }
+        if (parts[5] === "repos" && req.method === "GET") {
+          const slug = `${parts[6]}/${parts[7]}`;
+          return reposByTeam.get(tid)?.has(slug) ? { json: { full_name: slug } } : { status: 404, json: {} };
+        }
+        if (parts[5] === "repos" && req.method === "PUT") {
+          reposByTeam.get(tid).add(`${parts[6]}/${parts[7]}`);
+          return { status: 204 };
+        }
+      }
+      if (req.method === "GET" && req.pathname === "/api/v1/repos/ks/os") {
+        return { json: { name: "os", default_branch: "main", archived: false, mirror: false, empty: false } };
+      }
+      if (req.method === "GET" && req.pathname === "/api/v1/repos/ks/os/contents/CODEOWNERS") {
+        if (codeowners === null) return { status: 404, json: {} };
+        return { json: { sha: "sha-1", content: Buffer.from(codeowners).toString("base64") } };
+      }
+      if (req.method === "GET" && req.pathname === "/api/v1/repos/ks/os/contents/.forgejo/CODEOWNERS") {
+        return { status: 404, json: {} };
+      }
+      if (req.method === "POST" && req.pathname === "/api/v1/repos/ks/os/contents/CODEOWNERS") {
+        codeowners = Buffer.from(req.body.content, "base64").toString("utf-8");
+        return { status: 201, json: {} };
+      }
+      return { status: 404, json: { message: `unhandled ${req.method} ${req.pathname}` } };
+    },
+    async ({ baseUrl }) => {
+      const client = createClient({ baseUrl, token: "tok" });
+      assert.equal(await probeOwnerKind(client, "ks"), "organization");
+      const teams = {
+        "foundry-authors": { permission: "write", members: ["foundry"] },
+        "foundry-reviewers": { permission: "read", members: ["foundry-review"] },
+      };
+      const spec = {
+        owner: "ks",
+        name: "os",
+        teams: ["foundry-authors", "foundry-reviewers"],
+        codeowners: {
+          rules: [{ pattern: ".*", owners: ["@ncrmro"], teams: ["foundry-reviewers"] }],
+        },
+      };
+
+      const first = await reconcileRepo(client, spec, "ncrmro", "reconcile", REPO_ROOT, { teams });
+      assert.equal(first.status, "reconciled");
+      assert.equal(orgTeams.length, 2);
+      assert.ok(membersByTeam.get(100).has("foundry"));
+      assert.ok(membersByTeam.get(101).has("foundry-review"));
+      assert.ok(reposByTeam.get(100).has("ks/os"));
+      assert.ok(reposByTeam.get(101).has("ks/os"));
+      assert.match(codeowners, /\.\* @ncrmro @ks\/foundry-reviewers/);
+
+      const writesAfterFirst = writes;
+      const second = await reconcileRepo(client, spec, "ncrmro", "reconcile", REPO_ROOT, { teams });
+      assert.equal(second.status, "in_sync");
+      assert.deepEqual(second.drift, []);
+      assert.equal(writes, writesAfterFirst, "second pass must issue zero writes");
+    }
+  );
+});
+
+test("loadSpecs layers top-level teams and repo codeowners cleanly and rejects invalid team refs", () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "foundry-teams-"));
+  try {
+    fs.writeFileSync(
+      path.join(tmpDir, "10-teams.spec.yaml"),
+      [
+        "teams:",
+        "  foundry-authors:",
+        "    permission: write",
+        "    members: [foundry]",
+        "  foundry-reviewers:",
+        "    permission: read",
+        "    members: [foundry-review]",
+        "defaults:",
+        "  owner: ncrmro",
+        "  teams: [foundry-authors]",
+        "  codeowners:",
+        "    rules:",
+        "      - pattern: \".*\"",
+        "        owners: [\"@ncrmro\"]",
+        "        teams: [foundry-reviewers]",
+        "",
+      ].join("\n")
+    );
+    fs.writeFileSync(
+      path.join(tmpDir, "90-repos.spec.yaml"),
+      [
+        "repositories:",
+        "  - name: research",
+        "    teams: [foundry-reviewers]",
+        "",
+      ].join("\n")
+    );
+
+    const loaded = loadSpecs(tmpDir);
+    assert.deepEqual(loaded.teams["foundry-authors"].members, ["foundry"]);
+    assert.deepEqual(loaded.repositories[0].teams, ["foundry-authors", "foundry-reviewers"]);
+    assert.equal(loaded.repositories[0].codeowners.rules[0].pattern, ".*");
+
+    assert.throws(
+      () => validateSpecDoc({ teams: { bad: { permission: "superadmin" } } }, "bad.yaml"),
+      /Invalid "permission"/
+    );
+    assert.throws(
+      () =>
+        validateSpecDoc(
+          { repositories: [{ name: "x", codeowners: { rules: [{ pattern: ".*", owners: ["ncrmro"] }] } }] },
+          "bad-co.yaml"
+        ),
+      /must start with "@"/
+    );
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });

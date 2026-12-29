@@ -17,9 +17,34 @@ import { parseArgs } from "node:util";
 const BLOCK_SCALAR_HEADER_RE = /^[|>](?:[+-]\d*|\d+[+-]?)?$/;
 const FULL_COMMIT_SHA_RE = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 const LEGACY_SETTING_KEYS = ["description", "private", "default_branch", "has_actions"];
-const ALLOWED_TOP_LEVEL_KEYS = new Set(["profiles", "defaults", "organizations", "users", "repositories"]);
+const ALLOWED_TOP_LEVEL_KEYS = new Set(["profiles", "teams", "defaults", "organizations", "users", "repositories"]);
 const ALLOWED_SCOPE_KEYS = new Set(["actions_variables", "delete_actions_variables"]);
 const ACTIONS_VAR_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
+const LOGIN_RE = /^[a-z0-9][a-z0-9_.-]*$/i;
+const VALID_TEAM_PERMISSIONS = new Set(["read", "write", "admin"]);
+const TEAM_PERMISSION_RANK = { read: 1, write: 2, admin: 3 };
+const VALID_UNIT_PERMISSIONS = new Set(["none", "read", "write", "admin", "owner"]);
+const ALLOWED_TEAM_KEYS = new Set([
+  "members",
+  "permission",
+  "description",
+  "forgejo_team",
+  "includes_all_repositories",
+  "units_map",
+  "codeowners_mode",
+  "prune_members",
+]);
+const ALLOWED_CODEOWNERS_KEYS = new Set([
+  "path",
+  "delivery",
+  "pr_fallback",
+  "preserve_unmanaged",
+  "rules",
+]);
+const ALLOWED_CODEOWNERS_RULE_KEYS = new Set(["pattern", "teams", "owners"]);
+const CODEOWNERS_BEGIN = "# BEGIN FOUNDRY MANAGED CODEOWNERS";
+const CODEOWNERS_END = "# END FOUNDRY MANAGED CODEOWNERS";
+const DEFAULT_TEAM_UNITS = ["repo.code", "repo.issues", "repo.pulls", "repo.actions"];
 const ALLOWED_LAYER_KEYS = new Set([
   "name",
   "owner",
@@ -34,6 +59,8 @@ const ALLOWED_LAYER_KEYS = new Set([
   "files",
   "file_refs",
   "collaborators",
+  "teams",
+  "codeowners",
   "seed_files",
   "seed_file_refs",
   "delivery",
@@ -498,6 +525,7 @@ function validateLayer(layer, context) {
   }
   for (const listKey of [
     "labels",
+    "teams",
     "branch_protections",
     "tag_protections",
     "delete_actions_variables",
@@ -510,6 +538,16 @@ function validateLayer(layer, context) {
       throw new Error(`"${listKey}" must be an array in ${context}`);
     }
   }
+  if (layer.teams !== undefined) {
+    for (const t of layer.teams) {
+      if (typeof t !== "string" || t.trim() === "") {
+        throw new Error(`"teams" entries must be non-empty strings in ${context}`);
+      }
+    }
+  }
+  if (layer.codeowners !== undefined) {
+    validateCodeownersConfig(layer.codeowners, `${context}.codeowners`);
+  }
   if (layer.actions_variables !== undefined) {
     validateActionsVariablesMap(layer.actions_variables, `${context}.actions_variables`);
   }
@@ -521,6 +559,127 @@ function validateLayer(layer, context) {
   }
   if (layer.pinned_workflows !== undefined) {
     normalizePinnedWorkflows(layer.pinned_workflows);
+  }
+}
+
+function validateTeamSpec(teamName, teamSpec, context) {
+  if (!teamName || !LOGIN_RE.test(teamName)) {
+    throw new Error(`Invalid team name "${teamName}" in ${context}`);
+  }
+  if (!isPlainObject(teamSpec)) {
+    throw new Error(`Expected an object for ${context}`);
+  }
+  for (const key of Object.keys(teamSpec)) {
+    if (!ALLOWED_TEAM_KEYS.has(key)) {
+      throw new Error(`Unknown team key "${key}" in ${context}`);
+    }
+  }
+  if (teamSpec.members !== undefined) {
+    if (!Array.isArray(teamSpec.members)) {
+      throw new Error(`"members" must be an array in ${context}`);
+    }
+    for (const member of teamSpec.members) {
+      if (typeof member !== "string" || !LOGIN_RE.test(member)) {
+        throw new Error(`Invalid member login "${member}" in ${context}.members`);
+      }
+    }
+  }
+  if (teamSpec.permission !== undefined && !VALID_TEAM_PERMISSIONS.has(teamSpec.permission)) {
+    throw new Error(
+      `Invalid "permission" value "${teamSpec.permission}" in ${context} (expected "read", "write", or "admin")`
+    );
+  }
+  if (
+    teamSpec.codeowners_mode !== undefined &&
+    !["auto", "team", "members"].includes(teamSpec.codeowners_mode)
+  ) {
+    throw new Error(
+      `Invalid "codeowners_mode" value "${teamSpec.codeowners_mode}" in ${context} (expected "auto", "team", or "members")`
+    );
+  }
+  if (teamSpec.forgejo_team !== undefined && (typeof teamSpec.forgejo_team !== "string" || teamSpec.forgejo_team.trim() === "")) {
+    throw new Error(`"forgejo_team" must be a non-empty string in ${context}`);
+  }
+  if (teamSpec.description !== undefined && typeof teamSpec.description !== "string") {
+    throw new Error(`"description" must be a string in ${context}`);
+  }
+  for (const boolKey of ["includes_all_repositories", "prune_members"]) {
+    if (teamSpec[boolKey] !== undefined && typeof teamSpec[boolKey] !== "boolean") {
+      throw new Error(`"${boolKey}" must be a boolean in ${context}`);
+    }
+  }
+  if (teamSpec.units_map !== undefined) {
+    if (!isPlainObject(teamSpec.units_map)) {
+      throw new Error(`"units_map" must be an object in ${context}`);
+    }
+    for (const [unit, perm] of Object.entries(teamSpec.units_map)) {
+      if (!VALID_UNIT_PERMISSIONS.has(perm)) {
+        throw new Error(`Invalid units_map permission "${perm}" for "${unit}" in ${context}`);
+      }
+    }
+  }
+}
+
+function validateCodeownersConfig(cfg, context) {
+  if (!isPlainObject(cfg)) {
+    throw new Error(`Expected an object for ${context}`);
+  }
+  for (const key of Object.keys(cfg)) {
+    if (!ALLOWED_CODEOWNERS_KEYS.has(key)) {
+      throw new Error(`Unknown codeowners key "${key}" in ${context}`);
+    }
+  }
+  if (cfg.path !== undefined) {
+    if (typeof cfg.path !== "string" || cfg.path.trim() === "" || cfg.path.includes("..")) {
+      throw new Error(`Invalid "path" value "${cfg.path}" in ${context}`);
+    }
+  }
+  if (cfg.delivery !== undefined && cfg.delivery !== "direct" && cfg.delivery !== "pr") {
+    throw new Error(`Invalid "delivery" value "${cfg.delivery}" in ${context} (expected "direct" or "pr")`);
+  }
+  for (const boolKey of ["pr_fallback", "preserve_unmanaged"]) {
+    if (cfg[boolKey] !== undefined && typeof cfg[boolKey] !== "boolean") {
+      throw new Error(`"${boolKey}" must be a boolean in ${context}`);
+    }
+  }
+  if (cfg.rules !== undefined) {
+    if (!Array.isArray(cfg.rules)) {
+      throw new Error(`"rules" must be an array in ${context}`);
+    }
+    cfg.rules.forEach((rule, idx) => {
+      const ruleCtx = `${context}.rules[${idx}]`;
+      if (!isPlainObject(rule)) {
+        throw new Error(`Expected an object for ${ruleCtx}`);
+      }
+      for (const k of Object.keys(rule)) {
+        if (!ALLOWED_CODEOWNERS_RULE_KEYS.has(k)) {
+          throw new Error(`Unknown codeowners rule key "${k}" in ${ruleCtx}`);
+        }
+      }
+      if (typeof rule.pattern !== "string" || rule.pattern.trim() === "") {
+        throw new Error(`Missing non-empty "pattern" in ${ruleCtx}`);
+      }
+      if (rule.teams !== undefined) {
+        if (!Array.isArray(rule.teams)) {
+          throw new Error(`"teams" must be an array in ${ruleCtx}`);
+        }
+        for (const t of rule.teams) {
+          if (typeof t !== "string" || t.trim() === "") {
+            throw new Error(`Invalid team name "${t}" in ${ruleCtx}.teams`);
+          }
+        }
+      }
+      if (rule.owners !== undefined) {
+        if (!Array.isArray(rule.owners)) {
+          throw new Error(`"owners" must be an array in ${ruleCtx}`);
+        }
+        for (const o of rule.owners) {
+          if (typeof o !== "string" || !o.startsWith("@") || o.trim().length < 2) {
+            throw new Error(`Invalid CODEOWNERS owner "${o}" in ${ruleCtx}.owners (must start with "@")`);
+          }
+        }
+      }
+    });
   }
 }
 
@@ -596,6 +755,14 @@ export function validateSpecDoc(doc, sourceLabel = "<spec>") {
     }
     for (const [profileName, profileLayer] of Object.entries(doc.profiles)) {
       validateLayer(profileLayer, `${sourceLabel}:profiles.${profileName}`);
+    }
+  }
+  if (doc.teams !== undefined) {
+    if (!isPlainObject(doc.teams)) {
+      throw new Error(`"teams" must be an object in ${sourceLabel}`);
+    }
+    for (const [teamName, teamSpec] of Object.entries(doc.teams)) {
+      validateTeamSpec(teamName, teamSpec, `${sourceLabel}:teams.${teamName}`);
     }
   }
   for (const scopeKind of ["organizations", "users"]) {
@@ -685,6 +852,20 @@ export function applyLayer(base, layer) {
   }
   if (base.collaborators || layer.collaborators) {
     merged.collaborators = { ...base.collaborators, ...layer.collaborators };
+  }
+  if (base.teams || layer.teams) {
+    merged.teams = [...new Set([...(base.teams ?? []), ...(layer.teams ?? [])])];
+  }
+  if (base.codeowners || layer.codeowners) {
+    const nextCodeowners = { ...(base.codeowners ?? {}), ...(layer.codeowners ?? {}) };
+    if (base.codeowners?.rules || layer.codeowners?.rules) {
+      nextCodeowners.rules = mergeByKey(
+        base.codeowners?.rules,
+        layer.codeowners?.rules,
+        (r) => r.pattern
+      );
+    }
+    merged.codeowners = nextCodeowners;
   }
   if (base.seed_files || layer.seed_files) {
     merged.seed_files = { ...(base.seed_files ?? {}), ...(layer.seed_files ?? {}) };
@@ -839,10 +1020,27 @@ export function loadSpecs(specPath) {
 
   let defaults = {};
   const profiles = {};
+  const teams = {};
   const organizations = {};
   const users = {};
   const repoOrder = [];
   const reposByKey = new Map();
+
+  const mergeTeamMap = (target, incoming) => {
+    for (const [teamName, teamSpec] of Object.entries(incoming ?? {})) {
+      const prev = target[teamName] ?? {};
+      const next = { ...prev, ...teamSpec };
+      if (teamSpec.members !== undefined) {
+        next.members = [...new Set(teamSpec.members)];
+      } else if (prev.members !== undefined) {
+        next.members = [...prev.members];
+      }
+      if (prev.units_map || teamSpec.units_map) {
+        next.units_map = { ...(prev.units_map ?? {}), ...(teamSpec.units_map ?? {}) };
+      }
+      target[teamName] = next;
+    }
+  };
 
   const mergeScopeMap = (target, incoming) => {
     for (const [scopeName, scopeSpec] of Object.entries(incoming ?? {})) {
@@ -874,6 +1072,7 @@ export function loadSpecs(specPath) {
     for (const [profileName, profileLayer] of Object.entries(doc.profiles ?? {})) {
       profiles[profileName] = applyLayer(profiles[profileName] ?? {}, profileLayer);
     }
+    mergeTeamMap(teams, doc.teams);
     mergeScopeMap(organizations, doc.organizations);
     mergeScopeMap(users, doc.users);
     for (const repo of doc.repositories ?? []) {
@@ -904,6 +1103,7 @@ export function loadSpecs(specPath) {
     files: layerFiles,
     defaults,
     profiles,
+    teams,
     organizations,
     users,
     repositories,
@@ -1005,6 +1205,193 @@ export async function listWorkflowFiles(client, owner, repo, ref = "main") {
 
 const signingKeyCache = new WeakMap();
 const userSshKeysCache = new WeakMap();
+const ownerKindCache = new WeakMap();
+const orgTeamsCache = new WeakMap();
+const teamMembersCache = new WeakMap();
+
+/**
+ * Probe whether a Forgejo owner is an Organization or a personal User account
+ * (`GET /api/v1/orgs/{owner}` -> 200 = "organization", 404 = "user"), cached
+ * per `(client, owner)` so fleet-wide team projection stays O(owners).
+ */
+export async function probeOwnerKind(client, owner) {
+  let byOwner = ownerKindCache.get(client);
+  if (!byOwner) {
+    byOwner = new Map();
+    ownerKindCache.set(client, byOwner);
+  }
+  const key = String(owner).toLowerCase();
+  if (byOwner.has(key)) {
+    return byOwner.get(key);
+  }
+  const promise = (async () => {
+    const org = await client.request("GET", `/orgs/${encodeURIComponent(owner)}`, null, {
+      allow404: true,
+    });
+    return org ? "organization" : "user";
+  })();
+  byOwner.set(key, promise);
+  return promise;
+}
+
+function defaultUnitsMapForPermission(permission) {
+  const map = {};
+  for (const unit of DEFAULT_TEAM_UNITS) {
+    map[unit] = permission;
+  }
+  return map;
+}
+
+async function getOrgTeamsCached(client, owner) {
+  let byOrg = orgTeamsCache.get(client);
+  if (!byOrg) {
+    byOrg = new Map();
+    orgTeamsCache.set(client, byOrg);
+  }
+  const key = String(owner).toLowerCase();
+  if (!byOrg.has(key)) {
+    const list = await client.paginate(`/orgs/${encodeURIComponent(owner)}/teams`);
+    byOrg.set(key, Array.isArray(list) ? list : []);
+  }
+  return byOrg.get(key);
+}
+
+async function getTeamMembersCached(client, teamId) {
+  let byTeam = teamMembersCache.get(client);
+  if (!byTeam) {
+    byTeam = new Map();
+    teamMembersCache.set(client, byTeam);
+  }
+  if (!byTeam.has(teamId)) {
+    const list = await client.paginate(`/teams/${encodeURIComponent(teamId)}/members`);
+    const logins = new Set(
+      (Array.isArray(list) ? list : [])
+        .map((m) => String(m?.login ?? m?.username ?? "").toLowerCase())
+        .filter(Boolean)
+    );
+    byTeam.set(teamId, logins);
+  }
+  return byTeam.get(teamId);
+}
+
+/**
+ * Pure, deterministic, least-churn CODEOWNERS reconciler.
+ *
+ * - Renders managed rules inside `# BEGIN FOUNDRY MANAGED CODEOWNERS` /
+ *   `# END FOUNDRY MANAGED CODEOWNERS` markers.
+ * - Preserves unmanaged comments and non-overlapping path rules verbatim
+ *   AFTER the managed block (so a managed catch-all `.*` never overrides
+ *   repo-specific path rules under Forgejo's last-match-wins semantics).
+ * - Folds duplicate unmanaged lines whose pattern is now managed so rules are
+ *   never duplicated or shadowed, converging in a single pass with zero churn
+ *   on subsequent runs.
+ */
+export function reconcileCodeownersContent(existingText, desiredRules = [], options = {}) {
+  const preserveUnmanaged = options.preserveUnmanaged !== false;
+  const normalizedRules = desiredRules
+    .map((r) => ({
+      pattern: String(r.pattern).trim(),
+      owners: [...new Set((r.owners ?? []).map((o) => String(o).trim()).filter(Boolean))],
+    }))
+    .filter((r) => r.pattern && r.owners.length > 0);
+
+  if (normalizedRules.length === 0) {
+    return { status: "in_sync", content: existingText ?? "" };
+  }
+
+  const managedPatterns = new Set(normalizedRules.map((r) => r.pattern));
+  const managedLines = [
+    CODEOWNERS_BEGIN,
+    ...normalizedRules.map((r) => `${r.pattern} ${r.owners.join(" ")}`),
+    CODEOWNERS_END,
+  ];
+
+  const preservedLines = [];
+  if (existingText !== null && existingText !== undefined && preserveUnmanaged) {
+    const lines = String(existingText).replace(/\r\n/g, "\n").split("\n");
+    if (lines.length > 0 && lines[lines.length - 1] === "") lines.pop();
+    let inManagedBlock = false;
+    for (const line of lines) {
+      const trimmed = line.trim();
+      if (trimmed === CODEOWNERS_BEGIN) {
+        inManagedBlock = true;
+        continue;
+      }
+      if (trimmed === CODEOWNERS_END) {
+        inManagedBlock = false;
+        continue;
+      }
+      if (inManagedBlock) continue;
+      if (trimmed !== "" && !trimmed.startsWith("#")) {
+        const firstTok = trimmed.split(/\s+/)[0];
+        if (managedPatterns.has(firstTok)) {
+          // Folded into the managed block to prevent duplicate/shadowing rules.
+          continue;
+        }
+      }
+      preservedLines.push(line);
+    }
+    while (preservedLines.length > 0 && preservedLines[0].trim() === "") preservedLines.shift();
+    while (preservedLines.length > 0 && preservedLines[preservedLines.length - 1].trim() === "") {
+      preservedLines.pop();
+    }
+  }
+
+  const outLines =
+    preservedLines.length > 0 ? [...managedLines, "", ...preservedLines] : [...managedLines];
+  const nextContent = outLines.join("\n") + "\n";
+
+  if (existingText === null || existingText === undefined) {
+    return { status: "missing", content: nextContent };
+  }
+  const normalizedExisting = String(existingText).replace(/\r\n/g, "\n");
+  if (normalizedExisting === nextContent) {
+    return { status: "in_sync", content: existingText };
+  }
+  return { status: "drifted", content: nextContent };
+}
+
+/**
+ * Resolve CODEOWNERS rules for a repository by expanding logical team names to
+ * `@<org>/<forgejo_team>` for Organization owners (when `codeowners_mode != "members"`)
+ * or sorted `@<member>` logins for personal User owners.
+ */
+export function resolveCodeownersRules(rules = [], teamsCatalog = {}, owner = "", ownerKind = "user") {
+  const resolved = [];
+  for (const rule of rules ?? []) {
+    const owners = [];
+    const seen = new Set();
+    const pushOwner = (token) => {
+      const t = String(token).trim();
+      if (!t) return;
+      const key = t.toLowerCase();
+      if (seen.has(key)) return;
+      seen.add(key);
+      owners.push(t);
+    };
+    for (const explicitOwner of rule.owners ?? []) {
+      pushOwner(explicitOwner);
+    }
+    for (const teamName of rule.teams ?? []) {
+      const teamDef = teamsCatalog[teamName];
+      if (!teamDef) {
+        throw new Error(`Unknown team "${teamName}" referenced in codeowners rule "${rule.pattern}"`);
+      }
+      const mode = teamDef.codeowners_mode ?? "auto";
+      if (ownerKind === "organization" && mode !== "members") {
+        pushOwner(`@${owner}/${teamDef.forgejo_team ?? teamName}`);
+      } else {
+        for (const member of teamDef.members ?? []) {
+          pushOwner(`@${member}`);
+        }
+      }
+    }
+    if (owners.length > 0) {
+      resolved.push({ pattern: rule.pattern, owners });
+    }
+  }
+  return resolved;
+}
 
 /**
  * Probe a Forgejo user's registered public SSH keys (`/api/v1/users/{username}/keys`),
@@ -1543,12 +1930,141 @@ export async function reconcileRepo(client, spec, currentUser, mode, specDir, op
   }
 
   const defaultBranch = desiredSettings.default_branch ?? repo.default_branch ?? "main";
+  const teamsCatalog = options.teams ?? {};
 
-  // Only explicitly managed grants may change. Never remove unrelated owners.
-  for (const [login, permission] of Object.entries(spec.collaborators ?? {})) {
-    if (!/^[a-z0-9][a-z0-9_.-]*$/i.test(login) || !["read", "write"].includes(permission))
-      throw Error("Expected a named collaborator with read or write access");
-    const endpoint = `${rp}/collaborators/${login}`;
+  // Collect all logical teams referenced by `spec.teams` or `spec.codeowners.rules`.
+  const referencedTeamNames = [];
+  const seenTeamNames = new Set();
+  const registerTeamRef = (t) => {
+    if (!t || seenTeamNames.has(t)) return;
+    seenTeamNames.add(t);
+    referencedTeamNames.push(t);
+  };
+  for (const t of spec.teams ?? []) registerTeamRef(t);
+  for (const r of spec.codeowners?.rules ?? []) {
+    for (const t of r.teams ?? []) registerTeamRef(t);
+  }
+  for (const t of referencedTeamNames) {
+    if (!teamsCatalog[t]) {
+      throw new Error(`Unknown team "${t}" referenced by repo "${owner}/${name}"`);
+    }
+  }
+
+  let ownerKind = null;
+  if (referencedTeamNames.length > 0 || (spec.codeowners?.rules?.length ?? 0) > 0) {
+    ownerKind = await probeOwnerKind(client, owner);
+  }
+
+  // Team-based permissions:
+  // - Organization owners: reconcile native Forgejo org teams, members, and repo attachment.
+  // - Personal user owners (e.g. `ncrmro`): project team members + highest permission to
+  //   direct repo collaborator grants (skipping the personal owner account itself).
+  const derivedCollaborators = {};
+  if (referencedTeamNames.length > 0) {
+    if (ownerKind === "organization") {
+      const orgTeams = await getOrgTeamsCached(client, owner);
+      for (const logicalName of referencedTeamNames) {
+        const teamDef = teamsCatalog[logicalName];
+        if (!teamDef.permission) continue;
+        const forgejoTeamName = teamDef.forgejo_team ?? logicalName;
+        let team =
+          orgTeams.find(
+            (t) => String(t?.name ?? "").toLowerCase() === forgejoTeamName.toLowerCase()
+          ) ?? null;
+
+        if (!team) {
+          result.drift.push(`org_team_missing:${owner}/${forgejoTeamName}`);
+          if (mode === "reconcile") {
+            team = await client.request("POST", `/orgs/${encodeURIComponent(owner)}/teams`, {
+              name: forgejoTeamName,
+              description: teamDef.description ?? "",
+              permission: teamDef.permission,
+              includes_all_repositories: Boolean(teamDef.includes_all_repositories ?? false),
+              units_map: teamDef.units_map ?? defaultUnitsMapForPermission(teamDef.permission),
+            });
+            orgTeams.push(team);
+            result.actions.push(`created_org_team:${owner}/${forgejoTeamName}`);
+          }
+        } else if (team.permission !== teamDef.permission) {
+          result.drift.push(
+            `org_team_permission_drifted:${owner}/${forgejoTeamName}:${teamDef.permission}`
+          );
+          if (mode === "reconcile") {
+            await client.request("PATCH", `/teams/${encodeURIComponent(team.id)}`, {
+              name: forgejoTeamName,
+              permission: teamDef.permission,
+              units_map: teamDef.units_map ?? defaultUnitsMapForPermission(teamDef.permission),
+            });
+            team.permission = teamDef.permission;
+            result.actions.push(
+              `updated_org_team:${owner}/${forgejoTeamName}:${teamDef.permission}`
+            );
+          }
+        }
+
+        if (team?.id != null) {
+          const desiredMembers = teamDef.members ?? [];
+          if (desiredMembers.length > 0) {
+            const existingMembers = await getTeamMembersCached(client, team.id);
+            for (const member of desiredMembers) {
+              if (!existingMembers.has(member.toLowerCase())) {
+                result.drift.push(`org_team_member_missing:${owner}/${forgejoTeamName}:${member}`);
+                if (mode === "reconcile") {
+                  await client.request(
+                    "PUT",
+                    `/teams/${encodeURIComponent(team.id)}/members/${encodeURIComponent(member)}`
+                  );
+                  existingMembers.add(member.toLowerCase());
+                  result.actions.push(
+                    `added_org_team_member:${owner}/${forgejoTeamName}:${member}`
+                  );
+                }
+              }
+            }
+          }
+
+          if (!team.includes_all_repositories) {
+            const hasRepo = await client.request(
+              "GET",
+              `/teams/${encodeURIComponent(team.id)}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}`,
+              null,
+              { allow404: true }
+            );
+            if (!hasRepo) {
+              result.drift.push(`org_team_repo_missing:${owner}/${forgejoTeamName}`);
+              if (mode === "reconcile") {
+                await client.request(
+                  "PUT",
+                  `/teams/${encodeURIComponent(team.id)}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}`
+                );
+                result.actions.push(`attached_org_team_repo:${owner}/${forgejoTeamName}`);
+              }
+            }
+          }
+        }
+      }
+    } else {
+      for (const logicalName of referencedTeamNames) {
+        const teamDef = teamsCatalog[logicalName];
+        if (!teamDef.permission) continue;
+        for (const member of teamDef.members ?? []) {
+          if (member.toLowerCase() === owner.toLowerCase()) continue;
+          const prev = derivedCollaborators[member];
+          if (!prev || TEAM_PERMISSION_RANK[teamDef.permission] > TEAM_PERMISSION_RANK[prev]) {
+            derivedCollaborators[member] = teamDef.permission;
+          }
+        }
+      }
+    }
+  }
+
+  // Only explicitly managed grants (and team-derived grants on personal repos) may change.
+  // Never remove unrelated owners or collaborators.
+  const effectiveCollaborators = { ...derivedCollaborators, ...(spec.collaborators ?? {}) };
+  for (const [login, permission] of Object.entries(effectiveCollaborators)) {
+    if (!LOGIN_RE.test(login) || !VALID_TEAM_PERMISSIONS.has(permission))
+      throw Error("Expected a named collaborator with read, write, or admin access");
+    const endpoint = `${rp}/collaborators/${encodeURIComponent(login)}`;
     const actual = await client.request("GET", endpoint + "/permission", null, { allow404: true });
     if (actual?.permission === permission) continue;
     result.drift.push(`collaborator:${login}:${permission}`);
@@ -1709,6 +2225,110 @@ export async function reconcileRepo(client, spec, currentUser, mode, specDir, op
     }
     if (delivered.openedPr) {
       result.actions.push(`opened_files_pr:#${delivered.openedPr.number ?? "?"}`);
+    }
+  }
+
+  // 2aa. Team-driven least-churn CODEOWNERS reconciliation
+  if (spec.codeowners && Array.isArray(spec.codeowners.rules) && spec.codeowners.rules.length > 0) {
+    const resolvedCoRules = resolveCodeownersRules(
+      spec.codeowners.rules,
+      teamsCatalog,
+      owner,
+      ownerKind ?? "user"
+    );
+    if (resolvedCoRules.length > 0) {
+      let coPath = spec.codeowners.path ?? null;
+      let existingCoFile = null;
+      if (coPath) {
+        existingCoFile = await client.request(
+          "GET",
+          `${rp}/contents/${encodePathSegments(coPath)}?ref=${encodeURIComponent(defaultBranch)}`,
+          null,
+          { allow404: true }
+        );
+      } else {
+        for (const candidate of ["CODEOWNERS", ".forgejo/CODEOWNERS"]) {
+          const found = await client.request(
+            "GET",
+            `${rp}/contents/${encodePathSegments(candidate)}?ref=${encodeURIComponent(defaultBranch)}`,
+            null,
+            { allow404: true }
+          );
+          if (found !== null) {
+            coPath = candidate;
+            existingCoFile = found;
+            break;
+          }
+        }
+        if (!coPath) coPath = "CODEOWNERS";
+      }
+
+      const existingCoText = existingCoFile?.content
+        ? Buffer.from(existingCoFile.content.replace(/\s+/g, ""), "base64").toString("utf-8")
+        : null;
+      const coCheck = reconcileCodeownersContent(existingCoText, resolvedCoRules, {
+        preserveUnmanaged: spec.codeowners.preserve_unmanaged !== false,
+      });
+
+      if (coCheck.status !== "in_sync") {
+        result.drift.push(`codeowners:${coPath}_${coCheck.status}`);
+        if (mode === "reconcile") {
+          const coDelivery = spec.codeowners.delivery ?? delivery;
+          const coPrFallback = spec.codeowners.pr_fallback !== false;
+          const coMsg = `chore: reconcile ${coPath} teams via Foundry reconciler`;
+          const deliverCoPr = async () => {
+            const delivered = await deliverFileUpdatesViaPr(
+              client,
+              rp,
+              defaultBranch,
+              "chore/foundry-reconcile-codeowners",
+              "chore: reconcile CODEOWNERS teams",
+              "Automated team-based CODEOWNERS reconciliation by Foundry `reconcile-repos.mjs`.",
+              [{ path: coPath, content: coCheck.content, message: coMsg }]
+            );
+            for (const p of delivered.written) {
+              result.actions.push(`updated_codeowners_pr_file:${p}`);
+            }
+            if (delivered.openedPr) {
+              result.actions.push(`opened_codeowners_pr:#${delivered.openedPr.number ?? "?"}`);
+            }
+          };
+
+          if (coDelivery === "pr") {
+            await deliverCoPr();
+          } else {
+            const coEp = `${rp}/contents/${encodePathSegments(coPath)}`;
+            try {
+              if (existingCoFile === null) {
+                await client.request("POST", coEp, {
+                  branch: defaultBranch,
+                  content: Buffer.from(coCheck.content, "utf-8").toString("base64"),
+                  message: coMsg,
+                });
+                result.actions.push(`created_codeowners:${coPath}`);
+              } else {
+                await client.request("PUT", coEp, {
+                  branch: defaultBranch,
+                  content: Buffer.from(coCheck.content, "utf-8").toString("base64"),
+                  message: coMsg,
+                  sha: existingCoFile.sha,
+                });
+                result.actions.push(`updated_codeowners:${coPath}`);
+              }
+            } catch (err) {
+              if (isProtectedPathError(err)) {
+                if (coPrFallback) {
+                  await deliverCoPr();
+                } else {
+                  result.warnings.push(`codeowners_write_blocked:${coPath} (${err.message})`);
+                }
+              } else {
+                throw err;
+              }
+            }
+          }
+        }
+      }
     }
   }
 
@@ -2175,6 +2795,7 @@ async function main() {
       mode: { type: "string", default: process.env.RECONCILE_MODE ?? "reconcile" },
       url: { type: "string", default: process.env.FORGEJO_URL ?? "http://127.0.0.1:3000" },
       token: { type: "string", default: process.env.FORGEJO_TOKEN ?? "" },
+      repos: { type: "string", default: process.env.RECONCILE_REPOS ?? "" },
       concurrency: { type: "string", default: process.env.RECONCILE_CONCURRENCY ?? "4" },
       "fail-on-warnings": {
         type: "boolean",
@@ -2202,10 +2823,24 @@ async function main() {
   }
 
   const loaded = loadSpecs(values.spec);
-  const orgEntries = Object.entries(loaded.organizations ?? {});
-  const userEntries = Object.entries(loaded.users ?? {});
-  if (loaded.repositories.length === 0 && orgEntries.length === 0 && userEntries.length === 0) {
-    console.error(`ERROR: No repositories, organizations, or users defined in ${values.spec}.`);
+  const repoFilterSet = new Set(
+    String(values.repos ?? "")
+      .split(",")
+      .map((s) => s.trim().toLowerCase())
+      .filter(Boolean)
+  );
+  const filteredRepositories =
+    repoFilterSet.size > 0
+      ? loaded.repositories.filter(
+          (r) =>
+            repoFilterSet.has(`${r.owner}/${r.name}`.toLowerCase()) ||
+            repoFilterSet.has(String(r.name).toLowerCase())
+        )
+      : loaded.repositories;
+  const orgEntries = repoFilterSet.size > 0 ? [] : Object.entries(loaded.organizations ?? {});
+  const userEntries = repoFilterSet.size > 0 ? [] : Object.entries(loaded.users ?? {});
+  if (filteredRepositories.length === 0 && orgEntries.length === 0 && userEntries.length === 0) {
+    console.error(`ERROR: No repositories, organizations, or users matched in ${values.spec}.`);
     process.exit(1);
   }
 
@@ -2219,6 +2854,7 @@ async function main() {
 
   const runOpts = {
     allowUnconfiguredSigningKey: values["allow-unconfigured-signing-key"],
+    teams: loaded.teams ?? {},
   };
 
   const userResults = await mapWithConcurrency(userEntries, concurrency, async ([username, uSpec]) => {
@@ -2253,7 +2889,7 @@ async function main() {
     }
   });
 
-  const repoResults = await mapWithConcurrency(loaded.repositories, concurrency, async (r) => {
+  const repoResults = await mapWithConcurrency(filteredRepositories, concurrency, async (r) => {
     try {
       return await reconcileRepo(client, r, currentUser, values.mode, loaded.specDir, runOpts);
     } catch (err) {
