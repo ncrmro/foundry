@@ -278,10 +278,107 @@ export async function runPiCell(opts) {
   }
 }
 
+const PERMANENT_MCP_SEARCH_RE =
+  /\b(?:invalid\s+api\s+key|unauthorized|forbidden|authentication\s+failed|permission\s+denied|invalid\s+params?|method\s+not\s+found|bad\s+request)\b/i;
+
+const PERMANENT_JSONRPC_CODES = new Set([-32600, -32601, -32602]);
+
+/**
+ * Classify an MCP search error into a narrowly matched allowlisted transient reason code,
+ * or return `null` for permanent/non-transient errors (fail-closed).
+ * Strips URLs before matching so incidental tokens inside echoed URLs/queries (e.g. `?id=429`)
+ * never misclassify a permanent error as transient.
+ * @param {any} data
+ * @param {string} errText
+ * @returns {"rate_limited" | "no_results" | "timeout" | "transient_error" | null}
+ */
+function classifyTransientMcpError(data, errText) {
+  const rpcCode = data?.error?.code;
+  if (typeof rpcCode === "number" && PERMANENT_JSONRPC_CODES.has(rpcCode)) return null;
+  const sanitized = String(errText || "").replace(/https?:\/\/\S+/gi, "");
+  if (PERMANENT_MCP_SEARCH_RE.test(sanitized)) return null;
+  if (
+    rpcCode === 429 ||
+    /\b(?:RatelimitException|HTTP\s*429|status(?:\s+code)?\s*[:=]?\s*429|429\s+too\s+many\s+requests|too\s+many\s+requests|rate[\s_-]?limit(?:ed|ing)?(?:\s+exceeded)?)\b/i.test(
+      sanitized,
+    )
+  ) {
+    return "rate_limited";
+  }
+  if (
+    /^(?:(?:Error\s+executing\s+tool\s+[\w.-]+|DDGSException):\s*)*No results found\.?$/i.test(sanitized.trim()) ||
+    /\bDDGSException:\s*No results found\b/i.test(sanitized)
+  ) {
+    return "no_results";
+  }
+  if (
+    /\b(?:TimeoutException|ReadTimeout|ConnectTimeout|ETIMEDOUT|request\s+timed\s+out|connection\s+timed\s+out)\b/i.test(
+      sanitized,
+    )
+  ) {
+    return "timeout";
+  }
+  if (
+    /\b(?:HTTP\s*(?:502|503|504)|status(?:\s+code)?\s*[:=]?\s*(?:502|503|504)|service\s+unavailable|temporarily\s+unavailable|ECONNRESET)\b/i.test(
+      sanitized,
+    )
+  ) {
+    return "transient_error";
+  }
+  return null;
+}
+
+/**
+ * Map any search exception to a fixed allowlisted error code so raw transport or JSON parser messages
+ * (which may contain URLs, response bodies, or credentials) are never persisted in failure receipts.
+ * @param {unknown} err
+ * @returns {string}
+ */
+function classifySearchFailure(err) {
+  const msg = err instanceof Error ? err.message : "";
+  if (msg.includes("ddg_mcp_url")) return "search_config_missing";
+  if (msg.includes("(rate_limited)")) return "search_rate_limited";
+  if (msg.includes("(no_results)")) return "search_no_results";
+  if (msg.includes("(timeout)")) return "search_timeout";
+  if (msg.includes("(transient_error)")) return "search_transient_error";
+  if (msg.startsWith("Search MCP request failed (HTTP ")) return "search_http_error";
+  if (msg === "Search MCP tool failed.") return "search_mcp_error";
+  if (msg === "Invalid search MCP response.") return "search_invalid_response";
+  if (msg === "Search MCP returned no usable URLs.") return "search_no_usable_urls";
+  return "search_transport_or_parse_error";
+}
+
+/**
+ * Extract readable error detail from an MCP JSON-RPC error or `result.isError` payload.
+ * @param {any} data
+ */
+function extractMcpErrorText(data) {
+  const parts = [];
+  if (data?.error?.message) parts.push(String(data.error.message));
+  if (Array.isArray(data?.result?.content)) {
+    for (const block of data.result.content) {
+      if (block?.text) parts.push(String(block.text));
+    }
+  }
+  return parts.join(" ").trim();
+}
+
 /**
  * Grounded web search via a configured DuckDuckGo / search MCP JSON-RPC endpoint (`ddg_mcp_url`).
  * Never scrapes anti-bot HTML pages directly; returns normalized `{ title, url, snippet }[]`.
- * @param {{ query: string, maxResults?: number, mcpUrl?: string, fetchImpl?: typeof fetch }} opts
+ * Retries transient MCP-wrapped rate-limit/empty errors (e.g. Brave HTTP 429 or DDGS "No results found")
+ * with exponential backoff and falls through to alternate backends (`auto` -> `bing` -> `duckduckgo`).
+ * @param {{
+ *   query: string,
+ *   maxResults?: number,
+ *   mcpUrl?: string,
+ *   fetchImpl?: typeof fetch,
+ *   backends?: string[],
+ *   maxToolRetries?: number,
+ *   toolRetryDelayMs?: number,
+ *   sleepImpl?: (ms: number) => Promise<void>,
+ *   onTelemetry?: (t: { attempts: number, retries: number, rateLimited: boolean, backendUsed: string | null, latencyMs: number }) => void,
+ * }} opts
  * @returns {Promise<Array<{ title: string, url: string, snippet: string }>>}
  */
 export async function searchDuckDuckGo(opts) {
@@ -289,39 +386,92 @@ export async function searchDuckDuckGo(opts) {
   if (!query || !opts.mcpUrl) throw new Error("Search requires a query and ddg_mcp_url.");
   const maxResults = Math.max(1, Math.min(10, Number(opts.maxResults) || 5));
   const fetchImpl = opts.fetchImpl ?? fetch;
+  const backends = Array.isArray(opts.backends) && opts.backends.length ? opts.backends : ["auto", "bing", "duckduckgo"];
+  const maxToolRetries = Math.max(0, Math.min(5, Number(opts.maxToolRetries ?? 2)));
+  const toolRetryDelayMs = Math.max(0, Number(opts.toolRetryDelayMs ?? 1500));
+  const sleepImpl = opts.sleepImpl ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
 
-  // DDGS auto can return only engine-relative redirects. Never cite those paths.
-  for (const backend of ["auto", "bing"]) {
-    const res = await fetchWithRetry(
-      opts.mcpUrl,
-      {
-        method: "POST",
-        headers: { "content-type": "application/json", accept: "application/json, text/event-stream" },
-        body: JSON.stringify({
-          jsonrpc: "2.0",
-          id: 1,
-          method: "tools/call",
-          params: { name: "search_text", arguments: { query, max_results: maxResults, backend } },
-        }),
-      },
-      { fetchImpl, maxRetries: 2, baseDelayMs: 300 },
-    );
-    if (!res.ok) throw new Error(`Search MCP request failed (HTTP ${res.status}).`);
-    /** @type {any} */
-    const data = await res.json();
-    if (data?.error || data?.result?.isError) throw new Error("Search MCP tool failed.");
-    const rows = data?.result?.structuredContent?.result ??
-      data?.result?.content?.flatMap((/** @type {any} */ block) => JSON.parse(block.text));
-    if (!Array.isArray(rows)) throw new Error("Invalid search MCP response.");
-    const results = rows.map((r) => ({
-      title: String(r?.title ?? ""),
-      url: String(r?.url ?? r?.href ?? ""),
-      snippet: String(r?.snippet ?? r?.body ?? ""),
-    })).filter((r) => /^https?:\/\//.test(r.url)).slice(0, maxResults);
-    if (results.length) return results;
-    if (!rows.length) break;
+  const startedAt = Date.now();
+  let attempts = 0;
+  let rateLimited = false;
+  let lastTransientReason = "";
+  /** @type {string | null} */
+  let backendUsed = null;
+
+  // DDGS auto can return only engine-relative redirects or hit upstream 429s (e.g. Brave).
+  // Never cite relative paths; retry transient MCP tool errors and fall back across backends.
+  try {
+    for (const backend of backends) {
+      for (let attempt = 0; attempt <= maxToolRetries; attempt++) {
+        /** @type {typeof fetch} */
+        const instrumentedFetch = async (input, init) => {
+          attempts++;
+          const response = await fetchImpl(input, init);
+          if (response.status === 429) rateLimited = true;
+          return response;
+        };
+        const res = await fetchWithRetry(
+          opts.mcpUrl,
+          {
+            method: "POST",
+            headers: { "content-type": "application/json", accept: "application/json, text/event-stream" },
+            body: JSON.stringify({
+              jsonrpc: "2.0",
+              id: 1,
+              method: "tools/call",
+              params: { name: "search_text", arguments: { query, max_results: maxResults, backend } },
+            }),
+          },
+          { fetchImpl: instrumentedFetch, maxRetries: 2, baseDelayMs: 300, sleep: sleepImpl },
+        );
+        if (!res.ok) {
+          throw new Error(`Search MCP request failed (HTTP ${res.status}).`);
+        }
+        /** @type {any} */
+        const data = await res.json();
+        if (data?.error || data?.result?.isError) {
+          const errText = extractMcpErrorText(data);
+          const transientReason = classifyTransientMcpError(data, errText);
+          if (!transientReason) {
+            throw new Error("Search MCP tool failed.");
+          }
+          if (transientReason === "rate_limited") rateLimited = true;
+          lastTransientReason = transientReason;
+          if (attempt < maxToolRetries) {
+            const delay = Math.round(toolRetryDelayMs * Math.pow(2, attempt));
+            if (delay > 0) await sleepImpl(delay);
+            continue;
+          }
+          // Exhausted retries on this backend; fall through to the next backend.
+          break;
+        }
+        const rows = data?.result?.structuredContent?.result ??
+          data?.result?.content?.flatMap((/** @type {any} */ block) => JSON.parse(block.text));
+        if (!Array.isArray(rows)) {
+          throw new Error("Invalid search MCP response.");
+        }
+        const results = rows.map((r) => ({
+          title: String(r?.title ?? ""),
+          url: String(r?.url ?? r?.href ?? ""),
+          snippet: String(r?.snippet ?? r?.body ?? ""),
+        })).filter((r) => /^https?:\/\//.test(r.url)).slice(0, maxResults);
+        if (results.length) {
+          backendUsed = backend;
+          return results;
+        }
+        if (!rows.length) break;
+        // Only relative redirect rows returned; move to next backend without retrying same backend.
+        break;
+      }
+    }
+    if (lastTransientReason) {
+      throw new Error(`Search MCP tool failed after retries across backends (${lastTransientReason}).`);
+    }
+    throw new Error("Search MCP returned no usable URLs.");
+  } finally {
+    const retries = Math.max(0, attempts - 1);
+    opts.onTelemetry?.({ attempts, retries, rateLimited, backendUsed, latencyMs: Date.now() - startedAt });
   }
-  throw new Error("Search MCP returned no usable URLs.");
 }
 
 /**
@@ -498,13 +648,137 @@ export async function runAgentCell(opts) {
 
   /** @type {Array<{ title: string, url: string, snippet: string }>} */
   let searchResults = [];
+  /** @type {{ attempts: number, retries: number, rateLimited: boolean, backendUsed: string | null, latencyMs: number } | null} */
+  let searchTelemetry = null;
   const query = opts.searchQuery || `${opts.useCase} ${cell} ${opts.target || ""}`.trim();
   if (opts.enableSearch) {
-    searchResults = await searchDuckDuckGo({
-      query,
-      mcpUrl: opts.ddgMcpUrl || "",
-      fetchImpl: opts.fetchImpl,
-    });
+    try {
+      searchResults = await searchDuckDuckGo({
+        query,
+        mcpUrl: opts.ddgMcpUrl || "",
+        fetchImpl: opts.fetchImpl,
+        sleepImpl: opts.sleep,
+        onTelemetry: (t) => {
+          searchTelemetry = t;
+        },
+      });
+    } catch (err) {
+      const errorCode = classifySearchFailure(err);
+      const failTs = new Date().toISOString();
+      const failHarness = opts.harness ? normalizeHarness(opts.harness) : "pi";
+      const failMode = opts.gatewayUrl
+        ? (failHarness === "pi" ? "live-pi" : failHarness === "http" ? "live-gateway" : `live-harness:${failHarness}`)
+        : "offline-dry-run";
+      const failSummary = `Search failed before model execution (${errorCode}).`;
+      /** @type {Array<{ severity: "info" | "warning" | "error", message: string }>} */
+      const failFindings = [{ severity: "error", message: failSummary }];
+      const failCellOutput = {
+        schema_version: "foundry-agent-cell-output-v1",
+        run_id: runId,
+        cell,
+        use_case: opts.useCase || "agent-cell",
+        target: opts.target || "",
+        verdict: "error",
+        summary: failSummary,
+        findings: failFindings,
+        complete: false,
+        live: false,
+        data_boundary: dataBoundary,
+        score: 0,
+        confidence: 0,
+        model,
+        mode: failMode,
+        schema_valid: false,
+        citations: [],
+        observed_urls: [],
+        timestamp: failTs,
+      };
+      const failSteps = [
+        {
+          step_id: 1,
+          timestamp: now,
+          source: "user",
+          message: opts.prompt || `Evaluate "${opts.target || "target"}" for use case "${opts.useCase}" as cell "${cell}".`,
+        },
+        {
+          step_id: 2,
+          timestamp: failTs,
+          source: "agent",
+          message: failSummary,
+          tool_calls: [{ tool_call_id: `ddg-${safeCell}-1`, function_name: "duckduckgo_search", arguments: { query } }],
+          observation: {
+            results: [{ source_call_id: `ddg-${safeCell}-1`, content: JSON.stringify({ error: errorCode }) }],
+          },
+          extra: {
+            status: "error",
+            observed_urls: [],
+            ...(searchTelemetry ? { search_telemetry: searchTelemetry } : {}),
+          },
+        },
+      ];
+      const failAtif = {
+        schema_version: "ATIF-v1.8",
+        session_id: `cell-${runId}-${safeCell}`,
+        agent: { name: "foundry-agent-cell", version: "0.4.0", model_name: model },
+        steps: failSteps,
+        final_metrics: {
+          total_steps: failSteps.length,
+          total_prompt_tokens: 0,
+          total_completion_tokens: 0,
+          total_cost_usd: 0,
+          extra: {
+            run_id: runId,
+            cell,
+            harness: failHarness,
+            mode: failMode,
+            status: "error",
+            verdict: "error",
+            complete: false,
+            live: false,
+            data_boundary: dataBoundary,
+            schema_valid: false,
+            score: 0,
+            confidence: 0,
+            search_enabled: Boolean(opts.enableSearch && opts.ddgMcpUrl),
+          },
+        },
+      };
+      const cellsDir = path.join(opts.outDir, runId, "cells");
+      fs.mkdirSync(cellsDir, { recursive: true });
+      const receiptPath = path.join(cellsDir, `cell-${safeCell}.atif.json`);
+      const outputPath = path.join(cellsDir, `cell-${safeCell}.output.json`);
+      const body = `${JSON.stringify(failAtif, null, 2)}\n`;
+      fs.writeFileSync(receiptPath, body);
+      fs.writeFileSync(outputPath, `${JSON.stringify(failCellOutput, null, 2)}\n`);
+      try {
+        if (opts.oidcArtifact?.baseUrl && opts.oidcArtifact.key) {
+          await putOidcArtifact({
+            ...opts.oidcArtifact,
+            body,
+            contentType: "application/json; charset=utf-8",
+            fetchImpl: opts.fetchImpl,
+            sleep: opts.sleep,
+          });
+        } else {
+          let uploadUrl = opts.putUrl || "";
+          if (!uploadUrl && opts.s3?.endpoint && opts.s3.accessKey && opts.s3.secretKey && opts.s3.key) {
+            uploadUrl = presignS3Url({ ...opts.s3, method: "PUT", expiresSeconds: 3600 });
+          }
+          if (uploadUrl) {
+            await putRawArtifact({
+              url: uploadUrl,
+              body,
+              contentType: "application/json; charset=utf-8",
+              fetchImpl: opts.fetchImpl,
+              sleep: opts.sleep,
+            });
+          }
+        }
+      } catch {
+        // Preserve the fail-closed search error.
+      }
+      throw new Error(failSummary);
+    }
   }
   const observedUrls = searchResults.map((r) => r.url);
 
@@ -697,7 +971,10 @@ export async function runAgentCell(opts) {
       observation: {
         results: [{ source_call_id: `ddg-${safeCell}-1`, content: JSON.stringify(searchResults) }],
       },
-      extra: { observed_urls: observedUrls },
+      extra: {
+        observed_urls: observedUrls,
+        ...(searchTelemetry ? { search_telemetry: searchTelemetry } : {}),
+      },
     });
   }
   steps.push({

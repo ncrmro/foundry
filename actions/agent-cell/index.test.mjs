@@ -228,6 +228,309 @@ test("DDGS retries relative redirects without inventing a citation host", async 
   assert.deepEqual(hits.map(hit => hit.url), ["https://example.org/source"]);
 });
 
+test("DDGS retries MCP-wrapped 429 rate-limit errors and falls back to alternate backend with telemetry", async () => {
+  const calls = [];
+  const sleeps = [];
+  /** @type {any} */
+  let telemetry = null;
+  const hits = await searchDuckDuckGo({
+    query: "houston yoga",
+    mcpUrl: "https://example.com/mcp",
+    maxToolRetries: 1,
+    toolRetryDelayMs: 50,
+    sleepImpl: async (ms) => {
+      sleeps.push(ms);
+    },
+    onTelemetry: (t) => {
+      telemetry = t;
+    },
+    fetchImpl: async (_, init) => {
+      const { backend } = JSON.parse(init.body).params.arguments;
+      calls.push(backend);
+      if (backend === "auto") {
+        return Response.json({
+          result: { isError: true, content: [{ type: "text", text: "RatelimitException: HTTP 429 from brave" }] },
+        });
+      }
+      return Response.json({
+        result: { structuredContent: { result: [{ title: "Studio", href: "https://example.org/yoga", body: "ok" }] } },
+      });
+    },
+  });
+  assert.deepEqual(calls, ["auto", "auto", "bing"]);
+  assert.deepEqual(sleeps, [50]);
+  assert.equal(hits[0].url, "https://example.org/yoga");
+  assert.ok(telemetry);
+  assert.equal(telemetry.rateLimited, true);
+  assert.equal(telemetry.backendUsed, "bing");
+  assert.equal(telemetry.attempts, 3);
+  assert.equal(telemetry.retries, 2);
+});
+
+test("DDGS instruments HTTP 429 retries inside fetchWithRetry in search telemetry", async () => {
+  const sleeps = [];
+  let httpCalls = 0;
+  /** @type {any} */
+  let telemetry = null;
+  const hits = await searchDuckDuckGo({
+    query: "houston yoga",
+    mcpUrl: "https://example.com/mcp",
+    sleepImpl: async (ms) => {
+      sleeps.push(ms);
+    },
+    onTelemetry: (t) => {
+      telemetry = t;
+    },
+    fetchImpl: async () => {
+      httpCalls++;
+      if (httpCalls === 1) {
+        return new Response("Too Many Requests", { status: 429 });
+      }
+      return Response.json({
+        result: { structuredContent: { result: [{ title: "Studio", href: "https://example.org/yoga", body: "ok" }] } },
+      });
+    },
+  });
+  assert.equal(httpCalls, 2);
+  assert.equal(sleeps.length, 1);
+  assert.equal(hits[0].url, "https://example.org/yoga");
+  assert.ok(telemetry);
+  assert.equal(telemetry.attempts, 2);
+  assert.equal(telemetry.retries, 1);
+  assert.equal(telemetry.rateLimited, true);
+  assert.equal(telemetry.backendUsed, "auto");
+});
+
+test("DDGS fails closed after exhausting transient MCP errors across all backends without leaking upstream details", async () => {
+  const calls = [];
+  await assert.rejects(
+    searchDuckDuckGo({
+      query: "california",
+      mcpUrl: "https://example.com/mcp",
+      backends: ["auto", "bing"],
+      maxToolRetries: 1,
+      toolRetryDelayMs: 0,
+      fetchImpl: async (_, init) => {
+        calls.push(JSON.parse(init.body).params.arguments.backend);
+        return Response.json({
+          result: {
+            isError: true,
+            content: [{ type: "text", text: "DDGSException: No results found for https://internal.secret.local/?token=xyz123" }],
+          },
+        });
+      },
+    }),
+    (err) => {
+      assert.ok(err instanceof Error);
+      assert.match(err.message, /Search MCP tool failed after retries across backends \(no_results\)\./);
+      assert.doesNotMatch(err.message, /internal\.secret\.local|xyz123/);
+      return true;
+    },
+  );
+  assert.deepEqual(calls, ["auto", "auto", "bing", "bing"]);
+});
+
+test("DDGS fails closed immediately on permanent MCP errors even when URLs or queries contain transient-looking tokens", async () => {
+  const calls = [];
+  /** @type {any} */
+  let telemetry = null;
+  await assert.rejects(
+    searchDuckDuckGo({
+      query: "status 429 timeout",
+      mcpUrl: "https://example.com/mcp",
+      backends: ["auto", "bing"],
+      maxToolRetries: 2,
+      toolRetryDelayMs: 0,
+      onTelemetry: (t) => {
+        telemetry = t;
+      },
+      fetchImpl: async (_, init) => {
+        calls.push(JSON.parse(init.body).params.arguments.backend);
+        return Response.json({
+          result: {
+            isError: true,
+            content: [{ type: "text", text: "Invalid API key for https://example.com/?id=429&q=timeout" }],
+          },
+        });
+      },
+    }),
+    /^Error: Search MCP tool failed\.$/m,
+  );
+  assert.deepEqual(calls, ["auto"]);
+  assert.ok(telemetry);
+  assert.equal(telemetry.attempts, 1);
+  assert.equal(telemetry.retries, 0);
+  assert.equal(telemetry.rateLimited, false);
+  assert.equal(telemetry.backendUsed, null);
+});
+
+test("DDGS retries JSON-RPC error with code and exact No results found message and falls back", async () => {
+  const calls = [];
+  const hits = await searchDuckDuckGo({
+    query: "houston yoga",
+    mcpUrl: "https://example.com/mcp",
+    backends: ["auto", "bing"],
+    maxToolRetries: 1,
+    toolRetryDelayMs: 0,
+    fetchImpl: async (_, init) => {
+      const { backend } = JSON.parse(init.body).params.arguments;
+      calls.push(backend);
+      if (backend === "auto") {
+        return Response.json({ error: { code: -32603, message: "No results found" } });
+      }
+      return Response.json({
+        result: { structuredContent: { result: [{ title: "Studio", href: "https://example.org/yoga", body: "ok" }] } },
+      });
+    },
+  });
+  assert.deepEqual(calls, ["auto", "auto", "bing"]);
+  assert.equal(hits[0].url, "https://example.org/yoga");
+});
+
+test("DDGS retries MCP wrapped tool error for No results found and falls back", async () => {
+  const calls = [];
+  const hits = await searchDuckDuckGo({
+    query: "houston yoga",
+    mcpUrl: "https://example.com/mcp",
+    backends: ["auto", "bing"],
+    maxToolRetries: 1,
+    toolRetryDelayMs: 0,
+    fetchImpl: async (_, init) => {
+      const { backend } = JSON.parse(init.body).params.arguments;
+      calls.push(backend);
+      if (backend === "auto") {
+        return Response.json({
+          result: { isError: true, content: [{ type: "text", text: "Error executing tool search_text: No results found" }] },
+        });
+      }
+      return Response.json({
+        result: { structuredContent: { result: [{ title: "Studio", href: "https://example.org/yoga", body: "ok" }] } },
+      });
+    },
+  });
+  assert.deepEqual(calls, ["auto", "auto", "bing"]);
+  assert.equal(hits[0].url, "https://example.org/yoga");
+});
+
+test("runAgentCell persists failure ATIF receipt with search_telemetry and stays fail-closed on exhausted 429s", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "foundry-ddg-fail-"));
+  try {
+    await assert.rejects(
+      runAgentCell({
+        cell: "ai-watch",
+        useCase: "weekly-research",
+        runId: "r-fail-429",
+        outDir: tmpDir,
+        enableSearch: true,
+        searchQuery: "local vllm release",
+        ddgMcpUrl: "https://ddg-mcp.example.com/mcp",
+        gatewayUrl: "https://ai-gateway.example.com/v1",
+        sleep: async () => {},
+        fetchImpl: async () =>
+          Response.json({
+            result: { isError: true, content: [{ type: "text", text: "RatelimitException: HTTP 429 from brave" }] },
+          }),
+      }),
+      /Search failed before model execution \(search_rate_limited\)\./,
+    );
+    const receiptPath = path.join(tmpDir, "r-fail-429", "cells", "cell-ai-watch.atif.json");
+    const outputPath = path.join(tmpDir, "r-fail-429", "cells", "cell-ai-watch.output.json");
+    assert.equal(fs.existsSync(receiptPath), true);
+    assert.equal(fs.existsSync(outputPath), true);
+    const atif = JSON.parse(fs.readFileSync(receiptPath, "utf8"));
+    const cellOutput = JSON.parse(fs.readFileSync(outputPath, "utf8"));
+    assert.deepEqual(validateAgentCellOutput(cellOutput), []);
+    assert.equal(cellOutput.verdict, "error");
+    assert.equal(cellOutput.complete, false);
+    assert.equal(cellOutput.live, false);
+    assert.equal(atif.final_metrics.extra.status, "error");
+    assert.equal(atif.final_metrics.extra.live, false);
+    assert.equal(atif.steps[1].extra.status, "error");
+    assert.equal(atif.steps[1].extra.search_telemetry.rateLimited, true);
+    assert.equal(atif.steps[1].extra.search_telemetry.backendUsed, null);
+    assert.equal(atif.steps[1].extra.search_telemetry.attempts, 9);
+    assert.equal(atif.steps[1].extra.search_telemetry.retries, 8);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("runAgentCell records telemetry and strips raw secrets from thrown error and receipts on transport and malformed JSON failures", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "foundry-ddg-transport-fail-"));
+  try {
+    let calls = 0;
+    await assert.rejects(
+      runAgentCell({
+        cell: "transport-watch",
+        useCase: "weekly-research",
+        runId: "r-transport",
+        outDir: tmpDir,
+        enableSearch: true,
+        searchQuery: "test",
+        ddgMcpUrl: "https://ddg-mcp.example.com/mcp",
+        sleep: async () => {},
+        fetchImpl: async () => {
+          calls++;
+          if (calls === 1) return new Response("Too Many Requests", { status: 429 });
+          throw new Error("ECONNRESET https://internal.example.local/?secret=sentinel-transport-secret-999");
+        },
+      }),
+      (err) => {
+        assert.ok(err instanceof Error);
+        assert.match(err.message, /Search failed before model execution \(search_transport_or_parse_error\)\./);
+        assert.doesNotMatch(err.message, /sentinel-transport-secret-999|internal\.example\.local/);
+        assert.equal(err.cause, undefined);
+        return true;
+      },
+    );
+    const tReceiptRaw = fs.readFileSync(path.join(tmpDir, "r-transport", "cells", "cell-transport-watch.atif.json"), "utf8");
+    const tOutputRaw = fs.readFileSync(path.join(tmpDir, "r-transport", "cells", "cell-transport-watch.output.json"), "utf8");
+    assert.doesNotMatch(tReceiptRaw, /sentinel-transport-secret-999|internal\.example\.local/);
+    assert.doesNotMatch(tOutputRaw, /sentinel-transport-secret-999|internal\.example\.local/);
+    const tAtif = JSON.parse(tReceiptRaw);
+    assert.deepEqual(validateAgentCellOutput(JSON.parse(tOutputRaw)), []);
+    assert.equal(tAtif.steps[1].extra.search_telemetry.attempts, 2);
+    assert.equal(tAtif.steps[1].extra.search_telemetry.retries, 1);
+    assert.equal(tAtif.steps[1].extra.search_telemetry.rateLimited, true);
+    assert.equal(tAtif.steps[1].extra.search_telemetry.backendUsed, null);
+    assert.match(tAtif.steps[1].message, /search_transport_or_parse_error/);
+
+    await assert.rejects(
+      runAgentCell({
+        cell: "parse-watch",
+        useCase: "weekly-research",
+        runId: "r-parse",
+        outDir: tmpDir,
+        enableSearch: true,
+        searchQuery: "test",
+        ddgMcpUrl: "https://ddg-mcp.example.com/mcp",
+        sleep: async () => {},
+        fetchImpl: async () => new Response("<html>sentinel-json-secret-888</html>", { status: 200 }),
+      }),
+      (err) => {
+        assert.ok(err instanceof Error);
+        assert.match(err.message, /Search failed before model execution \(search_transport_or_parse_error\)\./);
+        assert.doesNotMatch(err.message, /sentinel-json-secret-888/);
+        assert.equal(err.cause, undefined);
+        return true;
+      },
+    );
+    const pReceiptRaw = fs.readFileSync(path.join(tmpDir, "r-parse", "cells", "cell-parse-watch.atif.json"), "utf8");
+    const pOutputRaw = fs.readFileSync(path.join(tmpDir, "r-parse", "cells", "cell-parse-watch.output.json"), "utf8");
+    assert.doesNotMatch(pReceiptRaw, /sentinel-json-secret-888/);
+    assert.doesNotMatch(pOutputRaw, /sentinel-json-secret-888/);
+    const pAtif = JSON.parse(pReceiptRaw);
+    assert.deepEqual(validateAgentCellOutput(JSON.parse(pOutputRaw)), []);
+    assert.equal(pAtif.steps[1].extra.search_telemetry.attempts, 1);
+    assert.equal(pAtif.steps[1].extra.search_telemetry.retries, 0);
+    assert.equal(pAtif.steps[1].extra.search_telemetry.rateLimited, false);
+    assert.equal(pAtif.steps[1].extra.search_telemetry.backendUsed, null);
+    assert.match(pAtif.steps[1].message, /search_transport_or_parse_error/);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
 test("buildPiEnv strips Forgejo/OIDC/S3/INPUT secrets and sets PI_CODING_AGENT_DIR", () => {
   const env = buildPiEnv({
     agentDir: "/tmp/pi-test",
