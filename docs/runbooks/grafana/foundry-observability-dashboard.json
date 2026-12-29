@@ -156,7 +156,7 @@
     {
       "id": 8,
       "type": "timeseries",
-      "title": "Envoy Compression Filter Bytes (Uncompressed vs. Compressed)",
+      "title": "Envoy gzip bytes per second across all proxies",
       "gridPos": {
         "x": 0,
         "y": 19,
@@ -171,13 +171,13 @@
       "targets": [
         {
           "refId": "A",
-          "legendFormat": "Uncompressed ({{envoy_http_conn_manager_prefix}})",
-          "expr": "sum by (envoy_http_conn_manager_prefix) (rate(envoy_http_compressor_total_uncompressed_bytes[5m]))"
+          "legendFormat": "Uncompressed",
+          "expr": "sum(rate(envoy_http_compressor_envoy_compression_gzip_compressor_gzip_total_uncompressed_bytes[5m]))"
         },
         {
           "refId": "B",
-          "legendFormat": "Compressed ({{envoy_http_conn_manager_prefix}})",
-          "expr": "sum by (envoy_http_conn_manager_prefix) (rate(envoy_http_compressor_total_compressed_bytes[5m]))"
+          "legendFormat": "Compressed",
+          "expr": "sum(rate(envoy_http_compressor_envoy_compression_gzip_compressor_gzip_total_compressed_bytes[5m]))"
         }
       ]
     },
