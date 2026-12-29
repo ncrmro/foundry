@@ -1,5 +1,7 @@
 # Foundry
 
+[Software factory specification](SPEC.md)
+
 **Durable, async context for people and agents, on a Git forge you own.**
 
 Agent sessions end, chat scrolls away, and the reasoning behind a change disappears with them. Foundry keeps that context in an open Git forge you run yourself: issues hold the request, pull requests hold the work and its review, and S3-compatible object storage holds the evidence. Anyone—human or agent—can pick up the thread hours or months later.

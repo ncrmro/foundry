@@ -1,5 +1,7 @@
 # Feature Specification — Foundry software factory
 
+Start with the [factory specification](../SPEC.md). This page preserves the original acceptance scenarios and links. The root specification governs subsequent changes.
+
 **Status** Proposed acceptance criteria for [USC-0019](usecases/USC-0019-assignment-driven-agent-intake.md) and [USC-0014](usecases/USC-0014-chatops-slack-chatto-bots.md). The scenarios below describe tests to run in an explicitly enrolled repository. They do not enable intake or grant permissions.
 
 ## User Scenarios & Testing
