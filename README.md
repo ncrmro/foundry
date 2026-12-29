@@ -201,6 +201,7 @@ These visuals are planned for `docs/assets/readme/` (and the Foundry lab page) s
 - [Generic K3s Push-to-Cluster Deployment via Forgejo OIDC](docs/usecases/USC-0016-k3s-oidc-push-deploy.md)
 - [Cryptographically Signed GitOps, Forgejo Signing Reconciliation & Ingress/Protocol Validation (`USC-0030`)](docs/usecases/USC-0030-signed-gitops-ingress-validation.md)
 - [Issue branch and task handoff (`USC-0031`)](docs/usecases/USC-0031-issue-preflight.md)
+- [Factory cutover metrics and historical replay (`USC-0032`)](docs/usecases/USC-0032-factory-replay.md)
 - [Presence-Aware Dual-Node Topology & Multi-Harness Routing](docs/usecases/USC-0004-presence-aware-dual-node-routing.md)
 - [Presence-Aware Kueue Preemption & Fast Chatto Triage](docs/usecases/USC-0021-presence-aware-kueue-chatto-triage.md)
 - [Downstream OS & Services Integration Contract](docs/usecases/USC-0007-downstream-os-services-contract.md)

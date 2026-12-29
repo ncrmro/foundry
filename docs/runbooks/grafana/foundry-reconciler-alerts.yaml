@@ -29,3 +29,24 @@ groups:
         annotations:
           summary: Foundry reconciler readiness metrics are missing
           description: Verify the Kustomization exists and check the Flux metrics scrape target.
+      - alert: FoundryReconcilerUnschedulable
+        expr: max(kube_pod_status_unschedulable{namespace="foundry",pod=~"foundry-repo-reconcile.*"}) > 0
+        for: 10m
+        labels: {severity: warning}
+        annotations:
+          summary: Check eligible pod slots, taints and resource requests before retrying
+      - alert: FoundryPreflightFailed
+        expr: sum(increase(foundry_factory_events_total{event="preflight",outcome="failed"}[15m])) > 0
+        labels: {severity: warning}
+        annotations:
+          summary: Inspect failed branch reservations and protected prefixes
+      - alert: FoundryReviewStaleBurst
+        expr: sum(increase(foundry_factory_events_total{event="review",outcome="stale"}[1h])) >= 3
+        labels: {severity: warning}
+        annotations:
+          summary: Repeated head changes invalidated reviews in the last hour
+      - alert: FoundryRecoveryExhausted
+        expr: sum(increase(foundry_factory_events_total{event="recovery",outcome="exhausted"}[15m])) > 0
+        labels: {severity: critical}
+        annotations:
+          summary: Recovery stopped at its retry limit. Inspect the receipt before resuming.

@@ -155,12 +155,35 @@ fs.writeFileSync(
 
 const lineageGlob = path.join(lineageDir, "**", "*.atif.json").replaceAll("\\", "/");
 
+const factory = path.join(tmp, "factory.jsonl");
+fs.writeFileSync(factory, [
+  {kind:"pr", id:"1", number:1, actor:"builder-a", at:"2026-01-01T00:00:00Z"},
+  {kind:"review", id:"2", number:1, actor:"judge-b", at:"2026-01-01T00:01:00Z"},
+  {kind:"review", id:"2", number:1, actor:"judge-b", at:"2026-01-01T00:01:00Z"},
+  {kind:"recovery", id:"3", state:"recovered", at:"2026-01-01T00:02:00Z"},
+  {kind:"recovery", id:"4", state:"exhausted", at:"2026-01-01T00:03:00Z"},
+].map(row => JSON.stringify({repo:"org/app", ...row})).join("\n"));
+const receipt = path.join(tmp, "receipt.json");
+fs.writeFileSync(receipt, JSON.stringify({issue:1,branch:"fix/issue-1-test",base:"a".repeat(40),type:"fix"}));
+const cache = path.join(tmp, "cache.jsonl");
+fs.writeFileSync(cache, [20, 80].map(n => JSON.stringify({schema_version:"ai-gateway-recorder-summary-v1",
+  mode:"fixture",total_prompt_tokens:100,total_cached_tokens:n})).join("\n"));
 const sql = `
 .read ${SQL_DIR}/00_init.sql
 .read ${SQL_DIR}/10_macros.sql
 .read ${SQL_DIR}/20_evals.sql
 .read ${SQL_DIR}/25_n2k_evals.sql
 .read ${SQL_DIR}/30_ops.sql
+.read ${SQL_DIR}/35_factory.sql
+SELECT 'factory' AS check_name, * FROM factory_cutover('${factory}', TIMESTAMPTZ '2026-01-01 00:00:00+00',
+  TIMESTAMPTZ '2026-01-01 00:01:00+00', TIMESTAMPTZ '2026-01-02 00:00:00+00', 'builder-a', 'judge-b') WHERE period='after';
+SELECT 'factory_author' AS check_name, factory_author_share FROM factory_cutover('${factory}',
+  TIMESTAMPTZ '2026-01-01 00:00:00+00', TIMESTAMPTZ '2026-01-01 00:01:00+00',
+  TIMESTAMPTZ '2026-01-02 00:00:00+00', 'builder-a', 'judge-b') WHERE period='before';
+SELECT 'factory_reviewer' AS check_name, * FROM factory_reviewers('${factory}',
+  TIMESTAMPTZ '2026-01-01 00:00:00+00', TIMESTAMPTZ '2026-01-02 00:00:00+00');
+SELECT 'factory_preflight' AS check_name, issue FROM factory_preflight('${receipt}','org/app');
+SELECT 'factory_cache' AS check_name, * FROM factory_cache('${cache}');
 .read ${SQL_DIR}/40_workflows.sql
 .read ${SQL_DIR}/45_atif_lineage.sql
 .read ${SQL_DIR}/50_website_audit.sql
@@ -264,6 +287,15 @@ try {
     .filter((r) => "check_name" in r);
 
   const byName = Object.fromEntries(rows.map((r) => [r.check_name, r]));
+  assert.equal(byName.factory_author.factory_author_share, 1);
+  assert.equal(byName.factory_reviewer.reviewer, "judge-b");
+  assert.equal(byName.factory_reviewer.verdicts, 1);
+  assert.equal(byName.factory.verdicts, 1);
+  assert.equal(byName.factory.factory_review_share, 1);
+  assert.equal(byName.factory.first_verdict_s, 60);
+  assert.equal(byName.factory.recovery_rate, 0.5);
+  assert.equal(byName.factory_preflight.issue, 1);
+  assert.equal(byName.factory_cache.cache_ratio, 0.5);
 
   assert.equal(
     byName.scoped_globs.repo_glob,
