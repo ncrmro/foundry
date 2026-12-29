@@ -183,6 +183,7 @@ As a maintainer, I can send an approved question to independent researchers and 
 - **FR-020**: Authors MUST minimize each packet to need-to-know inputs. Hosted execution requires a validated, approved `sanitized-external-ok` packet. Each cell MUST receive only approved inputs and use an eligible gateway model. Paid providers require explicit opt-in. Batch and evaluation requests MUST send `Client-Name: evals`.
 - **FR-021**: Each eligible research claim MUST start one plan, bounded evidence fan-out and synthesis. Record source URLs, model and provider, revisions, artifact digests and partial failures. Promote findings only through a reviewed research PR.
 - **FR-022**: To roll back, the operator MUST pause work, inspect active jobs and queued merges, disable the affected stage in repository policy, revert enrollment through review and revoke unused grants. Retain receipts and require explicit clearance before resuming.
+- **FR-026**: Enrolled repositories MUST default to squash merges (`allow_squash_merge: true`, `default_merge_style: "squash"`, `allow_merge_commits: false`) so `main` maintains a linear, atomic Conventional Commit history. Unattended Foundry merges MUST ALWAYS use `squash`. Repositories that maintain `milestone/*` or `release/*` integration branches MAY explicitly enable `allow_fast_forward_only_merge: true` (to fast-forward already-squashed milestone commits onto `main` without merge commits) or promote individual squashed commits via cherry-pick PRs; `allow_merge_commits` MUST stay `false` unless explicitly overridden with human sign-off. The reconciler MUST audit and converge these repository merge settings in read-only `--mode audit` and `--mode reconcile`.
 
 ### Autonomy policies
 
@@ -224,6 +225,7 @@ Unenrolled repositories start no Foundry work. The first release MUST demonstrat
 - **SC-009**: The pilot records denied cross-role operations, one standalone review of a human PR, zero default resident reviews, one explicitly requested resident review and zero stale verdicts published after a head change.
 - **SC-010**: One intentional check failure recovers within budget. A repeated infrastructure failure escalates. Protected-path and human-hold controls each yield zero unattended merges.
 - **SC-011**: One sanitized question yields a hosted run and reviewable evidence. The private control yields zero hosted calls. Every pilot exercise includes live run links, commit IDs where applicable and redacted receipts.
+- **SC-013**: A read-only reconciler audit reports every enrolled repository whose `default_merge_style`, `allow_squash_merge`, or `allow_merge_commits` drifts from squash-default policy (`FR-026`). Converging those repositories enforces `default_merge_style: "squash"` and `allow_merge_commits: false`, while preserving explicit `allow_fast_forward_only_merge: true` opt-ins for `milestone/*` promotion and producing zero writes on a second pass.
 
 ## Observability, Metrics, Annotations & Backfill
 

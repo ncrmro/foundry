@@ -14,9 +14,11 @@ profiles:
     settings:
       has_actions: true
       allow_squash_merge: true
-      allow_merge_commits: true
-      allow_rebase: true
-      allow_rebase_explicit: true
+      allow_merge_commits: false
+      allow_rebase: false
+      allow_rebase_explicit: false
+      allow_fast_forward_only_merge: true
+      default_merge_style: squash
       default_delete_branch_after_merge: true
     branch_protection:
       branch_name: main
