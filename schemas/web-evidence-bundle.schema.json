@@ -1,0 +1,512 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://foundry.example.com/schemas/web-evidence-bundle.schema.json",
+  "title": "Web Release & Preview Evidence Bundle",
+  "description": "Strict schema for uncompressed web verification Evidence Bundles (evidence-bundle.json) emitted across Cloudflare Edge and self-hosted workerd + RustFS release/preview/CI pipelines.",
+  "type": "object",
+  "required": [
+    "schemaVersion",
+    "stage",
+    "repository",
+    "commitSha",
+    "ref",
+    "target",
+    "siteUrl",
+    "generatedAt",
+    "release",
+    "surface",
+    "playwright",
+    "lighthouse"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "$schema": {
+      "type": "string",
+      "minLength": 1
+    },
+    "schemaVersion": {
+      "const": "1.0.0",
+      "description": "Semantic version of the web evidence bundle contract."
+    },
+    "stage": {
+      "type": "string",
+      "enum": ["ci", "preview", "release"],
+      "description": "Pipeline stage that produced this evidence bundle."
+    },
+    "repository": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$",
+      "description": "Forgejo repository slug in owner/repo form."
+    },
+    "commitSha": {
+      "$ref": "#/$defs/commitId"
+    },
+    "ref": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Git ref (branch, tag, or pull request ref) associated with the run."
+    },
+    "target": {
+      "type": "string",
+      "enum": ["cloudflare", "workerd", "static", "container"],
+      "description": "Deployment runtime target."
+    },
+    "siteUrl": {
+      "type": "string",
+      "format": "uri",
+      "pattern": "^https?://[^\\s/]+(?:/[^\\s]*)?$",
+      "description": "Live or local HTTP(S) base URL verified by this bundle."
+    },
+    "generatedAt": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?(?:Z|[+-]\\d{2}:\\d{2})$",
+      "description": "ISO-8601 UTC/offset timestamp when the bundle was finalized."
+    },
+    "release": {
+      "oneOf": [
+        { "type": "null" },
+        { "$ref": "#/$defs/release" }
+      ],
+      "description": "Live release identity, pointer, healthz, and SLSA/Cosign attestation verification results."
+    },
+    "surface": {
+      "oneOf": [
+        { "type": "null" },
+        { "$ref": "#/$defs/surface" }
+      ],
+      "description": "Web surface audit results (robots.txt, sitemap.xml, social/OG metadata, and .well-known endpoints)."
+    },
+    "playwright": {
+      "oneOf": [
+        { "type": "null" },
+        { "$ref": "#/$defs/playwright" }
+      ],
+      "description": "Playwright black-box smoke test summary and evidence artifact paths."
+    },
+    "lighthouse": {
+      "oneOf": [
+        { "type": "null" },
+        { "$ref": "#/$defs/lighthouse" }
+      ],
+      "description": "Lighthouse category scores (0-100 scale), Core Web Vitals, and report path."
+    },
+    "coverage": {
+      "oneOf": [
+        { "type": "null" },
+        { "$ref": "#/$defs/coverage" }
+      ],
+      "description": "Optional CI test coverage metrics and report path."
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "stage": { "const": "release" }
+        },
+        "required": ["stage"]
+      },
+      "then": {
+        "properties": {
+          "release": { "type": "object" },
+          "surface": { "type": "object" },
+          "playwright": { "type": "object" },
+          "lighthouse": { "type": "object" }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "commitId": {
+      "type": "string",
+      "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$",
+      "description": "Full lowercase Git object ID for a SHA-1 or SHA-256 repository."
+    },
+    "httpUrlOrNull": {
+      "type": ["string", "null"],
+      "pattern": "^https?://[^\\s/]+(?:/[^\\s]*)?$"
+    },
+    "artifactPathOrNull": {
+      "type": ["string", "null"],
+      "minLength": 1
+    },
+    "release": {
+      "type": "object",
+      "required": ["ok"],
+      "additionalProperties": false,
+      "properties": {
+        "ok": {
+          "type": "boolean",
+          "description": "True when live release verification checks passed."
+        },
+        "releaseId": {
+          "type": ["string", "null"],
+          "minLength": 1,
+          "description": "Logical release identifier (e.g. REL-0049 or immutable release slug)."
+        },
+        "versionId": {
+          "type": ["string", "null"],
+          "minLength": 1,
+          "description": "Runtime version identifier (e.g. Cloudflare CF_VERSION_METADATA.id or workerd release ID)."
+        },
+        "deployCommitSha": {
+          "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/commitId" }],
+          "description": "Observed commit SHA reported by live /.well-known/release.json or /_workerd/healthz."
+        },
+        "releaseJsonUrl": { "$ref": "#/$defs/httpUrlOrNull" },
+        "provenanceUrl": { "$ref": "#/$defs/httpUrlOrNull" },
+        "provenancePath": { "$ref": "#/$defs/artifactPathOrNull" },
+        "attested": {
+          "type": "boolean",
+          "description": "True when SLSA/OpenBao Cosign attestation signature verified."
+        },
+        "signer": {
+          "type": ["string", "null"],
+          "minLength": 1,
+          "description": "Attestation signer identity (e.g. openbao:foundry-web-signer)."
+        },
+        "healthzUrl": { "$ref": "#/$defs/httpUrlOrNull" },
+        "healthzOk": {
+          "type": ["boolean", "null"],
+          "description": "True when runtime healthz endpoint (e.g. /_workerd/healthz) returned healthy."
+        },
+        "pointerPath": { "$ref": "#/$defs/artifactPathOrNull" },
+        "bundlePrefix": { "$ref": "#/$defs/artifactPathOrNull" },
+        "workflowRunId": {
+          "type": ["integer", "string", "null"]
+        },
+        "workflowUrl": { "$ref": "#/$defs/httpUrlOrNull" }
+      }
+    },
+    "surface": {
+      "type": "object",
+      "required": ["robots", "sitemap", "social", "wellKnown"],
+      "additionalProperties": false,
+      "properties": {
+        "ok": {
+          "type": "boolean",
+          "description": "Optional overall surface audit status; defaults to conjunction of sub-audits."
+        },
+        "robots": { "$ref": "#/$defs/surfaceRobots" },
+        "sitemap": { "$ref": "#/$defs/surfaceSitemap" },
+        "social": { "$ref": "#/$defs/surfaceSocial" },
+        "wellKnown": { "$ref": "#/$defs/surfaceWellKnown" }
+      }
+    },
+    "surfaceRobots": {
+      "type": "object",
+      "required": ["ok"],
+      "additionalProperties": false,
+      "properties": {
+        "ok": {
+          "type": "boolean",
+          "description": "True when robots.txt matches stage policy (indexable on release, Disallow on preview)."
+        },
+        "url": { "$ref": "#/$defs/httpUrlOrNull" },
+        "status": {
+          "type": ["integer", "null"],
+          "minimum": 100,
+          "maximum": 599
+        },
+        "allowsIndexing": {
+          "type": ["boolean", "null"]
+        },
+        "hasSitemapDirective": {
+          "type": ["boolean", "null"]
+        },
+        "errors": {
+          "type": "array",
+          "items": { "type": "string" }
+        }
+      }
+    },
+    "surfaceSitemap": {
+      "type": "object",
+      "required": ["ok", "urlCount"],
+      "additionalProperties": false,
+      "properties": {
+        "ok": {
+          "type": "boolean",
+          "description": "True when sitemap XML is valid and sampled URLs succeeded."
+        },
+        "url": { "$ref": "#/$defs/httpUrlOrNull" },
+        "status": {
+          "type": ["integer", "null"],
+          "minimum": 100,
+          "maximum": 599
+        },
+        "urlCount": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "sampledChecked": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "sampledFailed": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "errors": {
+          "type": "array",
+          "items": { "type": "string" }
+        }
+      }
+    },
+    "surfaceSocial": {
+      "type": "object",
+      "required": ["ok"],
+      "additionalProperties": false,
+      "properties": {
+        "ok": {
+          "type": "boolean",
+          "description": "True when Open Graph / Twitter Card metadata and OG images are healthy."
+        },
+        "routesChecked": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "ogTitlePresent": {
+          "type": ["boolean", "null"]
+        },
+        "ogDescriptionPresent": {
+          "type": ["boolean", "null"]
+        },
+        "ogImageOk": {
+          "type": ["boolean", "null"]
+        },
+        "ogImagesChecked": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "ogImagesPassed": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "twitterCardPresent": {
+          "type": ["boolean", "null"]
+        },
+        "errors": {
+          "type": "array",
+          "items": { "type": "string" }
+        }
+      }
+    },
+    "wellKnownEndpoint": {
+      "type": "object",
+      "required": ["path", "status", "ok"],
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "type": "string",
+          "pattern": "^/\\.well-known/.+"
+        },
+        "status": {
+          "type": "integer",
+          "minimum": 100,
+          "maximum": 599
+        },
+        "ok": {
+          "type": "boolean"
+        },
+        "contentType": {
+          "type": ["string", "null"]
+        },
+        "error": {
+          "type": ["string", "null"]
+        }
+      }
+    },
+    "surfaceWellKnown": {
+      "type": "object",
+      "required": ["ok"],
+      "additionalProperties": false,
+      "properties": {
+        "ok": {
+          "type": "boolean",
+          "description": "True when all required /.well-known endpoints passed."
+        },
+        "endpointsChecked": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "endpointsPassed": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "endpoints": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/wellKnownEndpoint" }
+        },
+        "errors": {
+          "type": "array",
+          "items": { "type": "string" }
+        }
+      }
+    },
+    "playwright": {
+      "type": "object",
+      "required": [
+        "ok",
+        "routesChecked",
+        "consoleErrors",
+        "pageErrors",
+        "failedRequests"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "ok": {
+          "type": "boolean"
+        },
+        "routesChecked": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "consoleErrors": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "pageErrors": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "failedRequests": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "durationMs": {
+          "type": ["number", "null"],
+          "minimum": 0
+        },
+        "harPath": { "$ref": "#/$defs/artifactPathOrNull" },
+        "screenshots": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "videoPaths": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "atifPath": { "$ref": "#/$defs/artifactPathOrNull" },
+        "tracePath": { "$ref": "#/$defs/artifactPathOrNull" }
+      }
+    },
+    "lighthouse": {
+      "type": "object",
+      "required": ["ok", "runs", "scores", "cwv"],
+      "additionalProperties": false,
+      "properties": {
+        "ok": {
+          "type": "boolean"
+        },
+        "runs": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "formFactor": {
+          "type": ["string", "null"],
+          "enum": ["desktop", "mobile", null]
+        },
+        "scores": {
+          "type": "object",
+          "required": [
+            "performance",
+            "accessibility",
+            "bestPractices",
+            "seo"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "performance": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 100
+            },
+            "accessibility": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 100
+            },
+            "bestPractices": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 100
+            },
+            "seo": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 100
+            }
+          }
+        },
+        "cwv": {
+          "type": "object",
+          "required": ["lcpMs", "cls", "tbtMs", "ttfbMs"],
+          "additionalProperties": false,
+          "properties": {
+            "lcpMs": {
+              "type": "number",
+              "minimum": 0
+            },
+            "cls": {
+              "type": "number",
+              "minimum": 0
+            },
+            "tbtMs": {
+              "type": "number",
+              "minimum": 0
+            },
+            "ttfbMs": {
+              "type": "number",
+              "minimum": 0
+            },
+            "fcpMs": {
+              "type": ["number", "null"],
+              "minimum": 0
+            }
+          }
+        },
+        "reportPath": { "$ref": "#/$defs/artifactPathOrNull" },
+        "htmlReportPath": { "$ref": "#/$defs/artifactPathOrNull" }
+      }
+    },
+    "coverage": {
+      "type": "object",
+      "required": ["ok"],
+      "additionalProperties": false,
+      "properties": {
+        "ok": {
+          "type": "boolean"
+        },
+        "linesPct": {
+          "type": ["number", "null"],
+          "minimum": 0,
+          "maximum": 100
+        },
+        "branchesPct": {
+          "type": ["number", "null"],
+          "minimum": 0,
+          "maximum": 100
+        },
+        "functionsPct": {
+          "type": ["number", "null"],
+          "minimum": 0,
+          "maximum": 100
+        },
+        "statementsPct": {
+          "type": ["number", "null"],
+          "minimum": 0,
+          "maximum": 100
+        },
+        "reportPath": { "$ref": "#/$defs/artifactPathOrNull" }
+      }
+    }
+  }
+}

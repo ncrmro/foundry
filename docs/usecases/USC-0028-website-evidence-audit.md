@@ -54,3 +54,9 @@ PR opened / main push / scheduled audit
 - **One contract across static and dynamic web stacks:** Static S3/RustFS bundles, Astro SSG/SSR sites, and Cloudflare Workers share the exact same audit runner, evidence schema, and DuckDB queries.
 - **Catches silent SEO & discovery regressions before deploy:** Missing `<lastmod>`, broken canonicals, accidental `noindex` leaks, malformed JSON-LD, or drifted `/llms.txt` / `/index.json` fail deterministically in PR validation.
 - **Direct lake ingestion:** Every audit emits a self-describing `ATIF-v1.8` document with `release_id`, Lighthouse scores, HAR transfer summaries, and per-page discovery flags ready for longitudinal governance dashboards.
+
+## Release verification experiment
+
+Use the [release identity and evidence layout](../storage.md#release-identity-and-evidence) to compare a preview with production. Record the expected revision before requesting either surface. Verify the public manifest and the actual runtime version independently. A stale pointer, mismatched revision or missing required browser evidence fails verification. Keep the failed attempt and its evidence when retrying.
+
+Run [the website audit tests](../../actions/website-audit/index.test.mjs) and replay [the sample receipt](../../examples/atif/website-audit.atif.json) through the [audit queries](../runbooks/duckdb/evals/50_website_audit.sql). These fixtures exercise the audit format. Only a deployed probe establishes which release served traffic.

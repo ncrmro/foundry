@@ -6,7 +6,7 @@
  * const, enum, pattern, minLength, maxLength, minimum, maximum,
  * exclusiveMinimum, exclusiveMaximum, required, properties,
  * additionalProperties (boolean | schema), items, minItems, maxItems,
- * uniqueItems, allOf, anyOf, oneOf.
+ * uniqueItems, allOf, anyOf, oneOf, if/then/else.
  */
 
 function resolveRef(ref, rootSchema) {
@@ -159,6 +159,12 @@ export function validateJsonSchema(instance, schema, rootSchema = schema, ptr = 
         errors.push(...validateJsonSchema(v, activeSchema.additionalProperties, rootSchema, `${ptr}.${k}`));
       }
     }
+  }
+
+  if (activeSchema.if !== undefined) {
+    const matches = validateJsonSchema(instance, activeSchema.if, rootSchema, ptr).length === 0;
+    const branch = matches ? activeSchema.then : activeSchema.else;
+    if (branch !== undefined) errors.push(...validateJsonSchema(instance, branch, rootSchema, ptr));
   }
 
   if (Array.isArray(activeSchema.allOf)) {

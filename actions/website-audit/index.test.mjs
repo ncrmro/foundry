@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { validateJsonSchema } from "../../scripts/json-schema-2020-12.mjs";
 import { validateAtifLeaf } from "../../scripts/validate-atif.mjs";
 import {
   buildSanitizedPreviewEnv,
@@ -369,5 +370,37 @@ test("runWebsiteAudit runs optional test_command with injected TARGET_URL/BASE_U
     if (prevSecret === undefined) delete process.env.FORGEJO_BOT_TOKEN;
     else process.env.FORGEJO_BOT_TOKEN = prevSecret;
     fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+const evidenceSchema = JSON.parse(fs.readFileSync(new URL("../../schemas/web-evidence-bundle.schema.json", import.meta.url), "utf8"));
+const releaseBundle = JSON.parse(fs.readFileSync(new URL("../../examples/usecases/website-evidence-audit/release.json", import.meta.url), "utf8"));
+
+test("release evidence requires audit objects even when earlier stages allow null", () => {
+  assert.deepEqual(validateJsonSchema(releaseBundle, evidenceSchema), []);
+  for (const field of ["release", "surface", "playwright", "lighthouse"]) {
+    const partial = { ...releaseBundle, [field]: null };
+    assert.ok(validateJsonSchema(partial, evidenceSchema).length, `release accepted null ${field}`);
+    for (const stage of ["ci", "preview"]) {
+      assert.deepEqual(validateJsonSchema({ ...partial, stage }, evidenceSchema), []);
+    }
+    delete partial[field];
+    assert.ok(validateJsonSchema(partial, evidenceSchema).length, `release omitted ${field}`);
+  }
+});
+
+test("web evidence requires full Git IDs for expected and observed revisions", () => {
+  const validate = (commitSha, deployCommitSha) => validateJsonSchema({
+    ...releaseBundle, commitSha, release: { ...releaseBundle.release, deployCommitSha },
+  }, evidenceSchema);
+  const sha1 = "ab".repeat(20);
+  const sha256 = "cd".repeat(32);
+  assert.deepEqual(validate(sha1, sha1), []);
+  assert.deepEqual(validate(sha256, sha256), []);
+  assert.deepEqual(validate(sha1, null), []);
+  assert.ok(validate(null, sha1).length);
+  for (const invalid of ["abcdef0", "a".repeat(39), "a".repeat(41), "a".repeat(63), "a".repeat(65), "z".repeat(40)]) {
+    assert.ok(validate(invalid, sha1).length, `commitSha accepted ${invalid}`);
+    assert.ok(validate(sha1, invalid).length, `deployCommitSha accepted ${invalid}`);
   }
 });

@@ -1,0 +1,53 @@
+{
+  "schemaVersion": "1.0.0",
+  "stage": "release",
+  "repository": "example/site",
+  "commitSha": "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678",
+  "ref": "refs/heads/main",
+  "target": "static",
+  "siteUrl": "https://example.com",
+  "generatedAt": "2026-12-28T11:15:00Z",
+  "release": {
+    "ok": true,
+    "deployCommitSha": "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678"
+  },
+  "surface": {
+    "robots": {
+      "ok": true
+    },
+    "sitemap": {
+      "ok": true,
+      "urlCount": 1
+    },
+    "social": {
+      "ok": true
+    },
+    "wellKnown": {
+      "ok": true
+    }
+  },
+  "playwright": {
+    "ok": true,
+    "routesChecked": 8,
+    "consoleErrors": 0,
+    "pageErrors": 0,
+    "failedRequests": 0
+  },
+  "lighthouse": {
+    "ok": true,
+    "runs": 3,
+    "scores": {
+      "performance": 98,
+      "accessibility": 100,
+      "bestPractices": 100,
+      "seo": 99
+    },
+    "cwv": {
+      "lcpMs": 1120,
+      "cls": 0.012,
+      "tbtMs": 35,
+      "ttfbMs": 140,
+      "fcpMs": 620
+    }
+  }
+}

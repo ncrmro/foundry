@@ -42,3 +42,14 @@ Because neither Forgejo nor GitHub supports in-place hash conversion, existing r
    - **Preserve provenance:** Join `sha1.marks` and `sha256.marks` into `sha1-to-sha256.tsv` in object storage alongside the archived `<repo>-sha1` repo so historical ATIF traces, evals, and release pointers remain auditable.
 3. **Recreate & push before enforcing signed commits:** Create the new repository with `object_format_name: "sha256"` (`auto_init: false`), push converted branches/tags and LFS objects **before** enabling `require_signed_commits: true` (otherwise the pre-receive hook rejects stripped historical commits), commit the signed cutover attestation, and then apply branch protections.
 4. **Re-clone existing checkouts:** Existing SHA-1 clones and worktrees cannot fetch from the recreated SHA-256 remote and must be freshly cloned. If mirrored to GitHub, archive and rename the SHA-1 GitHub mirror before creating a fresh `hash_algorithm: "sha256"` mirror.
+
+## Disposable compatibility experiment
+
+Deferred pending the upstream releases above. Use synthetic history with a tag, a note and one LFS object. Keep production repositories out of the experiment.
+
+1. Verify converted trees, refs, notes, LFS contents, object mapping and a signed cutover commit against the migration procedure.
+2. In a disposable Forgejo repository, verify signing enforcement after import, a signed PR and the server merge signature.
+3. Exercise checkout and a 64-character action pin. Record runner, Git and changelog tool versions and outcomes.
+4. If a mirror is required, verify the disposable mirror format, tag and release workflow separately.
+5. Run the [reconciler audit](runbooks/k8s/reconciler/README.md) and check commit and PR lookup with full object IDs. The [reconciler tests](../scripts/reconcile-repos.test.mjs) cover pin validation only.
+6. Record evidence and blockers for each gate, retire the disposable resources and require a separate pilot decision. An untested gate stays open in the report.

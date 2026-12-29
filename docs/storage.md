@@ -95,6 +95,27 @@ To avoid scanning unrelated repositories across a shared `foundry` bucket (no bu
 
 ---
 
+## Release identity and evidence
+
+For [USC-0028](usecases/USC-0028-website-evidence-audit.md), use the same source commit across Astro static output, Cloudflare Workers and self-hosted workerd. Publish a public `/.well-known/release.json` containing the source SHA, build time and release ID. Keep credentials, raw traces and internal endpoints private.
+
+| Target | Candidate | Verify after promotion |
+| --- | --- | --- |
+| Cloudflare | Record the version ID from `wrangler versions upload`. Probe the preview using `Cloudflare-Workers-Version-Overrides`. | After `wrangler versions deploy`, compare an unpinned response and `CF_VERSION_METADATA.id` with the recorded version. Check `DEPLOY_COMMIT_SHA` and `DEPLOYED_AT` against the release manifest. |
+| Static S3 or workerd | Write immutable `releases/<sha>/` objects and `release.json` beneath the existing site prefix. Verify object digests before changing `current.json`. | Replace the pointer conditionally against its prior version. Check the public manifest. For workerd also compare `/_workerd/healthz` and collect `/_workerd/metrics`. Roll back by conditionally restoring the last verified pointer. |
+
+Write uncompressed objects under the private RustFS prefix
+`s3://foundry/studio/<owner>/<repo>/<release-id>/evidence/<stage>/<run-id>/<attempt>/`.
+Use the release ID from the manifest, stage `ci`, `preview` or `release`, and positive decimal workflow run and attempt numbers. Use one path segment per identifier. Reject empty segments, separators and traversal. Never overwrite an earlier attempt or copy raw evidence to public `pages/`.
+
+- `evidence-bundle.json` must validate against the [Draft 2020-12 schema](../schemas/web-evidence-bundle.schema.json). For this storage profile require `release.releaseId` and `release.workflowRunId` even though the portable schema allows omission. Match these fields, `repository` and `stage` to the prefix. Emit this file last, only when all required observations are available.
+- `artifacts/` contains the files for that attempt. Use relative paths such as `artifacts/smoke.har`, `artifacts/screenshots/home.png`, `artifacts/video.webm`, `artifacts/coverage.json`, `artifacts/lighthouse.json`, `artifacts/surface.json`, `artifacts/provenance.intoto.jsonl` and `artifacts/atif.json`.
+- Always retain `attempt.json`, including on failure. Its required keys are `verdict` (string, one of `pass`, `fail` or `incomplete`), `artifacts` (array of objects with required `path` and `mediaType` strings, nonnegative integer `bytes` and 64 lowercase hex `sha256`) and `skipped` (array of objects with nonempty string `check` and `reason`). Empty arrays are valid. A skipped required check prevents a pass. Never invent a measurement to satisfy the schema.
+
+1. CI records build checks and provenance for the immutable output.
+2. Preview records route checks, redacted HAR, screenshots, video, coverage and Lighthouse results where configured.
+3. Release records deployed identity, surface metrics, the provenance verification result and the [ATIF receipt](../examples/atif/website-audit.atif.json). Retain each attempt separately.
+
 ## 3. Compression & Delivery Path Evaluation (Measured Data)
 
 ### A. Live Local RustFS Benchmark (`pnpm bench:cache`)

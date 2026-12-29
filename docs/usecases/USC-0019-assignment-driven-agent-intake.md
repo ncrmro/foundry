@@ -21,3 +21,7 @@ Make every Foundry repository **agent-native by default**: assigning an issue to
 
 - **Canonical Workflow:** [`docs/runbooks/k8s/base/files/agent-intake.yaml`](../runbooks/k8s/base/files/agent-intake.yaml) (`pnpm act:agent-intake`).
 - **E2E Verification:** [`e2e/tests/agent-native-intake.spec.ts`](../../e2e/tests/agent-native-intake.spec.ts).
+
+## Acceptance experiments
+
+[The factory specification](../spec.md#measurable-outcomes) defines the proposed enrollment, recovery and Chatto experiments. The [assignment fixture](../../examples/act-events/agent-intake.json) covers intake only. Before enabling unattended pickup, record one approved claim through merge and an unapproved control with zero claims. Keep the run, independent review, checked revision and merge event together.

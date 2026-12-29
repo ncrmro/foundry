@@ -105,3 +105,5 @@ kubectl kustomize docs/runbooks/k8s/examples/chatops-bridge
 - **Zero lost context:** Ephemeral Slack/Chatto threads immediately anchor to a permanent Forgejo issue number (`#42`) and Git history.
 - **One audit trail:** Whether triggered from chat, the Forgejo UI, or CLI, every agent run shares the same `agents.yml` permissions, logs, and artifact paths.
 - **Progressive disclosure:** Teams that only want Docker Compose can run the bridge script locally; teams on Kubernetes can copy and adapt the reference manifest.
+
+Test the four proposed commands against the [factory acceptance criteria](../spec.md#measurable-outcomes). A status read must start zero runs. Pause must stop retries, new stages and merge requests until an authorized resume.
