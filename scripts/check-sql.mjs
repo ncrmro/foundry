@@ -13,6 +13,59 @@ import path from "node:path";
 const SQL_DIR = "docs/runbooks/duckdb/evals";
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "foundry-sql-check-"));
 const sampleLabels = path.join(tmp, "human_labels.jsonl");
+const sampleSquashPolicy = path.join(tmp, "squash_policy.jsonl");
+const sampleCommitHistory = path.join(tmp, "commit_history.jsonl");
+fs.writeFileSync(
+  sampleSquashPolicy,
+  [
+    // Older drifted capture that must be superseded by later capture on same UTC day
+    JSON.stringify({
+      org: "org",
+      repo: "org/app",
+      enrolled: true,
+      profile: "auto-merge",
+      default_merge_style: "merge",
+      allow_squash_merge: true,
+      allow_merge_commits: true,
+      allow_fast_forward_only_merge: false,
+      default_delete_branch_after_merge: false,
+      captured: "2026-12-29T20:00:00Z",
+    }),
+    JSON.stringify({
+      org: "org",
+      repo: "org/app",
+      enrolled: true,
+      profile: "auto-merge",
+      default_merge_style: "squash",
+      allow_squash_merge: true,
+      allow_merge_commits: false,
+      allow_fast_forward_only_merge: true,
+      default_delete_branch_after_merge: true,
+      captured: "2026-12-29T22:28:57Z",
+    }),
+    JSON.stringify({
+      org: "org",
+      repo: "org/lib",
+      enrolled: true,
+      profile: "strict",
+      default_merge_style: "squash",
+      allow_squash_merge: true,
+      allow_merge_commits: false,
+      allow_fast_forward_only_merge: false,
+      default_delete_branch_after_merge: true,
+      captured: "2026-12-29T22:28:57Z",
+    }),
+  ].join("\n") + "\n"
+);
+fs.writeFileSync(
+  sampleCommitHistory,
+  [
+    JSON.stringify({ org: "org", repo: "org/app", sha: "aaa1111", parent_count: 1, committed_at: "2026-12-29T21:00:00Z", captured: "2026-12-29T22:28:57Z" }),
+    JSON.stringify({ org: "org", repo: "org/app", sha: "bbb2222", parent_count: 2, committed_at: "2026-12-29T21:30:00Z", captured: "2026-12-29T22:28:57Z" }),
+    JSON.stringify({ org: "org", repo: "org/lib", sha: "ccc3333", parent_count: 1, committed_at: "2026-12-29T21:45:00Z", captured: "2026-12-29T22:28:57Z" }),
+    JSON.stringify({ org: "org", repo: "org/lib", sha: "ddd4444", parent_count: 1, committed_at: "2026-12-29T22:00:00Z", captured: "2026-12-29T22:28:57Z" }),
+  ].join("\n") + "\n"
+);
 fs.writeFileSync(
   sampleLabels,
   [
@@ -273,6 +326,22 @@ SELECT
   COUNT(*) AS rows,
   COUNT(*) FILTER (WHERE canonical_matches_self) AS canonical_ok
 FROM website_audit_pages('examples/atif/*.atif.json');
+
+SELECT
+  'factory_squash_summary' AS check_name,
+  repos_total,
+  repos_squash_compliant,
+  squash_policy_compliance_rate,
+  repos_milestone_ff_ready,
+  sampled_commits,
+  merge_commits,
+  linear_history_rate
+FROM factory_squash_summary(
+  '${sampleSquashPolicy}',
+  '${sampleCommitHistory}',
+  TIMESTAMPTZ '2026-12-29 00:00:00+00',
+  TIMESTAMPTZ '2026-12-30 00:00:00+00'
+);
 `;
 
 try {
@@ -348,6 +417,14 @@ try {
   assert.equal(byName.website_audit_runs.max_lh_seo, 100);
   assert.equal(byName.website_audit_pages.rows, 2);
   assert.equal(byName.website_audit_pages.canonical_ok, 2);
+
+  assert.equal(byName.factory_squash_summary.repos_total, 2);
+  assert.equal(byName.factory_squash_summary.repos_squash_compliant, 2);
+  assert.equal(byName.factory_squash_summary.squash_policy_compliance_rate, 1);
+  assert.equal(byName.factory_squash_summary.repos_milestone_ff_ready, 1);
+  assert.equal(byName.factory_squash_summary.sampled_commits, 4);
+  assert.equal(byName.factory_squash_summary.merge_commits, 1);
+  assert.equal(byName.factory_squash_summary.linear_history_rate, 0.75);
 
   console.log(JSON.stringify({ status: "ok", sqlDir: SQL_DIR, checks: rows }, null, 2));
 } finally {

@@ -53,3 +53,92 @@ CREATE OR REPLACE MACRO factory_reviewers(files, window_start, window_end) AS TA
   FROM factory_events(files)
   WHERE kind='review' AND "at">=window_start AND "at"<window_end GROUP BY ALL
 );
+
+-- FR-026 squash-default repository merge policy snapshot.
+-- Atomic grain: one row per (date_utc, repo), deduplicated to latest UTC capture per day.
+-- Conformed dimensions: dim_date (date_utc), dim_org (org), dim_repo (repo).
+CREATE OR REPLACE MACRO factory_squash_policy(files) AS TABLE (
+  SELECT
+    CAST(date_trunc('day', captured AT TIME ZONE 'UTC') AS DATE) AS date_utc,
+    coalesce(org, split_part(repo, '/', 1)) AS org,
+    repo,
+    coalesce(enrolled, false) AS enrolled,
+    coalesce(profile, 'unenrolled') AS profile,
+    default_merge_style,
+    coalesce(allow_squash_merge, false) AS allow_squash_merge,
+    coalesce(allow_merge_commits, true) AS allow_merge_commits,
+    coalesce(allow_fast_forward_only_merge, false) AS allow_fast_forward_only_merge,
+    coalesce(default_delete_branch_after_merge, false) AS default_delete_branch_after_merge,
+    (coalesce(allow_squash_merge, false)
+      AND default_merge_style = 'squash'
+      AND NOT coalesce(allow_merge_commits, true)) AS squash_compliant,
+    (coalesce(allow_squash_merge, false)
+      AND default_merge_style = 'squash'
+      AND NOT coalesce(allow_merge_commits, true)
+      AND coalesce(allow_fast_forward_only_merge, false)) AS milestone_ff_ready,
+    captured
+  FROM read_json(files, format='newline_delimited', filename=true, columns={
+    org:'VARCHAR', repo:'VARCHAR', enrolled:'BOOLEAN', profile:'VARCHAR',
+    default_merge_style:'VARCHAR', allow_squash_merge:'BOOLEAN', allow_merge_commits:'BOOLEAN',
+    allow_fast_forward_only_merge:'BOOLEAN', default_delete_branch_after_merge:'BOOLEAN',
+    captured:'TIMESTAMPTZ'
+  })
+  WHERE repo IS NOT NULL AND captured IS NOT NULL
+  QUALIFY row_number() OVER (
+    PARTITION BY repo, CAST(date_trunc('day', captured AT TIME ZONE 'UTC') AS DATE)
+    ORDER BY captured DESC, filename DESC
+  ) = 1
+);
+
+-- FR-026 linear main-branch commit history rate over UTC half-open [window_start, window_end).
+-- Atomic input grain: one row per (repo, sha) deduplicated by latest capture.
+CREATE OR REPLACE MACRO factory_linear_history(files, window_start, window_end) AS TABLE (
+  WITH dedup AS (
+    SELECT
+      coalesce(org, split_part(repo, '/', 1)) AS org,
+      repo,
+      sha,
+      parent_count,
+      committed_at
+    FROM read_json(files, format='newline_delimited', filename=true, columns={
+      org:'VARCHAR', repo:'VARCHAR', sha:'VARCHAR', parent_count:'INTEGER',
+      committed_at:'TIMESTAMPTZ', captured:'TIMESTAMPTZ'
+    })
+    WHERE repo IS NOT NULL AND sha IS NOT NULL AND committed_at IS NOT NULL
+    QUALIFY row_number() OVER (PARTITION BY repo, sha ORDER BY captured DESC NULLS LAST, filename DESC) = 1
+  )
+  SELECT
+    org,
+    repo,
+    count(*) AS sampled_commits,
+    count(*) FILTER (WHERE parent_count > 1) AS merge_commits,
+    count(*) FILTER (WHERE parent_count <= 1) AS linear_commits,
+    1.0 - (count(*) FILTER (WHERE parent_count > 1))::DOUBLE / nullif(count(*), 0) AS linear_history_rate
+  FROM dedup
+  WHERE committed_at >= window_start AND committed_at < window_end
+  GROUP BY org, repo
+);
+
+-- KS Foundry Product KPI rollup by (org, enrolled) combining policy compliance and linear history.
+CREATE OR REPLACE MACRO factory_squash_summary(policy_files, commit_files, window_start, window_end) AS TABLE (
+  WITH latest_policy AS (
+    SELECT * FROM factory_squash_policy(policy_files)
+    QUALIFY row_number() OVER (PARTITION BY repo ORDER BY date_utc DESC, captured DESC) = 1
+  ),
+  history AS (
+    SELECT * FROM factory_linear_history(commit_files, window_start, window_end)
+  )
+  SELECT
+    p.org,
+    p.enrolled,
+    count(*) AS repos_total,
+    count(*) FILTER (WHERE p.squash_compliant) AS repos_squash_compliant,
+    (count(*) FILTER (WHERE p.squash_compliant))::DOUBLE / nullif(count(*), 0) AS squash_policy_compliance_rate,
+    count(*) FILTER (WHERE p.milestone_ff_ready) AS repos_milestone_ff_ready,
+    CAST(coalesce(sum(h.sampled_commits), 0) AS BIGINT) AS sampled_commits,
+    CAST(coalesce(sum(h.merge_commits), 0) AS BIGINT) AS merge_commits,
+    1.0 - coalesce(sum(h.merge_commits), 0)::DOUBLE / nullif(sum(h.sampled_commits), 0) AS linear_history_rate
+  FROM latest_policy p
+  LEFT JOIN history h ON h.repo = p.repo
+  GROUP BY p.org, p.enrolled
+);
