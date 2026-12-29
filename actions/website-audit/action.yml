@@ -90,6 +90,34 @@ inputs:
     description: "Optional release identifier or git SHA for ATIF and longitudinal attribution."
     required: false
     default: ""
+  expected_release_id:
+    description: "Optional expected release_id or commit_sha that /version.json MUST match (fails closed on mismatch)."
+    required: false
+    default: ""
+  vantage:
+    description: "Vantage identifier for multi-vantage verification (defaults to FOUNDRY_VANTAGE / KS_VANTAGE / short hostname)."
+    required: false
+    default: ""
+  vantage_host:
+    description: "Hostname of the vantage runner (defaults to os.hostname())."
+    required: false
+    default: ""
+  org:
+    description: "Organization label for emitted Prometheus metrics (defaults to repository owner)."
+    required: false
+    default: ""
+  site:
+    description: "Site label for emitted Prometheus metrics (defaults to target URL host)."
+    required: false
+    default: ""
+  env:
+    description: "Environment label for emitted Prometheus metrics (e.g., 'prod' or 'preview')."
+    required: false
+    default: ""
+  emit_prom_metrics:
+    description: "Emit Prometheus exposition file metrics.prom into out_dir (true/false)."
+    required: false
+    default: "true"
   pr_number:
     description: "Optional PR number recorded in ATIF metadata."
     required: false
@@ -103,6 +131,12 @@ outputs:
   passed:
     description: "Whether all enabled audit gates passed ('true' or 'false')"
     value: ${{ steps.audit.outputs.passed }}
+  vantage:
+    description: "Resolved vantage label for this audit run (e.g., 'vantage-a' or 'local')"
+    value: ${{ steps.audit.outputs.vantage }}
+  detected_release_id:
+    description: "Observed release_id from /version.json (or empty if absent)"
+    value: ${{ steps.audit.outputs.detected_release_id }}
   out_dir:
     description: "Directory containing uncompressed audit evidence artifacts"
     value: ${{ steps.audit.outputs.out_dir }}
@@ -112,6 +146,9 @@ outputs:
   discovery_path:
     description: "Path to emitted discovery-audit.json"
     value: ${{ steps.audit.outputs.discovery_path }}
+  prom_metrics_path:
+    description: "Path to emitted Prometheus exposition file metrics.prom (empty if disabled)"
+    value: ${{ steps.audit.outputs.prom_metrics_path }}
   har_path:
     description: "Path to emitted minimal uncompressed network.har (empty if Playwright skipped)"
     value: ${{ steps.audit.outputs.har_path }}
@@ -171,6 +208,13 @@ runs:
         INPUT_REQUIRE_CANONICAL: ${{ inputs.require_canonical }}
         INPUT_REQUIRE_DISCOVERY_FILES: ${{ inputs.require_discovery_files }}
         INPUT_RELEASE_ID: ${{ inputs.release_id || github.sha }}
+        INPUT_EXPECTED_RELEASE_ID: ${{ inputs.expected_release_id }}
+        INPUT_VANTAGE: ${{ inputs.vantage }}
+        INPUT_VANTAGE_HOST: ${{ inputs.vantage_host }}
+        INPUT_ORG: ${{ inputs.org }}
+        INPUT_SITE: ${{ inputs.site }}
+        INPUT_ENV: ${{ inputs.env }}
+        INPUT_EMIT_PROM_METRICS: ${{ inputs.emit_prom_metrics }}
         INPUT_PR_NUMBER: ${{ inputs.pr_number }}
         INPUT_DRY_RUN: ${{ inputs.dry_run }}
       run: |

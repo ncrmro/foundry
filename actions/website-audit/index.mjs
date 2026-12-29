@@ -71,6 +71,95 @@ function parseIntSafe(v, fallback) {
 }
 
 /**
+ * Resolve a host-agnostic vantage label from explicit input, env, or hostname.
+ * @param {string | undefined} rawVantage
+ * @param {string} [hostname]
+ */
+export function resolveVantage(rawVantage, hostname = os.hostname()) {
+  const explicit = String(rawVantage ?? "").trim().toLowerCase();
+  if (explicit) return explicit;
+  const host = String(hostname || "").trim().toLowerCase().split(".")[0];
+  return host || "local";
+}
+
+/** @param {string} s */
+function escapePromLabel(s) {
+  return String(s ?? "")
+    .replaceAll("\\", "\\\\")
+    .replaceAll('"', '\\"')
+    .replaceAll("\n", "\\n");
+}
+
+/**
+ * Format Prometheus text exposition lines for Grafana's `workerd-web-releases` dashboard.
+ * @param {{
+ *   org: string,
+ *   site: string,
+ *   env: string,
+ *   vantage: string,
+ *   route?: string,
+ *   discovery: Record<string, any>,
+ *   lighthouseSummary?: Record<string, any> | null,
+ *   releaseMatch: boolean | null,
+ * }} params
+ */
+export function formatPrometheusMetrics({
+  org,
+  site,
+  env,
+  vantage,
+  route = "/",
+  discovery,
+  lighthouseSummary = null,
+  releaseMatch = null,
+}) {
+  const ep = discovery?.endpoints ?? {};
+  const pages = Array.isArray(discovery?.pages) ? discovery.pages : [];
+  const brokenPages = pages.filter((p) => p.http_status >= 400 || p.http_status === 0 || p.redirect_loop).length;
+  const sitemapPass = Boolean(ep.sitemap_xml?.ok && ep.sitemap_xml?.complete === true);
+  const baseLabels = `org="${escapePromLabel(org)}",site="${escapePromLabel(site)}",env="${escapePromLabel(env)}",vantage="${escapePromLabel(vantage)}"`;
+  const lines = [
+    "# HELP web_surface_audit_check_status Per-vantage website surface audit check status (1 = pass, 0 = fail).",
+    "# TYPE web_surface_audit_check_status gauge",
+    `web_surface_audit_check_status{${baseLabels},check="robots_txt"} ${ep.robots_txt?.ok ? 1 : 0}`,
+    `web_surface_audit_check_status{${baseLabels},check="sitemap_xml"} ${sitemapPass ? 1 : 0}`,
+    `web_surface_audit_check_status{${baseLabels},check="version_json"} ${ep.version_json?.ok ? 1 : 0}`,
+    `web_surface_audit_check_status{${baseLabels},check="pages_ok"} ${pages.length > 0 && brokenPages === 0 ? 1 : 0}`,
+    `web_surface_audit_check_status{${baseLabels},check="sitemap_lastmod"} ${sitemapPass && (ep.sitemap_xml?.lastmod_coverage_pct ?? 0) >= 100 ? 1 : 0}`,
+  ];
+
+  if (releaseMatch !== null) {
+    lines.push(
+      "# HELP web_release_version_match Whether live /version.json matched expected release SHA from this vantage (1 = match, 0 = mismatch).",
+      "# TYPE web_release_version_match gauge",
+      `web_release_version_match{${baseLabels}} ${releaseMatch ? 1 : 0}`,
+    );
+  }
+
+  if (lighthouseSummary && typeof lighthouseSummary === "object") {
+    lines.push(
+      "# HELP web_lighthouse_score Lighthouse category score (0-100) from this vantage.",
+      "# TYPE web_lighthouse_score gauge",
+    );
+    const categories = [
+      ["performance", lighthouseSummary.performance],
+      ["accessibility", lighthouseSummary.accessibility],
+      ["best-practices", lighthouseSummary.best_practices],
+      ["seo", lighthouseSummary.seo],
+    ];
+    for (const [category, val] of categories) {
+      if (typeof val === "number" && Number.isFinite(val)) {
+        lines.push(
+          `web_lighthouse_score{${baseLabels},route="${escapePromLabel(route)}",category="${category}"} ${val}`,
+        );
+      }
+    }
+  }
+
+  return `${lines.join("\n")}\n`;
+}
+
+/**
  * Validate calendar date in ISO-8601 string (rejecting V8 rollovers like 2026-02-31).
  * @param {string | null | undefined} val
  */
@@ -246,55 +335,273 @@ export function isPathAllowedByRobots(pathname, rules) {
 }
 
 /**
- * Decode XML character entities safely (decoding `&amp;` last to prevent double-unescaping).
+ * Validate XML 1.0 Char code point ranges.
+ * @param {number} cp
+ */
+function isValidXmlCodePoint(cp) {
+  return (
+    cp === 0x9 ||
+    cp === 0xa ||
+    cp === 0xd ||
+    (cp >= 0x20 && cp <= 0xd7ff) ||
+    (cp >= 0xe000 && cp <= 0xfffd) ||
+    (cp >= 0x10000 && cp <= 0x10ffff)
+  );
+}
+
+/**
+ * Decode XML 1.0 predefined entities and decimal/hex character references in a single pass.
+ * Returns `null` when the input contains an unescaped `&`, unknown entity, or invalid code point.
+ * @param {string} raw
+ * @returns {string | null}
+ */
+function decodeXmlStrict(raw) {
+  const s = String(raw ?? "");
+  let out = "";
+  let i = 0;
+  while (i < s.length) {
+    const amp = s.indexOf("&", i);
+    if (amp === -1) {
+      out += s.slice(i);
+      break;
+    }
+    out += s.slice(i, amp);
+    const semi = s.indexOf(";", amp + 1);
+    if (semi === -1) return null;
+    const ref = s.slice(amp + 1, semi);
+    if (ref === "amp") out += "&";
+    else if (ref === "lt") out += "<";
+    else if (ref === "gt") out += ">";
+    else if (ref === "quot") out += '"';
+    else if (ref === "apos") out += "'";
+    else if (/^#[0-9]+$/.test(ref)) {
+      const cp = Number.parseInt(ref.slice(1), 10);
+      if (!Number.isSafeInteger(cp) || !isValidXmlCodePoint(cp)) return null;
+      out += String.fromCodePoint(cp);
+    } else if (/^#x[0-9A-Fa-f]+$/.test(ref)) {
+      const cp = Number.parseInt(ref.slice(2), 16);
+      if (!Number.isSafeInteger(cp) || !isValidXmlCodePoint(cp)) return null;
+      out += String.fromCodePoint(cp);
+    } else {
+      return null;
+    }
+    i = semi + 1;
+  }
+  return out;
+}
+
+/**
+ * Decode XML character entities and numeric character references in a single pass.
  * @param {string} s
  */
 function decodeXml(s) {
   return String(s ?? "")
-    .replaceAll("&lt;", "<")
-    .replaceAll("&gt;", ">")
-    .replaceAll("&quot;", '"')
-    .replaceAll("&apos;", "'")
-    .replaceAll("&amp;", "&")
+    .replace(/&(?:amp|lt|gt|quot|apos|#[0-9]+|#x[0-9A-Fa-f]+);/g, (m) => {
+      const decoded = decodeXmlStrict(m);
+      return decoded === null ? m : decoded;
+    })
     .trim();
 }
 
 /**
- * Parse XML `<urlset>` or `<sitemapindex>`.
+ * Parse and validate XML `<urlset>` or `<sitemapindex>` strictly.
+ * Rejects truncated/unclosed XML, mismatched tags, stray root content, and
+ * `<url>`/`<sitemap>` entries lacking a non-empty direct `<loc>` element.
+ * Extracts `<loc>` and `<lastmod>` directly from parsed tokens (ignoring comments).
  * @param {string} xml
  */
 export function parseSitemapXml(xml) {
-  const src = String(xml ?? "").trim();
-  const isSitemapIndex = /<sitemapindex[\s>]/i.test(src);
-  const isUrlset = /<urlset[\s>]/i.test(src);
+  const invalid = () => ({
+    valid: false,
+    kind: "invalid",
+    /** @type {Array<{ loc: string, lastmod: string | null, valid_lastmod: boolean }>} */
+    urls: [],
+    /** @type {string[]} */
+    childSitemaps: [],
+  });
 
+  const src = String(xml ?? "").trim();
+  if (!src) return invalid();
+
+  const len = src.length;
+  let i = 0;
+  /** @type {string[]} */
+  const stack = [];
+  /** @type {string | null} */
+  let rootName = null;
+  let rootPrefix = "";
+  let rootClosed = false;
   /** @type {Array<{ loc: string, lastmod: string | null, valid_lastmod: boolean }>} */
   const urls = [];
   /** @type {string[]} */
   const childSitemaps = [];
+  /** @type {{ locs: string[], lastmod: string | null } | null} */
+  let activeEntry = null;
+  /** @type {{ kind: "loc" | "lastmod", parts: string[] } | null} */
+  let activeField = null;
 
-  if (isSitemapIndex) {
-    for (const m of src.matchAll(/<sitemap\b[^>]*>([\s\S]*?)<\/sitemap>/gi)) {
-      const block = m[1];
-      const locMatch = block.match(/<loc\b[^>]*>([\s\S]*?)<\/loc>/i);
-      if (locMatch) childSitemaps.push(decodeXml(locMatch[1]));
+  const splitTag = (/** @type {string} */ tag) => {
+    const colon = tag.indexOf(":");
+    if (colon >= 0) {
+      return { prefix: tag.slice(0, colon), local: tag.slice(colon + 1).toLowerCase() };
     }
-  } else if (isUrlset) {
-    for (const m of src.matchAll(/<url\b[^>]*>([\s\S]*?)<\/url>/gi)) {
-      const block = m[1];
-      const locMatch = block.match(/<loc\b[^>]*>([\s\S]*?)<\/loc>/i);
-      if (!locMatch) continue;
-      const loc = decodeXml(locMatch[1]);
-      const lastmodMatch = block.match(/<lastmod\b[^>]*>([\s\S]*?)<\/lastmod>/i);
-      const lastmod = lastmodMatch ? decodeXml(lastmodMatch[1]) : null;
-      const validLastmod = isValidIsoDate(lastmod);
-      urls.push({ loc, lastmod, valid_lastmod: validLastmod });
+    return { prefix: "", local: tag.toLowerCase() };
+  };
+
+  while (i < len) {
+    const ch = src[i];
+    if (ch !== "<") {
+      const nextLt = src.indexOf("<", i);
+      const textChunk = nextLt === -1 ? src.slice(i) : src.slice(i, nextLt);
+      // Reject stray non-whitespace outside the root element or directly under the root element.
+      if ((stack.length === 0 || stack.length === 1) && textChunk.trim().length > 0) {
+        return invalid();
+      }
+      if (activeField && stack.length === 3) {
+        const decoded = decodeXmlStrict(textChunk);
+        if (decoded === null) return invalid();
+        activeField.parts.push(decoded);
+      }
+      i = nextLt === -1 ? len : nextLt;
+      continue;
     }
+
+    // Comment <!-- ... --> (ignored for element/text extraction)
+    if (src.startsWith("<!--", i)) {
+      const end = src.indexOf("-->", i + 4);
+      if (end === -1) return invalid();
+      i = end + 3;
+      continue;
+    }
+
+    // CDATA <![CDATA[ ... ]]>
+    if (src.startsWith("<![CDATA[", i)) {
+      if (stack.length < 2) return invalid();
+      const end = src.indexOf("]]>", i + 9);
+      if (end === -1) return invalid();
+      if (activeField && stack.length === 3) {
+        activeField.parts.push(src.slice(i + 9, end));
+      }
+      i = end + 3;
+      continue;
+    }
+
+    // Processing instruction <? ... ?>
+    if (src.startsWith("<?", i)) {
+      const end = src.indexOf("?>", i + 2);
+      if (end === -1) return invalid();
+      i = end + 2;
+      continue;
+    }
+
+    // Disallow DOCTYPE or unknown <! constructs in sitemaps
+    if (src.startsWith("<!", i)) return invalid();
+
+    // Closing tag </name>
+    if (src.startsWith("</", i)) {
+      const end = src.indexOf(">", i + 2);
+      if (end === -1) return invalid();
+      const closeName = src.slice(i + 2, end).trim();
+      if (!/^[A-Za-z_][\w:.-]*$/.test(closeName)) return invalid();
+      if (stack.length === 0 || stack[stack.length - 1] !== closeName) return invalid();
+
+      if (stack.length === 3 && activeField && activeEntry) {
+        const value = activeField.parts.join("").trim();
+        if (activeField.kind === "loc") {
+          activeEntry.locs.push(value);
+        } else if (activeField.kind === "lastmod" && activeEntry.lastmod === null) {
+          activeEntry.lastmod = value || null;
+        }
+        activeField = null;
+      } else if (stack.length === 2 && activeEntry) {
+        if (activeEntry.locs.length !== 1 || !activeEntry.locs[0]) return invalid();
+        const loc = activeEntry.locs[0];
+        if (rootName === "sitemapindex") {
+          childSitemaps.push(loc);
+        } else {
+          const lastmod = activeEntry.lastmod;
+          urls.push({ loc, lastmod, valid_lastmod: isValidIsoDate(lastmod) });
+        }
+        activeEntry = null;
+      }
+
+      stack.pop();
+      if (stack.length === 0) rootClosed = true;
+      i = end + 1;
+      continue;
+    }
+
+    // Opening or self-closing tag: scan to closing `>` respecting quoted attribute values
+    if (rootClosed) return invalid();
+    let j = i + 1;
+    let quote = "";
+    while (j < len) {
+      const c = src[j];
+      if (quote) {
+        if (c === quote) quote = "";
+      } else if (c === '"' || c === "'") {
+        quote = c;
+      } else if (c === "<") {
+        return invalid();
+      } else if (c === ">") {
+        break;
+      }
+      j += 1;
+    }
+    if (j >= len || quote) return invalid();
+
+    const tagContent = src.slice(i + 1, j).trim();
+    const selfClosing = tagContent.endsWith("/");
+    const cleanContent = selfClosing ? tagContent.slice(0, -1).trim() : tagContent;
+    const nameMatch = cleanContent.match(/^([A-Za-z_][\w:.-]*)(?:\s|$)/);
+    if (!nameMatch) return invalid();
+    const tagName = nameMatch[1];
+    const { prefix, local } = splitTag(tagName);
+
+    if (stack.length === 0) {
+      if (rootName !== null) return invalid();
+      if (local !== "urlset" && local !== "sitemapindex") return invalid();
+      rootName = local;
+      rootPrefix = prefix;
+      if (selfClosing) {
+        rootClosed = true;
+      } else {
+        stack.push(tagName);
+      }
+    } else {
+      if (stack.length === 1) {
+        const expectedChild = rootName === "sitemapindex" ? "sitemap" : "url";
+        if (prefix !== rootPrefix || local !== expectedChild || selfClosing) {
+          return invalid();
+        }
+        activeEntry = { locs: [], lastmod: null };
+      } else if (stack.length === 2 && activeEntry && prefix === rootPrefix) {
+        if (local === "loc") {
+          if (selfClosing) return invalid();
+          activeField = { kind: "loc", parts: [] };
+        } else if (local === "lastmod") {
+          if (!selfClosing) {
+            activeField = { kind: "lastmod", parts: [] };
+          }
+        }
+      } else if (activeField && stack.length >= 3) {
+        // Reject nested elements inside <loc> or <lastmod>
+        return invalid();
+      }
+
+      if (!selfClosing) {
+        stack.push(tagName);
+      }
+    }
+
+    i = j + 1;
   }
 
+  if (stack.length !== 0 || !rootClosed || !rootName) return invalid();
+
   return {
-    valid: isSitemapIndex || isUrlset,
-    kind: isSitemapIndex ? "sitemapindex" : isUrlset ? "urlset" : "invalid",
+    valid: true,
+    kind: rootName,
     urls,
     childSitemaps,
   };
@@ -509,13 +816,15 @@ export function parseHtmlMetadata(html, pageUrl, xRobotsTag = "", basePathNoSlas
 }
 
 /**
- * Fetch a URL manually tracking redirect hops, loop detection, scheme validation, and TTFB.
+ * Fetch a URL manually tracking redirect hops, loop detection, scheme validation,
+ * optional per-hop origin enforcement, and TTFB.
  * @param {string} url
- * @param {{ fetchImpl?: typeof fetch, timeoutMs?: number }} [opts]
+ * @param {{ fetchImpl?: typeof fetch, timeoutMs?: number, allowedOrigin?: string }} [opts]
  */
 async function fetchWithTiming(url, opts = {}) {
   const fetchImpl = opts.fetchImpl ?? fetch;
   const timeoutMs = opts.timeoutMs ?? 15_000;
+  const allowedOrigin = opts.allowedOrigin ? opts.allowedOrigin.toLowerCase() : null;
   let current = url;
   let redirects = 0;
   const maxRedirects = 5;
@@ -530,6 +839,20 @@ async function fetchWithTiming(url, opts = {}) {
         finalUrl: current,
         redirectCount: redirects,
         redirectLoop: true,
+        crossOriginRedirect: false,
+        ttfbMs: Math.round(performance.now() - started),
+        contentType: "",
+        xRobotsTag: "",
+        text: "",
+      };
+    }
+    if (allowedOrigin && parsedCur.origin.toLowerCase() !== allowedOrigin) {
+      return {
+        status: 0,
+        finalUrl: current,
+        redirectCount: redirects,
+        redirectLoop: false,
+        crossOriginRedirect: true,
         ttfbMs: Math.round(performance.now() - started),
         contentType: "",
         xRobotsTag: "",
@@ -556,6 +879,20 @@ async function fetchWithTiming(url, opts = {}) {
           finalUrl: nextUrl.toString(),
           redirectCount: redirects + 1,
           redirectLoop: true,
+          crossOriginRedirect: false,
+          ttfbMs,
+          contentType: "",
+          xRobotsTag: "",
+          text: "",
+        };
+      }
+      if (allowedOrigin && nextUrl.origin.toLowerCase() !== allowedOrigin) {
+        return {
+          status: 0,
+          finalUrl: nextUrl.toString(),
+          redirectCount: redirects + 1,
+          redirectLoop: false,
+          crossOriginRedirect: true,
           ttfbMs,
           contentType: "",
           xRobotsTag: "",
@@ -569,6 +906,7 @@ async function fetchWithTiming(url, opts = {}) {
           finalUrl: nextStr,
           redirectCount: redirects + 1,
           redirectLoop: true,
+          crossOriginRedirect: false,
           ttfbMs,
           contentType: res.headers.get("content-type") ?? "",
           xRobotsTag: res.headers.get("x-robots-tag") ?? "",
@@ -587,6 +925,7 @@ async function fetchWithTiming(url, opts = {}) {
       finalUrl: current,
       redirectCount: redirects,
       redirectLoop: false,
+      crossOriginRedirect: false,
       ttfbMs,
       contentType: res.headers.get("content-type") ?? "",
       xRobotsTag: res.headers.get("x-robots-tag") ?? "",
@@ -1075,9 +1414,9 @@ export function resolveChromiumBin(pw) {
 
 /**
  * Run Lighthouse against targetUrl and write uncompressed JSON + summary + HTML.
- * @param {{ targetUrl: string, outDir: string, mode: "auto" | "required" | "skip" | string }} opts
+ * @param {{ targetUrl: string, outDir: string, mode: "auto" | "required" | "skip" | string, vantage?: string, vantageHost?: string }} opts
  */
-async function runLighthouseAudit({ targetUrl, outDir, mode }) {
+async function runLighthouseAudit({ targetUrl, outDir, mode, vantage = "", vantageHost = os.hostname() }) {
   if (mode === "skip") {
     return { status: "skipped", report_json_path: "", summary: null };
   }
@@ -1170,6 +1509,8 @@ async function runLighthouseAudit({ targetUrl, outDir, mode }) {
     const score = (c) => Math.round(((lhr.categories[c]?.score ?? 0)) * 100);
     const summary = {
       url: targetUrl,
+      vantage: vantage || null,
+      vantage_host: vantageHost || os.hostname(),
       performance: score("performance"),
       accessibility: score("accessibility"),
       best_practices: score("best-practices"),
@@ -1228,31 +1569,113 @@ export async function runDiscoveryAudit({
   const robotsOk = robotsRes.status === 200 && !robotsRes.redirectLoop;
   const robotsParsed = robotsOk ? parseRobotsTxt(robotsRes.text) : { sitemaps: [], rules: [] };
 
+  const ctxOriginHost = new URL(ctx.origin).hostname.toLowerCase();
+  const isLoopbackHost =
+    ctxOriginHost === "127.0.0.1" ||
+    ctxOriginHost === "localhost" ||
+    ctxOriginHost === "::1" ||
+    ctxOriginHost === "[::1]";
+  const isCrossOriginSitemapRef = (/** @type {string} */ rawUrl, /** @type {string} */ docUrl = ctx.origin) => {
+    if (isLoopbackHost) return false;
+    try {
+      const resolved = new URL(String(rawUrl ?? "").trim(), docUrl);
+      if (resolved.protocol !== "http:" && resolved.protocol !== "https:") return true;
+      return resolved.origin.toLowerCase() !== ctx.origin.toLowerCase();
+    } catch {
+      return true;
+    }
+  };
+  const resolveSitemapRef = (/** @type {string} */ rawUrl, /** @type {string} */ docUrl) => {
+    try {
+      const resolved = new URL(String(rawUrl ?? "").trim(), docUrl);
+      if (resolved.protocol !== "http:" && resolved.protocol !== "https:") {
+        return { url: null, crossOrigin: true };
+      }
+      if (resolved.origin.toLowerCase() === ctx.origin.toLowerCase()) {
+        return { url: resolved.toString(), crossOrigin: false };
+      }
+      if (isLoopbackHost) {
+        const remapped = new URL(`${resolved.pathname}${resolved.search}`, ctx.origin);
+        return { url: remapped.toString(), crossOrigin: false };
+      }
+      return { url: null, crossOrigin: true };
+    } catch {
+      return { url: null, crossOrigin: true };
+    }
+  };
+
   // 2. sitemap.xml (with sitemapindex recursion up to 1 level)
-  const sitemapPath = robotsParsed.sitemaps.length > 0
-    ? resolveTargetUrl(ctx, robotsParsed.sitemaps[0])
-    : endpointUrl("/sitemap.xml");
-  let sitemapRes = await fetchWithTiming(sitemapPath, { fetchImpl });
-  if (sitemapRes.status !== 200 && sitemapPath !== endpointUrl("/sitemap.xml")) {
-    sitemapRes = await fetchWithTiming(endpointUrl("/sitemap.xml"), { fetchImpl });
+  const sitemapAllowedOrigin = isLoopbackHost ? undefined : ctx.origin;
+  const rootSitemapRef =
+    robotsParsed.sitemaps.length > 0
+      ? resolveSitemapRef(robotsParsed.sitemaps[0], robotsRes.finalUrl || endpointUrl("/robots.txt"))
+      : { url: endpointUrl("/sitemap.xml"), crossOrigin: false };
+  let sitemapCrossOrigin = rootSitemapRef.crossOrigin;
+  const sitemapPath = rootSitemapRef.url ?? endpointUrl("/sitemap.xml");
+  let sitemapRes = await fetchWithTiming(sitemapPath, { fetchImpl, allowedOrigin: sitemapAllowedOrigin });
+  let sitemapFallbackUsed = false;
+  if (sitemapRes.crossOriginRedirect || isCrossOriginSitemapRef(sitemapRes.finalUrl)) {
+    sitemapCrossOrigin = true;
   }
-  const sitemapOk = sitemapRes.status === 200 && !sitemapRes.redirectLoop;
+  if (sitemapRes.status !== 200 && sitemapPath !== endpointUrl("/sitemap.xml")) {
+    sitemapFallbackUsed = true;
+    sitemapRes = await fetchWithTiming(endpointUrl("/sitemap.xml"), {
+      fetchImpl,
+      allowedOrigin: sitemapAllowedOrigin,
+    });
+    if (sitemapRes.crossOriginRedirect || isCrossOriginSitemapRef(sitemapRes.finalUrl)) {
+      sitemapCrossOrigin = true;
+    }
+  }
+  const sitemapOk = sitemapRes.status === 200 && !sitemapRes.redirectLoop && !sitemapRes.crossOriginRedirect;
   const sitemapParsed = sitemapOk
     ? parseSitemapXml(sitemapRes.text)
     : { valid: false, kind: "missing", urls: [], childSitemaps: [] };
 
   /** @type {Array<{ loc: string, lastmod: string | null, valid_lastmod: boolean }>} */
   const sitemapEntries = [...sitemapParsed.urls];
+  const maxChildSitemaps = 10;
+  let childSitemapsFailed = 0;
+  let sitemapTruncated = robotsParsed.sitemaps.length > 1;
   if (sitemapParsed.kind === "sitemapindex") {
-    for (const childLoc of sitemapParsed.childSitemaps.slice(0, 10)) {
-      const childUrl = resolveTargetUrl(ctx, childLoc);
-      const childRes = await fetchWithTiming(childUrl, { fetchImpl });
+    if (sitemapParsed.childSitemaps.length > maxChildSitemaps) {
+      sitemapTruncated = true;
+    }
+    const indexDocUrl = sitemapRes.finalUrl || sitemapPath;
+    for (const childLoc of sitemapParsed.childSitemaps.slice(0, maxChildSitemaps)) {
+      const childRef = resolveSitemapRef(childLoc, indexDocUrl);
+      if (childRef.crossOrigin || !childRef.url) {
+        sitemapCrossOrigin = true;
+        childSitemapsFailed += 1;
+        continue;
+      }
+      const childRes = await fetchWithTiming(childRef.url, { fetchImpl, allowedOrigin: sitemapAllowedOrigin });
+      if (childRes.crossOriginRedirect || isCrossOriginSitemapRef(childRes.finalUrl)) {
+        sitemapCrossOrigin = true;
+        childSitemapsFailed += 1;
+        continue;
+      }
       if (childRes.status === 200 && !childRes.redirectLoop) {
         const parsed = parseSitemapXml(childRes.text);
-        sitemapEntries.push(...parsed.urls);
+        if (parsed.valid && parsed.kind === "urlset") {
+          sitemapEntries.push(...parsed.urls);
+        } else {
+          // Invalid XML or unsupported nested <sitemapindex> leaves traversal incomplete
+          childSitemapsFailed += 1;
+        }
+      } else {
+        childSitemapsFailed += 1;
       }
     }
   }
+  const sitemapComplete = Boolean(
+    sitemapOk &&
+    sitemapParsed.valid &&
+    !sitemapTruncated &&
+    !sitemapFallbackUsed &&
+    !sitemapCrossOrigin &&
+    childSitemapsFailed === 0
+  );
 
   const sitemapPathMap = new Map(
     sitemapEntries.map((u) => [stripPreviewBase(u.loc, ctx.basePathNoSlash), u])
@@ -1295,10 +1718,12 @@ export async function runDiscoveryAudit({
       : { valid: false, count: 0, paths: new Set() };
 
   let detectedReleaseId = "";
+  let detectedCommitSha = "";
   if (versionRes.status === 200 && !versionRes.redirectLoop) {
     try {
       const v = JSON.parse(versionRes.text);
-      detectedReleaseId = String(v.release_id ?? v.git_sha ?? v.sha ?? v.version ?? "").trim();
+      detectedReleaseId = String(v.release_id ?? v.git_sha ?? v.commit_sha ?? v.sha ?? v.version ?? "").trim();
+      detectedCommitSha = String(v.commit_sha ?? v.git_sha ?? v.sha ?? "").trim();
     } catch {
       // ignore non-JSON version.json
     }
@@ -1380,9 +1805,14 @@ export async function runDiscoveryAudit({
       },
       sitemap_xml: {
         status: sitemapRes.status,
-        ok: sitemapOk && sitemapParsed.valid && sitemapEntries.length > 0,
+        ok: sitemapComplete && sitemapEntries.length > 0,
+        complete: sitemapComplete,
+        truncated: sitemapTruncated,
+        fallback_used: sitemapFallbackUsed,
+        child_sitemaps_failed: childSitemapsFailed,
         kind: sitemapParsed.kind,
         url_count: sitemapEntries.length,
+        urls: sitemapEntries.map((u) => u.loc).sort(),
         valid_lastmod_count: validLastmodCount,
         lastmod_coverage_pct: lastmodCoveragePct,
       },
@@ -1405,6 +1835,7 @@ export async function runDiscoveryAudit({
         status: versionRes.status,
         ok: versionRes.status === 200 && !versionRes.redirectLoop && Boolean(detectedReleaseId),
         release_id: detectedReleaseId || null,
+        commit_sha: detectedCommitSha || null,
       },
       custom_files: customFiles,
     },
@@ -1430,6 +1861,9 @@ export async function runDiscoveryAudit({
  *   playwrightResult: Record<string, any>,
  *   lighthouseResult: Record<string, any>,
  *   testSuiteResult?: Record<string, any>,
+ *   vantage?: string,
+ *   vantageHost?: string,
+ *   releaseVerification?: Record<string, any> | null,
  * }} params
  */
 export function buildWebsiteAuditAtif(params) {
@@ -1450,6 +1884,9 @@ export function buildWebsiteAuditAtif(params) {
     playwrightResult,
     lighthouseResult,
     testSuiteResult = { status: "skipped", exit_code: null, timed_out: false, duration_ms: 0 },
+    vantage = "",
+    vantageHost = os.hostname(),
+    releaseVerification = null,
   } = params;
 
   const pages = Array.isArray(discovery?.pages) ? discovery.pages : [];
@@ -1515,10 +1952,13 @@ export function buildWebsiteAuditAtif(params) {
       },
       website_audit: {
         audited_at: now,
+        vantage: vantage || null,
+        vantage_host: vantageHost || null,
         target_type: targetType,
         target_url: targetUrl,
         dry_run: dryRun,
         release_id: releaseId || discovery?.detected_release_id || null,
+        release_verification: releaseVerification,
         endpoints: discovery?.endpoints ?? {},
         page_summary: {
           crawled_pages: pages.length,
@@ -1559,6 +1999,14 @@ export async function runWebsiteAudit(opts) {
   const dryRun = parseBool(opts.dryRun, false);
   const outDir = path.resolve(opts.outDir || "dist-audit");
   fs.mkdirSync(outDir, { recursive: true });
+  const vantageHost = String(opts.vantageHost || os.hostname()).trim() || "unknown";
+  const vantage = resolveVantage(opts.vantage, vantageHost);
+  const expectedReleaseId = String(opts.expectedReleaseId || "").trim();
+  const repoSlug = opts.repo || process.env.GITHUB_REPOSITORY || "example-org/website";
+  const defaultOrg = repoSlug.includes("/") ? repoSlug.split("/")[0] : "unknown";
+  const metricOrg = String(opts.org || defaultOrg).trim() || defaultOrg;
+  const metricEnv = String(opts.env || (opts.targetUrl ? "prod" : "preview")).trim() || "prod";
+  const emitPromMetrics = parseBool(opts.emitPromMetrics, true);
 
   const routes = String(opts.routes || "/")
     .split(",")
@@ -1621,7 +2069,7 @@ export async function runWebsiteAudit(opts) {
       detected_release_id: opts.releaseId || "dry-run-0000000",
       endpoints: {
         robots_txt: { status: 200, ok: true, sitemaps: ["https://preview.example.com/example-org/website/pr/42/sitemap.xml"], wildcard_rules: 0 },
-        sitemap_xml: { status: 200, ok: true, kind: "urlset", url_count: 1, valid_lastmod_count: 1, lastmod_coverage_pct: 100 },
+        sitemap_xml: { status: 200, ok: true, complete: true, truncated: false, child_sitemaps_failed: 0, kind: "urlset", url_count: 1, urls: [resolvedUrl], valid_lastmod_count: 1, lastmod_coverage_pct: 100 },
         rss_xml: { status: 200, ok: true, item_count: 1 },
         llms_txt: { status: 200, ok: true, link_count: 1 },
         index_json: { status: 200, ok: true, item_count: 1 },
@@ -1714,6 +2162,8 @@ export async function runWebsiteAudit(opts) {
         targetUrl: resolvedUrl,
         outDir,
         mode: lhMode,
+        vantage,
+        vantageHost,
       });
 
       if (!dryRun && opts.testCommand) {
@@ -1756,6 +2206,37 @@ export async function runWebsiteAudit(opts) {
   }
   if (requireLastmod && ep.sitemap_xml?.ok && ep.sitemap_xml.lastmod_coverage_pct < 100) {
     discoveryFailures.push(`sitemap.xml lastmod coverage is ${ep.sitemap_xml.lastmod_coverage_pct}% (expected 100%)`);
+  }
+
+  let releaseMatch = null;
+  let releaseVerification = null;
+  if (expectedReleaseId) {
+    const observedReleaseId = String(ep.version_json?.release_id || "").trim();
+    const observedCommitSha = String(ep.version_json?.commit_sha || "").trim();
+    releaseMatch = Boolean(
+      ep.version_json?.ok &&
+      (observedReleaseId === expectedReleaseId || observedCommitSha === expectedReleaseId)
+    );
+    releaseVerification = {
+      status: releaseMatch ? "verified" : "mismatch",
+      expected: expectedReleaseId,
+      observed_release_id: observedReleaseId || null,
+      observed_commit_sha: observedCommitSha || null,
+      matched: releaseMatch,
+    };
+    if (!releaseMatch) {
+      discoveryFailures.push(
+        `/version.json release mismatch from vantage=${vantage}: expected ${expectedReleaseId}, observed release_id=${observedReleaseId || "none"} commit_sha=${observedCommitSha || "none"} (HTTP ${ep.version_json?.status ?? 0})`
+      );
+    }
+  } else {
+    releaseVerification = {
+      status: "unverified",
+      expected: null,
+      observed_release_id: ep.version_json?.release_id || null,
+      observed_commit_sha: ep.version_json?.commit_sha || null,
+      matched: null,
+    };
   }
   for (const p of discovery.pages) {
     if (p.redirect_loop) {
@@ -1817,12 +2298,42 @@ export async function runWebsiteAudit(opts) {
     test_suite: testSuiteResult.status === "failed" ? "failed" : "ok",
   };
 
+  discovery.vantage = vantage;
+  discovery.vantage_host = vantageHost;
+  discovery.release_verification = releaseVerification;
+
   const discoveryPath = path.join(outDir, "discovery-audit.json");
   fs.writeFileSync(discoveryPath, `${JSON.stringify(discovery, null, 2)}\n`);
 
+  const metricSite =
+    String(opts.site || "").trim() ||
+    (() => {
+      try {
+        return new URL(resolvedUrl).host;
+      } catch {
+        return repoSlug.split("/")[1] || "website";
+      }
+    })();
+
+  let promMetricsPath = "";
+  if (emitPromMetrics) {
+    promMetricsPath = path.join(outDir, "metrics.prom");
+    const promText = formatPrometheusMetrics({
+      org: metricOrg,
+      site: metricSite,
+      env: metricEnv,
+      vantage,
+      route: routes[0] || "/",
+      discovery,
+      lighthouseSummary: lh,
+      releaseMatch,
+    });
+    fs.writeFileSync(promMetricsPath, promText);
+  }
+
   const atif = buildWebsiteAuditAtif({
-    sessionId: opts.sessionId || `website-audit-${Date.now()}`,
-    repo: opts.repo || process.env.GITHUB_REPOSITORY || "example-org/website",
+    sessionId: opts.sessionId || `website-audit-${vantage}-${Date.now()}`,
+    repo: repoSlug,
     actor: opts.actor || process.env.GITHUB_ACTOR || "foundry-bot",
     targetType,
     targetUrl: resolvedUrl,
@@ -1836,6 +2347,9 @@ export async function runWebsiteAudit(opts) {
     playwrightResult,
     lighthouseResult,
     testSuiteResult,
+    vantage,
+    vantageHost,
+    releaseVerification,
   });
   const atifPath = path.join(outDir, "atif.json");
   fs.writeFileSync(atifPath, `${JSON.stringify(atif, null, 2)}\n`);
@@ -1843,18 +2357,239 @@ export async function runWebsiteAudit(opts) {
   return {
     passed,
     failures,
+    vantage,
+    vantageHost,
     outDir,
     atifPath,
     discoveryPath,
+    promMetricsPath,
     harPath: playwrightResult.har_path || "",
     lighthouseJsonPath: lighthouseResult.report_json_path || "",
     screenshotFiles: playwrightResult.screenshots || [],
     sitemapUrls: ep.sitemap_xml?.url_count ?? 0,
     lastmodCoveragePct: ep.sitemap_xml?.lastmod_coverage_pct ?? 0,
+    detectedReleaseId: ep.version_json?.release_id || discovery.detected_release_id || "",
+    releaseVerification,
     lighthouseSummary: lh,
     testSuiteResult,
     atif,
     discovery,
+  };
+}
+
+/**
+ * Compare two independent website-audit runs (e.g. edge vs local) across
+ * pages, sitemap completeness, `/version.json` release SHA, and Lighthouse scores.
+ * @param {Record<string, any>} primary
+ * @param {Record<string, any>} secondary
+ * @param {{ maxLighthouseDelta?: number | null }} [opts]
+ */
+export function compareVantageAudits(primary, secondary, opts = {}) {
+  const rawMaxDelta = opts.maxLighthouseDelta;
+  let maxLighthouseDelta = null;
+  if (rawMaxDelta !== undefined && rawMaxDelta !== null && String(rawMaxDelta).trim() !== "") {
+    const parsedDelta = Number(rawMaxDelta);
+    if (!Number.isFinite(parsedDelta) || parsedDelta < 0) {
+      throw new Error(`Invalid maxLighthouseDelta (${rawMaxDelta}): expected a non-negative number.`);
+    }
+    maxLighthouseDelta = parsedDelta;
+  }
+  const extract = (bundle) => {
+    const wa = bundle?.extra?.website_audit ?? bundle?.atif?.extra?.website_audit ?? bundle;
+    const discovery = bundle?.discovery ?? {
+      endpoints: wa?.endpoints ?? {},
+      pages: wa?.pages ?? [],
+    };
+    const lighthouse = wa?.lighthouse ?? bundle?.lighthouseSummary ?? null;
+    const rawPassed =
+      bundle?.extra && Object.prototype.hasOwnProperty.call(bundle.extra, "passed")
+        ? bundle.extra.passed
+        : bundle?.passed;
+    const rawDryRun =
+      wa && Object.prototype.hasOwnProperty.call(wa, "dry_run")
+        ? wa.dry_run
+        : bundle?.extra && Object.prototype.hasOwnProperty.call(bundle.extra, "dry_run")
+          ? bundle.extra.dry_run
+          : bundle?.dry_run;
+    return {
+      session_id: typeof (bundle?.session_id ?? bundle?.atif?.session_id) === "string"
+        ? String(bundle?.session_id ?? bundle?.atif?.session_id).trim()
+        : "",
+      vantage: wa?.vantage ?? bundle?.vantage ?? "unknown",
+      vantage_host: wa?.vantage_host ?? bundle?.vantageHost ?? "unknown",
+      target_url: wa?.target_url ?? discovery?.base_url ?? "",
+      passed: rawPassed === true,
+      live_evidence: rawDryRun === false,
+      dry_run: rawDryRun === true,
+      endpoints: discovery?.endpoints ?? wa?.endpoints ?? {},
+      pages: Array.isArray(discovery?.pages) ? discovery.pages : Array.isArray(wa?.pages) ? wa.pages : [],
+      lighthouse,
+    };
+  };
+
+  const a = extract(primary);
+  const b = extract(secondary);
+  /** @type {string[]} */
+  const mismatches = [];
+
+  if (!a.passed) mismatches.push(`vantage=${a.vantage} audit did not pass (explicit boolean passed=true required)`);
+  if (!b.passed) mismatches.push(`vantage=${b.vantage} audit did not pass (explicit boolean passed=true required)`);
+  if (!a.live_evidence) {
+    mismatches.push(
+      `vantage=${a.vantage} bundle is not live evidence (${a.dry_run ? "dry_run=true" : "explicit dry_run=false provenance required"})`
+    );
+  }
+  if (!b.live_evidence) {
+    mismatches.push(
+      `vantage=${b.vantage} bundle is not live evidence (${b.dry_run ? "dry_run=true" : "explicit dry_run=false provenance required"})`
+    );
+  }
+
+  // 0. Independent vantage and session identity (require non-empty, distinct values on both bundles)
+  if (!a.vantage || a.vantage === "unknown" || !b.vantage || b.vantage === "unknown") {
+    mismatches.push(`independent vantage identity required: primary=${a.vantage || "unknown"} secondary=${b.vantage || "unknown"}`);
+  } else if (a.vantage === b.vantage) {
+    mismatches.push(`duplicate vantage identity (${a.vantage}): independent vantages are required`);
+  }
+  if (!a.session_id || !b.session_id) {
+    mismatches.push(`non-empty session_id required on both bundles (primary=${a.session_id || "missing"}, secondary=${b.session_id || "missing"})`);
+  } else if (a.session_id === b.session_id) {
+    mismatches.push(`duplicate audit session_id (${a.session_id}): independent runs are required`);
+  }
+
+  // 0b. Target URL identity (both vantages must audit the same normalized target URL)
+  const normalizeTarget = (raw) => {
+    const trimmed = String(raw || "").trim();
+    if (!trimmed) return "";
+    try {
+      return parseBaseContext(trimmed).baseOriginUrl;
+    } catch {
+      return "";
+    }
+  };
+  const targetA = normalizeTarget(a.target_url);
+  const targetB = normalizeTarget(b.target_url);
+  if (!targetA || !targetB) {
+    mismatches.push(`valid target_url required on both bundles (primary=${a.target_url || "missing"}, secondary=${b.target_url || "missing"})`);
+  } else if (targetA !== targetB) {
+    mismatches.push(`target_url mismatch: ${a.vantage}=${targetA} vs ${b.vantage}=${targetB}`);
+  }
+
+  // 1. /version.json release SHA parity (both vantages must observe an identical non-empty release)
+  const relA = a.endpoints?.version_json?.commit_sha || a.endpoints?.version_json?.release_id || null;
+  const relB = b.endpoints?.version_json?.commit_sha || b.endpoints?.version_json?.release_id || null;
+  const releaseParity = Boolean(relA && relB && relA === relB);
+  if (!releaseParity) {
+    mismatches.push(
+      `/version.json release missing or mismatched: ${a.vantage}=${relA ?? "missing"} vs ${b.vantage}=${relB ?? "missing"}`
+    );
+  }
+
+  // 2. Sitemap completeness parity (require complete, non-truncated sitemap_xml.urls evidence; never substitute bounded crawled pages)
+  const smCountA = a.endpoints?.sitemap_xml?.url_count ?? 0;
+  const smCountB = b.endpoints?.sitemap_xml?.url_count ?? 0;
+  const rawUrlsA = Array.isArray(a.endpoints?.sitemap_xml?.urls) ? a.endpoints.sitemap_xml.urls : null;
+  const rawUrlsB = Array.isArray(b.endpoints?.sitemap_xml?.urls) ? b.endpoints.sitemap_xml.urls : null;
+  const completeA = a.endpoints?.sitemap_xml?.complete === true;
+  const completeB = b.endpoints?.sitemap_xml?.complete === true;
+  const sitemapEvidenceComplete = Boolean(
+    completeA &&
+    completeB &&
+    rawUrlsA &&
+    rawUrlsB &&
+    (smCountA === 0 || rawUrlsA.length > 0) &&
+    (smCountB === 0 || rawUrlsB.length > 0) &&
+    rawUrlsA.length === smCountA &&
+    rawUrlsB.length === smCountB
+  );
+  const sitemapSetA = new Set(rawUrlsA ?? []);
+  const sitemapSetB = new Set(rawUrlsB ?? []);
+  const onlyInA = [...sitemapSetA].filter((p) => !sitemapSetB.has(p)).sort();
+  const onlyInB = [...sitemapSetB].filter((p) => !sitemapSetA.has(p)).sort();
+  const sitemapParity = sitemapEvidenceComplete && smCountA === smCountB && onlyInA.length === 0 && onlyInB.length === 0;
+  if (!sitemapEvidenceComplete) {
+    mismatches.push(
+      `complete sitemap_xml.urls evidence required (observed ${a.vantage}: ${rawUrlsA ? rawUrlsA.length : "missing"}/${smCountA}, ${b.vantage}: ${rawUrlsB ? rawUrlsB.length : "missing"}/${smCountB})`
+    );
+  }
+  if (smCountA !== smCountB) {
+    mismatches.push(`sitemap URL count mismatch: ${a.vantage}=${smCountA} vs ${b.vantage}=${smCountB}`);
+  }
+  if (sitemapEvidenceComplete && (onlyInA.length > 0 || onlyInB.length > 0)) {
+    mismatches.push(
+      `sitemap URL set mismatch: only_in_${a.vantage}=[${onlyInA.join(",")}] only_in_${b.vantage}=[${onlyInB.join(",")}]`
+    );
+  }
+
+  // 3. Per-page HTTP status parity (require non-empty page evidence on both bundles)
+  const pathsA = new Set(a.pages.map((p) => p.path));
+  const pathsB = new Set(b.pages.map((p) => p.path));
+  const statusMapA = new Map(a.pages.map((p) => [p.path, p.http_status]));
+  const statusMapB = new Map(b.pages.map((p) => [p.path, p.http_status]));
+  /** @type {Array<{ path: string, primary_status: number | null, secondary_status: number | null }>} */
+  const pageStatusDiffs = [];
+  if (a.pages.length === 0 || b.pages.length === 0) {
+    mismatches.push(
+      `page status evidence missing (${a.vantage}=${a.pages.length} page(s), ${b.vantage}=${b.pages.length} page(s))`
+    );
+  }
+  for (const p of new Set([...pathsA, ...pathsB])) {
+    const rawA = statusMapA.get(p);
+    const rawB = statusMapB.get(p);
+    const sA = typeof rawA === "number" && Number.isFinite(rawA) && rawA >= 100 && rawA <= 599 ? rawA : null;
+    const sB = typeof rawB === "number" && Number.isFinite(rawB) && rawB >= 100 && rawB <= 599 ? rawB : null;
+    if (sA === null || sB === null || sA !== sB) {
+      pageStatusDiffs.push({ path: p, primary_status: sA, secondary_status: sB });
+      mismatches.push(`page ${p} HTTP status missing or mismatch: ${a.vantage}=${sA ?? "missing"} vs ${b.vantage}=${sB ?? "missing"}`);
+    }
+  }
+
+  // 4. Side-by-side Lighthouse category scores
+  const categories = ["performance", "accessibility", "best_practices", "seo"];
+  /** @type {Record<string, { primary: number | null, secondary: number | null, delta: number | null }>} */
+  const lighthouseComparison = {};
+  for (const cat of categories) {
+    const vA = typeof a.lighthouse?.[cat] === "number" && Number.isFinite(a.lighthouse[cat]) ? a.lighthouse[cat] : null;
+    const vB = typeof b.lighthouse?.[cat] === "number" && Number.isFinite(b.lighthouse[cat]) ? b.lighthouse[cat] : null;
+    const delta = vA !== null && vB !== null ? vA - vB : null;
+    lighthouseComparison[cat] = { primary: vA, secondary: vB, delta };
+    if (maxLighthouseDelta !== null) {
+      if (delta === null) {
+        mismatches.push(
+          `Lighthouse ${cat} score missing while maxLighthouseDelta=${maxLighthouseDelta} (${a.vantage}=${vA ?? "missing"} vs ${b.vantage}=${vB ?? "missing"})`
+        );
+      } else if (Math.abs(delta) > maxLighthouseDelta) {
+        mismatches.push(
+          `Lighthouse ${cat} delta ${Math.abs(delta)} exceeds max ${maxLighthouseDelta} (${a.vantage}=${vA} vs ${b.vantage}=${vB})`
+        );
+      }
+    }
+  }
+
+  return {
+    passed: Boolean(a.passed && b.passed && mismatches.length === 0),
+    mismatches,
+    vantages: {
+      primary: { vantage: a.vantage, host: a.vantage_host, target_url: a.target_url, passed: a.passed },
+      secondary: { vantage: b.vantage, host: b.vantage_host, target_url: b.target_url, passed: b.passed },
+    },
+    release: {
+      parity: releaseParity,
+      primary: relA,
+      secondary: relB,
+    },
+    sitemap: {
+      parity: sitemapParity,
+      primary_url_count: smCountA,
+      secondary_url_count: smCountB,
+      only_in_primary: onlyInA,
+      only_in_secondary: onlyInB,
+    },
+    pages: {
+      parity: a.pages.length > 0 && b.pages.length > 0 && pageStatusDiffs.length === 0,
+      diffs: pageStatusDiffs,
+    },
+    lighthouse: lighthouseComparison,
   };
 }
 
@@ -1893,15 +2628,25 @@ if (process.argv[1] && fs.realpathSync(process.argv[1]) === fs.realpathSync(file
     requireCanonical: process.env.INPUT_REQUIRE_CANONICAL || "false",
     requireDiscoveryFiles: process.env.INPUT_REQUIRE_DISCOVERY_FILES ?? "robots.txt,sitemap.xml",
     releaseId: process.env.INPUT_RELEASE_ID || process.env.GITHUB_SHA || "",
+    expectedReleaseId: process.env.INPUT_EXPECTED_RELEASE_ID || "",
+    vantage: process.env.INPUT_VANTAGE || process.env.FOUNDRY_VANTAGE || process.env.KS_VANTAGE || "",
+    vantageHost: process.env.INPUT_VANTAGE_HOST || os.hostname(),
+    org: process.env.INPUT_ORG || "",
+    site: process.env.INPUT_SITE || "",
+    env: process.env.INPUT_ENV || "",
+    emitPromMetrics: process.env.INPUT_EMIT_PROM_METRICS ?? "true",
     prNumber: process.env.INPUT_PR_NUMBER || "",
     dryRun: process.env.INPUT_DRY_RUN || "false",
   });
 
   writeOutputs({
     passed: result.passed,
+    vantage: result.vantage,
+    detected_release_id: result.detectedReleaseId,
     out_dir: result.outDir,
     atif_path: result.atifPath,
     discovery_path: result.discoveryPath,
+    prom_metrics_path: result.promMetricsPath,
     har_path: result.harPath,
     lighthouse_json_path: result.lighthouseJsonPath,
     screenshot_files: result.screenshotFiles.join(","),
@@ -1915,7 +2660,7 @@ if (process.argv[1] && fs.realpathSync(process.argv[1]) === fs.realpathSync(file
   });
 
   console.log(
-    `[website-audit] passed=${result.passed} sitemap_urls=${result.sitemapUrls} lastmod=${result.lastmodCoveragePct}% atif=${result.atifPath}`
+    `[website-audit] vantage=${result.vantage} passed=${result.passed} release=${result.detectedReleaseId || "none"} sitemap_urls=${result.sitemapUrls} lastmod=${result.lastmodCoveragePct}% atif=${result.atifPath}`
   );
   if (!result.passed) {
     for (const f of result.failures) console.error(`  FAIL: ${f}`);
