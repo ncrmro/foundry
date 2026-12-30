@@ -2413,8 +2413,18 @@ export async function reconcileRepo(client, spec, currentUser, mode, specDir, op
           result.drift.push(`branch_protection_drifted:${ruleName}:${keys}`);
           if (mode === "reconcile") {
             const bpPath = `${rp}/branch_protections/${encodeURIComponent(ruleName)}`;
-            await client.request("PATCH", bpPath, bpPayload);
-            result.actions.push(`updated_branch_protection:${ruleName}:${keys}`);
+            try {
+              await client.request("PATCH", bpPath, bpPayload);
+              result.actions.push(`updated_branch_protection:${ruleName}:${keys}`);
+            } catch (err) {
+              if (ruleName.includes("/") && /\(400\)/.test(err.message || "")) {
+                result.warnings.push(
+                  `branch_protection_patch_blocked_encoded_slash:${ruleName} (${err.message}; run reconciler against internal Forgejo URL without Envoy %2F rejection)`
+                );
+              } else {
+                throw err;
+              }
+            }
           }
         }
       }
