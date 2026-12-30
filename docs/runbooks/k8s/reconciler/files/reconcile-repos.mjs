@@ -2100,8 +2100,17 @@ export async function reconcileRepo(client, spec, currentUser, mode, specDir, op
   for (const [relPath, refName] of Object.entries(spec.file_refs ?? {})) {
     managedFiles[relPath] = readContainedSpecFile(specDir, refName);
   }
+  const hasDeclarativeCodeowners = Boolean(
+    spec.codeowners && Array.isArray(spec.codeowners.rules) && spec.codeowners.rules.length > 0
+  );
   const seedFiles = { ...(spec.seed_files ?? {}) };
   for (const [relPath, refName] of Object.entries(spec.seed_file_refs ?? {})) {
+    if (
+      hasDeclarativeCodeowners &&
+      ["CODEOWNERS", ".forgejo/CODEOWNERS", ".gitea/CODEOWNERS", "docs/CODEOWNERS"].includes(relPath)
+    ) {
+      continue;
+    }
     seedFiles[relPath] = readContainedSpecFile(specDir, refName);
   }
 
