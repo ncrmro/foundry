@@ -1953,10 +1953,30 @@ async function deliverFileUpdatesViaPr(client, rp, defaultBranch, branchName, pr
     null,
     { allow404: true }
   );
-  if (!existingBranch) {
+  // Never write into a leftover branch from a closed proposal. An open
+  // replacement stays authoritative even if main moves or the old ref disappears.
+  const openPrs = await client.paginate(`${rp}/pulls?state=open`);
+  const candidates = openPrs.filter(({ head, base }) =>
+    (head?.ref === branchName ||
+      (head?.ref?.startsWith(branchName + "-") && FULL_COMMIT_SHA_RE.test(head.ref.slice(branchName.length + 1)))) &&
+    base?.ref === defaultBranch && head.repo_id != null && head.repo_id === base.repo_id
+  );
+  if (candidates.length > 1) throw Error(`Multiple open proposals for ${branchName}; resolve before retrying`);
+  const [existingPr] = candidates;
+  if (existingPr) {
+    branchName = existingPr.head.ref;
+  } else {
+    let source = defaultBranch;
+    if (existingBranch) {
+      const base = await client.request("GET", `${rp}/branches/${encodePathSegments(defaultBranch)}`);
+      source = base?.commit?.id;
+      if (!FULL_COMMIT_SHA_RE.test(source)) throw Error(`Missing default branch commit for ${rp}`);
+      branchName += "-" + source;
+    }
+    // Create only. A collision (including a concurrent run) must stop before any file writes.
     await client.request("POST", `${rp}/branches`, {
       new_branch_name: branchName,
-      old_branch_name: defaultBranch,
+      old_ref_name: source,
     });
   }
 
@@ -1991,15 +2011,6 @@ async function deliverFileUpdatesViaPr(client, rp, defaultBranch, branchName, pr
     written.push(u.path);
   }
 
-  const openPrs = await client.paginate(`${rp}/pulls?state=open`);
-  const existingPr =
-    openPrs.find(
-      (p) =>
-        p?.head?.ref === branchName &&
-        (p?.head?.repo_id == null ||
-          p?.base?.repo_id == null ||
-          p.head.repo_id === p.base.repo_id)
-    ) ?? null;
   const safePrBody = /\bauto-merge\s*:\s*false\b/i.test(String(prBody ?? ""))
     ? prBody
     : `${prBody}\n\nAuto-merge: false`;

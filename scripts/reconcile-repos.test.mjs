@@ -904,7 +904,7 @@ test("reconcileRepo supports delivery: pr without auto-merging and is idempotent
       }
       if (req.method === "GET" && req.pathname === "/api/v1/repos/org/app/pulls") {
         return {
-          json: prCreated > 0 ? [{ number: 7, head: { ref: "chore/foundry-reconcile-files" } }] : [],
+          json: prCreated > 0 ? [{ number: 7, head: { ref: "chore/foundry-reconcile-files", repo_id: 1 }, base: { ref: "main", repo_id: 1 } }] : [],
         };
       }
       if (req.method === "POST" && req.pathname === "/api/v1/repos/org/app/pulls") {
@@ -1837,7 +1837,7 @@ test("reconcileRepo projects teams to personal-owner collaborators and idempoten
       }
       if (req.method === "POST" && req.pathname === "/api/v1/repos/ncrmro/research/pulls") {
         prOpens++;
-        const pr = { number: 42, head: { ref: req.body.head } };
+        const pr = { number: 42, head: { ref: req.body.head, repo_id: 1 }, base: { ref: "main", repo_id: 1 } };
         openPrs = [pr];
         return { status: 201, json: pr };
       }
@@ -2460,4 +2460,65 @@ test("distinct initial owner seeds fail closed before any owner file is written"
     seed_files: { "CODEOWNERS": "^policy/ @human", "docs/CODEOWNERS": "^ops/ @operator" },
     codeowners: { rules: [{ pattern: ".*", owners: ["@reviewer"] }] },
   }, "operator", "reconcile", REPO_ROOT), /Conflicting CODEOWNERS seeds/);
+});
+
+test("closed delivery branches stay untouched and replacement PRs survive main moving", async () => {
+  const branch = "chore/foundry-reconcile-files";
+  const sha = "a".repeat(40);
+  const replacement = branch + "-" + sha;
+  let currentSha = sha;
+  const base = { ref: "main", repo_id: 1 };
+  const pulls = [
+    { head: { ref: branch, repo_id: 2 }, base },
+    { head: { ref: branch, repo_id: 1 }, base: { ...base, ref: "staging" } },
+  ];
+  let created = false;
+  let content;
+  const client = {
+    async paginate(path) {
+      assert.equal(path, "/repos/demo/app/pulls?state=open");
+      return pulls;
+    },
+    async request(method, path, body) {
+      const route = method + " " + path.replace("/repos/demo/app", "");
+      if (route === "GET ") return { default_branch: "main" };
+      if (route === "GET /branches/" + branch) return { name: branch };
+      if (route === "GET /branches/main") return { commit: { id: currentSha } };
+      if (route === "GET /contents/README.md?ref=main") return null;
+      if (route === "POST /branches") {
+        assert.deepEqual(body, { new_branch_name: replacement, old_ref_name: sha });
+        if (created) throw Error("branch already exists");
+        created = true;
+        return {};
+      }
+      if (route === "GET /contents/README.md?ref=" + encodeURIComponent(replacement)) {
+        return content ? { content } : null;
+      }
+      if (route === "POST /contents/README.md") {
+        assert.equal(body.branch, replacement);
+        assert.equal(content, undefined);
+        content = body.content;
+        return {};
+      }
+      if (route === "POST /pulls") {
+        assert.equal(body.head, replacement);
+        assert.equal(body.base, "main");
+        assert.match(body.body, /Auto-merge: false/);
+        pulls.push({ head: { ref: body.head, repo_id: 1 }, base });
+        return { number: 9 };
+      }
+      throw Error("Unexpected request: " + route);
+    },
+  };
+  const run = () => reconcileRepo(client, {
+    owner: "demo", name: "app", delivery: "pr", files: { "README.md": "hello" },
+  }, "operator", "reconcile", REPO_ROOT);
+  assert.ok((await run()).actions.includes("opened_files_pr:#9"));
+  currentSha = "b".repeat(40);
+  assert.deepEqual((await run()).actions, []);
+  pulls.push({ head: { ref: branch, repo_id: 1 }, base });
+  await assert.rejects(run, /Multiple open proposals/);
+  pulls.length = 0;
+  currentSha = sha;
+  await assert.rejects(run, /branch already exists/);
 });

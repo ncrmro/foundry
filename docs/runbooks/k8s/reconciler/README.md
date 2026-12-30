@@ -61,6 +61,7 @@ Forgejo's `/contents` API enforces `protected_file_patterns` even for admins (`E
 
 - Use **`seed_files` / `seed_file_refs`** to create initial files when missing without ever overwriting existing files.
 - Use **`delivery: pr`** to deliver managed file and workflow updates via a branch + Pull Request (never auto-merged) instead of direct writes on protected branches.
+- PR delivery reuses one open proposal in the same repository targeting the default branch. If the usual branch remains after a PR closes, the reconciler leaves it intact and creates a replacement suffixed with the current default branch commit. Multiple matching PRs or an occupied replacement name stop delivery before file writes. Inspect the competing refs before retrying. Closing a proposal does not disable the underlying declared policy.
 - In direct mode (`delivery: direct`), protected-path write rejections (`ErrFilePathProtected`) are converted to structured warnings (`file_write_blocked:*` / `seed_file_blocked:*` / `workflow_update_blocked:*`) rather than aborting the fleet. Direct in-place workflow rewrites (`reconcile_workflow_files: true`) and pruning (`prune_disallowed_workflows: true`) on protected branches are deprecated in favor of `delivery: pr`.
 
 ### Signed-Commit Preflight Guard & Forgejo Server Signing
