@@ -45,11 +45,24 @@ profiles:
       branch_name: main
       enable_push: true
       apply_to_admins: false
+      enable_merge_whitelist: false
+      merge_whitelist_usernames: []
       required_approvals: 1
       dismiss_stale_approvals: true
       block_on_rejected_reviews: true
+      block_on_official_review_requests: true
       require_signed_commits: false
       protected_file_patterns: "CODEOWNERS;docs/CODEOWNERS;.gitea/CODEOWNERS;.forgejo/CODEOWNERS;.forgejo/workflows/**;.gitea/workflows/**;.github/workflows/**"
+    branch_protections:
+      - rule_name: "release/*"
+        apply_to_admins: false
+        enable_push: false
+        required_approvals: 1
+        dismiss_stale_approvals: true
+        block_on_rejected_reviews: true
+        block_on_official_review_requests: true
+        require_signed_commits: false
+        protected_file_patterns: "CODEOWNERS;docs/CODEOWNERS;.gitea/CODEOWNERS;.forgejo/CODEOWNERS;.forgejo/workflows/**;.gitea/workflows/**;.github/workflows/**"
     audit:
       require_globstar_workflow_protection: true
       require_cron_concurrency: true
