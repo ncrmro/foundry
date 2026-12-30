@@ -2049,6 +2049,88 @@ test("loadSpecs layers top-level teams and repo codeowners cleanly and rejects i
   }
 });
 
+test("reconcileRepo validates and converges enable_approvals_whitelist and ignore_stale_approvals on main", async () => {
+  assert.throws(
+    () =>
+      validateSpecDoc(
+        { defaults: { branch_protection: { enable_approvals_whitelist: "false" } } },
+        "bad-eaw.yaml"
+      ),
+    /"enable_approvals_whitelist" must be a boolean/
+  );
+  assert.throws(
+    () =>
+      validateSpecDoc(
+        { repositories: [{ name: "demo", branch_protection: { ignore_stale_approvals: 1 } }] },
+        "bad-isa.yaml"
+      ),
+    /"ignore_stale_approvals" must be a boolean/
+  );
+
+  let currentBp = {
+    branch_name: "main",
+    rule_name: "main",
+    enable_approvals_whitelist: true,
+    ignore_stale_approvals: true,
+    required_approvals: 1,
+    dismiss_stale_approvals: true,
+    block_on_rejected_reviews: true,
+    block_on_official_review_requests: true,
+    enable_merge_whitelist: false,
+  };
+  const patches = [];
+  const client = {
+    async request(method, reqPath, body) {
+      if (method === "GET" && reqPath === "/repos/ncrmro/demo") {
+        return { name: "demo", default_branch: "main", archived: false, mirror: false, empty: false };
+      }
+      if (method === "PATCH" && reqPath === "/repos/ncrmro/demo/branch_protections/main") {
+        patches.push(body);
+        currentBp = { ...currentBp, ...body };
+        return currentBp;
+      }
+      return null;
+    },
+    async paginate(reqPath) {
+      if (reqPath === "/repos/ncrmro/demo/branch_protections") return [currentBp];
+      return [];
+    },
+  };
+
+  const spec = {
+    owner: "ncrmro",
+    name: "demo",
+    branch_protection: {
+      branch_name: "main",
+      enable_approvals_whitelist: false,
+      ignore_stale_approvals: false,
+      required_approvals: 1,
+      dismiss_stale_approvals: true,
+      block_on_rejected_reviews: true,
+      block_on_official_review_requests: true,
+      enable_merge_whitelist: false,
+    },
+  };
+
+  const first = await reconcileRepo(client, spec, "ncrmro", "reconcile", "/tmp", { ownerKind: "user" });
+  assert.ok(
+    first.drift.includes("branch_protection_drifted:main:enable_approvals_whitelist,ignore_stale_approvals"),
+    `Unexpected drift: ${first.drift.join(", ")}`
+  );
+  assert.ok(
+    first.actions.includes("updated_branch_protection:main:enable_approvals_whitelist,ignore_stale_approvals"),
+    `Unexpected actions: ${first.actions.join(", ")}`
+  );
+  assert.equal(patches.length, 1);
+  assert.equal(patches[0].enable_approvals_whitelist, false);
+  assert.equal(patches[0].ignore_stale_approvals, false);
+
+  const second = await reconcileRepo(client, spec, "ncrmro", "reconcile", "/tmp", { ownerKind: "user" });
+  assert.deepEqual(second.drift, []);
+  assert.deepEqual(second.actions, []);
+  assert.equal(second.status, "in_sync");
+});
+
 test("a later branch failure retains verified grants and does not abort the next repo", async () => {
   const client = { async request(method, path) {
     if (path.endsWith("/permission")) return { permission: this.grant ?? "none" };

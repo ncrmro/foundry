@@ -564,6 +564,76 @@ function validateLayer(layer, context) {
   if (layer.pinned_workflows !== undefined) {
     normalizePinnedWorkflows(layer.pinned_workflows);
   }
+  if (layer.branch_protection !== undefined) {
+    validateBranchProtectionSpec(layer.branch_protection, `${context}.branch_protection`);
+  }
+  if (layer.branch_protections !== undefined) {
+    layer.branch_protections.forEach((bp, idx) => {
+      validateBranchProtectionSpec(bp, `${context}.branch_protections[${idx}]`);
+    });
+  }
+}
+
+const BP_BOOLEAN_KEYS = [
+  "apply_to_admins",
+  "enable_push",
+  "enable_push_whitelist",
+  "enable_merge_whitelist",
+  "enable_approvals_whitelist",
+  "ignore_stale_approvals",
+  "dismiss_stale_approvals",
+  "block_on_rejected_reviews",
+  "block_on_outdated_branch",
+  "block_on_official_review_requests",
+  "enable_status_check",
+  "require_signed_commits",
+];
+
+const BP_STRING_KEYS = [
+  "branch_name",
+  "rule_name",
+  "protected_file_patterns",
+  "unprotected_file_patterns",
+];
+
+const BP_STRING_ARRAY_KEYS = [
+  "push_whitelist_usernames",
+  "merge_whitelist_usernames",
+  "approvals_whitelist_username",
+  "approvals_whitelist_teams",
+  "status_check_contexts",
+];
+
+function validateBranchProtectionSpec(bp, context) {
+  if (!isPlainObject(bp)) {
+    throw new Error(`Expected an object for ${context}`);
+  }
+  for (const key of BP_BOOLEAN_KEYS) {
+    if (bp[key] !== undefined && typeof bp[key] !== "boolean") {
+      throw new Error(`"${key}" must be a boolean in ${context}`);
+    }
+  }
+  if (bp.required_approvals !== undefined) {
+    if (
+      typeof bp.required_approvals !== "number" ||
+      !Number.isInteger(bp.required_approvals) ||
+      bp.required_approvals < 0
+    ) {
+      throw new Error(`"required_approvals" must be a non-negative integer in ${context}`);
+    }
+  }
+  for (const key of BP_STRING_KEYS) {
+    if (bp[key] !== undefined && typeof bp[key] !== "string") {
+      throw new Error(`"${key}" must be a string in ${context}`);
+    }
+  }
+  for (const key of BP_STRING_ARRAY_KEYS) {
+    if (bp[key] !== undefined) {
+      if (!Array.isArray(bp[key]) || bp[key].some((v) => typeof v !== "string")) {
+        throw new Error(`"${key}" must be an array of strings in ${context}`);
+      }
+    }
+  }
 }
 
 function validateTeamSpec(teamName, teamSpec, context) {

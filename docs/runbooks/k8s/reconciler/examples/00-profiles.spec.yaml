@@ -47,6 +47,8 @@ profiles:
       apply_to_admins: false
       enable_merge_whitelist: false
       merge_whitelist_usernames: []
+      enable_approvals_whitelist: false
+      ignore_stale_approvals: false
       required_approvals: 1
       dismiss_stale_approvals: true
       block_on_rejected_reviews: true
