@@ -14,15 +14,38 @@ node scripts/reconcile-repos.mjs --spec docs/runbooks/k8s/reconciler/examples --
 
 Exit codes: `0` (in sync), `2` (drift detected or `--fail-on-warnings`), `1` (error).
 
-## 2. Fail-Closed Parsing, `--spec <dir>` Layering & Explicit `settings:`
+## 2. Why the Reconciler Manages Each Surface
+
+The reconciler enforces Forgejo governance declaratively so repository settings, bot permissions, review gates, and CI hygiene cannot silently drift across a fleet:
+
+| Surface | Spec Key(s) | Why It Is Managed |
+| --- | --- | --- |
+| **Merge / squash settings** | `settings:` (`allow_squash_merge`, `default_merge_style`, `allow_merge_commits`, `allow_fast_forward_only_merge`, `default_delete_branch_after_merge`) | Keeps `main` linear with atomic Conventional Commits (`FR-026` / `SC-013`). Unattended merges always use `squash`; `allow_fast_forward_only_merge: true` is an explicit per-repo opt-in for `milestone/*` promotion. Omitted fields are never defaulted or clobbered. |
+| **Logical teams & `@<org>/Owners` projection** | Top-level `teams:`, repo `teams: [...]` | Separates write-capable `@foundry` from read-only `@foundry-review` (`FR-001` / `FR-005`). On organization repos, logical teams create/converge native Forgejo teams (including `permission`, `includes_all_repositories`, `units_map`, and optional `prune_members: true`) and render `@<org>/<team>` in `CODEOWNERS`. On personal user repos, members project to direct collaborator grants and `@<member>` handles. References to Forgejo's built-in `Owners` team (`forgejo_team: Owners`) route `CODEOWNERS` to `@<org>/Owners` on orgs and `@<maintainer>` on personal repos without ever mutating `Owners`. |
+| **Bounded `CODEOWNERS`** | `codeowners:` (`path`, `preserve_unmanaged`, `delivery`, `rules:`) | Routes ordinary PRs (`.*`) to `@foundry-review` / `@<org>/foundry-reviewers` while enforcing human review on release metadata (`^(\.release/.*|cliff\.toml)$`) and policy/governance files (`CODEOWNERS`, `.forgejo/**`, `.gitea/**`, `.github/**`, `AGENTS.md`, `CLAUDE.md`, `.agents/**`). Managed rules live inside `# BEGIN FOUNDRY MANAGED CODEOWNERS` / `# END FOUNDRY MANAGED CODEOWNERS` markers; malformed markers fail closed. Forgejo 17 probes `CODEOWNERS` → `docs/CODEOWNERS` → `.gitea/CODEOWNERS` → `.forgejo/CODEOWNERS` in that order and **unions** owners across all matching lines. The reconciler mirrors that exact lookup order and warns on competing shadow files. When declarative `codeowners:` rules are active, `CODEOWNERS` entries in `seed_files`/`seed_file_refs` are automatically suppressed. |
+| **`main`, `release/*`, `hotfix/*` branch protections** | `branch_protection:`, `branch_protections:` | Prevents direct pushes (`enable_push: false`), enforces `gobwas/glob` `**` `protected_file_patterns` so OIDC-trusted workflows and `CODEOWNERS` cannot be bypassed, requires independent approval (`required_approvals: 1`, `dismiss_stale_approvals: true`, `block_on_rejected_reviews: true`, `enable_approvals_whitelist: true` with `approvals_whitelist_username` so read-only `@foundry-review` can satisfy `main` while `@foundry` cannot), and hard-gates `release/*` merges to human maintainers (`enable_merge_whitelist: true`). Note: `PATCH /branch_protections/release%2F*` requires an internal Forgejo URL that does not reject `%2F` (Envoy rejects `%2F` with HTTP 400). |
+| **Tag protections** | `tag_protections:` | Prevents bots from minting or moving release tags (`v*`, `*-v*`, `*-rev*`), preserving the human release boundary (`FR-027` / `SC-014`). |
+| **`SOFTWARE_FACTORY_ENABLED` & runner variables** | `organizations.<org>.actions_variables`, `users.<user>.actions_variables`, `actions_variables`, `delete_actions_variables` | Controls whether autonomous factory workflows (`ncrmro/agents`) run on a repo (`SOFTWARE_FACTORY_ENABLED=true`) and standardizes runner labels (`AGENT_RUNNER`, `CI_RUNNER`, `AI_GATEWAY_MODEL`). **Opt-out recipe:** set `SOFTWARE_FACTORY_ENABLED: "false"` on a repo to disable factory automation explicitly; use `null` in a higher layer only to stop managing an inherited variable without deleting a live value, or `delete_actions_variables: [...]` to remove a stale override. |
+| **Workflow concurrency & SHA pinning** | `allowed_workflows`, `extra_allowed_workflows`, `workflow_concurrency`, `pinned_workflows`, `trusted_workflow_hosts`, `reconcile_workflow_files` | Prevents overlapping CI/release/cron runs from racing on shared state and pins cataloged reusable workflows / composite actions to immutable 40-hex (SHA-1) or 64-hex (SHA-256) commits. Setting `reconcile_workflow_files: false` keeps workflow checks audit-only (warnings) even when `delivery: pr` is enabled for `CODEOWNERS`/seed files. |
+
+## 3. Security Postures & Layer Composition
+
+### Portable Security Postures (`00-profiles.spec.yaml`)
+
+| Posture | `main` Enforcement | Why It Exists | When to Choose / Opt Out |
+| --- | --- | --- | --- |
+| **`open`** | `enable_push: true`, `required_approvals: 0`, `CODEOWNERS` protected | Low-friction personal scratchpads or docs repos with no OIDC/release trust boundary. | Choose only for non-OIDC scratch repos; opt out immediately (`auto-merge` or stricter) if the repo is trusted by OpenBao OIDC or deploys to production. |
+| **`auto-merge`** *(default — Human release approval)* | `enable_push: false`, `required_approvals: 1`, `dismiss_stale_approvals: true`, `block_on_rejected_reviews: true`, `block_on_official_review_requests: true`, `**` workflow protection, `release/*` protection | Enables the **Two-Tier Review & Release Model** (`SPEC.md` `FR-027`): `@foundry` + `@foundry-review` continuously squash-merge ordinary undrafted PRs on `main`, while `@luce` / `@vega` / `@drago` batch-review RCs and humans approve/merge release & policy PRs. | Default for all enrolled factory repos. Opt individual PRs out via `--draft`, `no-auto-merge` label, or `Auto-merge: false` in the PR body; opt a repo out via `SOFTWARE_FACTORY_ENABLED: "false"`. |
+| **`strict`** | Same as `auto-merge` plus `apply_to_admins: true`, `block_on_outdated_branch: true`, `require_signed_commits: true` | High-assurance repos where even org admins must follow PR review, up-to-date branches, and cryptographic commit signing. | Choose once Forgejo server-side SSH signing and `required_signing_users` keys are verified live. |
+| **`signed-gitops`** | Same as `strict` plus `sources.yaml;releases/**` protected paths and `FOUNDRY_SIGNING_FORMAT=ssh`, `FOUNDRY_REQUIRE_SIGNED_COMMITS=true` | Flux / GitOps source repos where signed commits and immutable release manifests anchor cluster deployment integrity. | Choose for production GitOps control repos after signing-key preflight passes in `--mode audit`. |
+
+### Fail-Closed Parsing, `--spec <dir>` Layering & Precedence
 
 - **Fail-closed parser + JSON parity:** `parseYaml()` rejects unsupported YAML syntax (`|-`, `>-`, `&`, `*`, `<<:`, flow maps `{...}`, multi-document `---`, tab indentation, and unparsed/mis-indented trailing lines) and unknown config keys before any Forgejo API call. All-digit 40/64-char commit SHAs stay strings, quoted commas inside `[...]` are preserved, and canonical `.json` specs are supported identically.
-- **Lexical directory layering (`--spec /spec`):** When `--spec` points to a directory (such as a Kubernetes ConfigMap volume mounted at `/spec`), `loadSpecs()` discovers `*.spec.{yaml,yml,json}` in strict lexical order (`00-*.spec.yaml` → `50-*.spec.yaml` → `90-*.spec.yaml`) and composes `defaults`, `profiles`, and `repositories` through `applyLayer()` (falling back to `repos.{yaml,yml,json}` when no `*.spec.*` files exist). `specDir` is resolved via `fs.realpathSync` on the first layer file so Kubernetes ConfigMap `..data/` symlinks never trip `readContainedSpecFile()` containment checks.
-- **Explicit-only `settings:` passthrough:** Repository settings are only patched when explicitly declared in `settings:` (or legacy top-level `description`, `private`, `default_branch`, `has_actions`). Omitted fields are **never** defaulted or clobbered. Declared keys are validated against Forgejo's `GET /repos/{owner}/{name}` response before patching (covering `allow_squash_merge`, `allow_merge_commits`, `allow_rebase`, `allow_rebase_explicit`, `allow_rebase_update`, `default_merge_style`, `default_delete_branch_after_merge`, `has_actions`, etc.).
-- **Declarative Org, User & Repo Actions Variables:** Top-level `organizations.<org>.actions_variables`, `users.<username>.actions_variables`, and per-repo/default `actions_variables` declaratively reconcile Forgejo Actions variables (`AGENT_RUNNER`, `CI_RUNNER`, `AI_GATEWAY_MODEL`, `SOFTWARE_FACTORY_ENABLED`, etc.) in both `--mode audit` (read-only drift detection, exit `2` on drift) and `--mode reconcile`. Use `null` in a higher layer to opt out of an inherited default without deleting existing variables, or declare `delete_actions_variables: [...]` to remove stale overrides. Because Forgejo's `/api/v1/user/actions/variables` endpoint manages only the authenticated token owner, mismatched `users.<name>` entries and missing `organizations.<org>` entries fail closed (`status=error`, CLI exit `1`) so declared variables are never silently unchecked or unapplied.
-- **Scale & fault isolation:** List endpoints (`labels`, `branch_protections`, `tag_protections`, `pulls`) are paginated automatically; `archived`, `mirror`, and `empty` repositories are skipped cleanly; fleet execution uses bounded concurrency (`--concurrency` / `RECONCILE_CONCURRENCY`, default `4`) with per-repo `try/catch` fault isolation.
+- **Lexical directory layering (`--spec /spec`):** `loadSpecs()` discovers `*.spec.{yaml,yml,json}` in strict lexical order (`00-*.spec.yaml` → `50-*.spec.yaml` → `90-*.spec.yaml`) and composes top-level `teams`, `organizations`, `users`, `defaults`, `profiles`, and `repositories` via `applyLayer()`. Effective per-repository resolution always follows **`defaults` → `profiles.<name>` → `repositories[i]`** (later keys win; object maps deep-merge; `branch_protections` / `tag_protections` merge by `rule_name` / `name_pattern`; `teams` and `extra_allowed_workflows` union). `specDir` is resolved via `fs.realpathSync` so Kubernetes ConfigMap `..data/` symlinks never trip `readContainedSpecFile()`.
+- **Scale & fault isolation:** List endpoints (`labels`, `branch_protections`, `tag_protections`, `pulls`) are paginated automatically; `archived`, `mirror`, and `empty` repositories are skipped cleanly; fleet execution uses bounded concurrency (`--concurrency` / `RECONCILE_CONCURRENCY`, default `4`) with per-repo `try/catch` fault isolation and per-`(org, team)` locking to prevent concurrent org-team creation races.
 
-## 3. Critical Forgejo Governance Gotchas
+## 4. Critical Forgejo Governance Gotchas
 
 ### `gobwas/glob` `.` Separator Trap in `protected_file_patterns`
 
@@ -55,31 +78,31 @@ When enabling Forgejo server-side SSH signing in production (or Docker Compose),
 
 To verify that declared human or bot accounts have registered (and verified) SSH signing keys, declare `required_signing_users: ["foundry-bot"]` in a profile or repository entry. `reconcile-repos.mjs` probes `/api/v1/users/{username}/keys` once per user (`probeUserSshKeys`) and fails closed with structured warnings: `signing_user_key_missing:<user>`, `signing_user_key_unverified:<user>`, or `signing_user_key_verification_unknown:<user>` when Forgejo omits the `verified` field.
 
-## 4. Cluster Prerequisites & 3-Layer Flux / Kustomize Composition
+## 5. Cluster Prerequisites & 3-Layer Flux / Kustomize Composition
 
 The base manifests mount `ConfigMap/foundry-repos-spec` at `/spec` and run `node /scripts/reconcile-repos.mjs --spec /spec --mode reconcile`. Required runtime inputs in the target namespace:
 
-- **`FORGEJO_URL`** — defaults to `http://foundry-forgejo:3000`; patch the named `FORGEJO_URL` env var in your overlay.
+- **`FORGEJO_URL`** — defaults to `http://foundry-forgejo:3000`; patch the named `FORGEJO_URL` env var in your overlay. For mutating reconciler workloads that patch wildcard branch protections (`release/*`, `hotfix/*`), use an internal Forgejo Service URL that does not reject encoded slashes (`%2F`), and declare `trusted_workflow_hosts` for your external hostname so `pinned_workflows` still matches full URLs.
 - **`Secret/foundry-secrets` (key `FORGEJO_TOKEN`)** — Forgejo API token with permission to manage the declared repositories.
 
-See the 4 vendor-neutral reference examples under [`examples/`](examples/):
+See the Layer 1 base and vendor-neutral reference examples under [`examples/`](examples/):
 
-1. [`examples/00-profiles.spec.yaml`](examples/00-profiles.spec.yaml) — Portable `open` / `auto-merge` / `strict` profiles using `settings:` passthrough and `**` `protected_file_patterns`.
+1. [`examples/00-profiles.spec.yaml`](examples/00-profiles.spec.yaml) — Live Layer 1 base (`open` / `auto-merge` / `strict` / `signed-gitops` profiles) using `settings:` passthrough and `**` `protected_file_patterns`.
 2. [`examples/50-downstream-policy.spec.yaml`](examples/50-downstream-policy.spec.yaml) + [`examples/90-repos.spec.yaml`](examples/90-repos.spec.yaml) + [`examples/kustomization.yaml`](examples/kustomization.yaml) — Buildable 3-layer Kustomize `behavior: merge` overlay with `seed_files` (`.forgejo/CODEOWNERS`), `pinned_workflows`, inert `audit:` parameters, and named `FORGEJO_URL` strategic-merge patches.
 3. [`examples/audit-example.mjs`](examples/audit-example.mjs) — Minimal standalone **read-only** auditor importing `{ loadSpecs, createClient, listWorkflowFiles, probeServerSigningKeys }` from `reconcile-repos.mjs` (intended to run in a separate `CronJob` with a read-scoped token).
 4. Effect-based Playwright E2E test in [`e2e/tests/repo-governance.spec.ts`](../../../../e2e/tests/repo-governance.spec.ts) proving `docs/probe.md` writes succeed (`201`) while `.forgejo/workflows/probe.yaml` writes are rejected (`>=400`).
 
-## 5. Exported Read-Only Library Surface
+## 6. Exported Read-Only Library Surface
 
 `reconcile-repos.mjs` guards its CLI entrypoint with an `import.meta.url` realpath check so external read-only auditors can import its helpers without triggering mutations:
 
-- `loadSpecs(specPath)` → `{ specDir, files, defaults, profiles, repositories }` (includes deep-merged inert `audit:` blocks per repo)
+- `loadSpecs(specPath)` → `{ specDir, files, teams, organizations, users, defaults, profiles, repositories }` (includes deep-merged inert `audit:` blocks per repo)
 - `createClient({ baseUrl, token, fetchImpl?, timeoutMs? })` (or `(baseUrl, token, opts?)`) → `{ baseUrl, request, paginate }`
 - `listWorkflowFiles(client, owner, repo, ref?)` → sorted `[{ name, path, stem, sha }]`
 - `probeServerSigningKeys(client)` → cached `{ configured, gpg, ssh }`
 - `parseYaml(src)`, `resolveRepoSpec(defaults, repo, profiles)` (alias `mergeSpec`), `applyLayer(base, layer)`, `validateSpecDoc(doc, sourceLabel)`
 
-## 6. Supported Workflow Governance Policies
+## 7. Supported Workflow Governance Policies
 
 In `*.spec.{yaml,json}` (`defaults`, `profiles.<name>`, or per-repo entries):
 
