@@ -173,6 +173,11 @@ test.describe("Declarative Repository Governance, Workflow Catalog & Release Pos
         "repositories:",
         `  - name: ${tmpRepoName}`,
         "    profile: auto-merge",
+        // The production profile blocks every push. Isolate the protected-file
+        // glob check on this disposable repository with a writable control path.
+        "    branch_protection:",
+        "      enable_push: true",
+        "      apply_to_admins: true",
         "    settings:",
         "      description: Ephemeral E2E repo verifying gobwas/glob ** write-rejection effect",
         "    seed_file_refs:",

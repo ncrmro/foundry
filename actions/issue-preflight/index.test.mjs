@@ -22,6 +22,7 @@ function fixture() {
     if (files.has(path)) throw Error("duplicate");
     files.set(path, data);
   }
+  /** @param {boolean | "start"} [consume] */
   const run = (action, id, consume = false) => preflight({api, event:{issue, action}, run:id, consume: consume === true, start: consume === "start",
     reserveBranch: async receipt => {
       branches.set(receipt.branch, {commit:{id:receipt.base}});

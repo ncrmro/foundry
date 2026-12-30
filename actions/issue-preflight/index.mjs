@@ -15,9 +15,11 @@ export function chooseBranch(issue) {
   return {type, branch: `${type}/issue-${issue.number}-${slug}`};
 }
 
+/** @typedef {{links?: Record<number, string[]>, hooks?: string[], dispatch?: boolean}} IssuePolicy */
+
 // The state branch is pre-created by the operator. File creation acts as
 // compare-and-set across runners, even if workflow concurrency is unavailable.
-export async function preflight({api, event, run, reserveBranch, consume = false, start = false, policy = {}, state = "foundry-state"}) {
+export async function preflight({api, event, run, reserveBranch, consume = false, start = false, policy = /** @type {IssuePolicy} */ ({}), state = "foundry-state"}) {
   const n = event.issue?.number;
   if (!Number.isSafeInteger(n) || n < 1 || !["opened", "assigned", "unassigned"].includes(event.action))
     throw Error("Expected issue preflight event");
@@ -26,7 +28,7 @@ export async function preflight({api, event, run, reserveBranch, consume = false
   const file = name => `contents/issues/${n}/${name}`;
   async function read(name) {
     const f = await api("GET", file(name) + "?ref=" + state, null, true);
-    return f && JSON.parse(Buffer.from(f.content, "base64"));
+    return f && JSON.parse(Buffer.from(f.content, "base64").toString("utf8"));
   }
   async function create(name, data) {
     await api("POST", file(name), {branch: state, message: `chore: record issue ${n} ${name}`,
@@ -96,7 +98,7 @@ export function render(packet) {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const e = process.env;
-  const event = JSON.parse(readFileSync(e.GITHUB_EVENT_PATH));
+  const event = JSON.parse(readFileSync(e.GITHUB_EVENT_PATH, "utf8"));
   const api = async (method, path, body, optional) => {
     const url = e.GITHUB_SERVER_URL + "/api/v1/repos/" + e.GITHUB_REPOSITORY + (path ? "/" + path : "");
     const res = await fetch(url, {method, redirect: "error", signal: AbortSignal.timeout(15000),
@@ -109,7 +111,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const repo = await api("GET", "");
   if (e.GITHUB_REF !== "refs/heads/" + repo.default_branch) throw Error("Default branch required");
   const file = await api("GET", "contents/.foundry/policy.json?ref=" + encodeURIComponent(repo.default_branch), null, true);
-  const policy = file ? JSON.parse(Buffer.from(file.content, "base64")) : {};
+  const policy = file ? JSON.parse(Buffer.from(file.content, "base64").toString("utf8")) : {};
   const {packet, claimed, pending, started} = await preflight({api, event, run: e.GITHUB_RUN_ID, policy,
     consume: process.argv[2] === "consume", start: process.argv[2] === "start",
     reserveBranch: (receipt,state) => reserve(e.GITHUB_SERVER_URL + "/" + e.GITHUB_REPOSITORY + ".git",

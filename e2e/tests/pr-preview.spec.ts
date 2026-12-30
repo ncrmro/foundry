@@ -13,6 +13,7 @@ import {
   deletePrefix,
   ensureBucket,
   resolvePagesPrefix,
+  s3Request,
   uploadDir,
 } from "../../scripts/s3-assets.mjs";
 
@@ -274,8 +275,15 @@ test.describe("USC-0024: Ephemeral PR Previews & Automated Visual Evidence", () 
         expect(cleaned.updated).toBe(true);
         expect(cleaned.body).toContain("Preview Environment Cleaned Up");
 
-        expect((await fetch(previewUrl)).status).toBe(404);
-        expect((await fetch(screenshotUrl)).status).toBe(404);
+        // Anonymous callers lack ListBucket, so a missing key can also return 403.
+        // Require an authenticated 404 for both objects to distinguish deletion from denial.
+        for (const [url, key] of [[previewUrl, "index.html"], [screenshotUrl, "screenshots/preview.png"]]) {
+          const head = await s3Request({
+            ...S3_BASE, method: "HEAD", pathname: `/${RUSTFS_BUCKET}/${prPrefix}/${key}`,
+          });
+          expect(head.status).toBe(404);
+          expect([403, 404]).toContain((await fetch(url)).status);
+        }
         // Sibling PR preview must remain untouched
         expect((await fetch(siblingUrl)).status).toBe(200);
       });
