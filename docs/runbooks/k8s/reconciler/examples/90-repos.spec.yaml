@@ -3,6 +3,32 @@
 # Merged lexically AFTER `00-profiles.spec.yaml` and `50-downstream-policy.spec.yaml`.
 # Only explicitly declared `settings:` keys are reconciled; omitted fields are never clobbered.
 
+teams:
+  maintainers:
+    description: Human repository maintainers (built-in Forgejo Owners team on orgs, member fallback on personal user repos)
+    forgejo_team: Owners
+    members: [maintainer]
+  foundry-authors:
+    description: Foundry implementation bot with repository write access
+    permission: write
+    members: [foundry]
+  foundry-reviewers:
+    description: Foundry review bot with read access and CODEOWNERS review routing
+    permission: read
+    members: [foundry-review]
+
+defaults:
+  teams: [foundry-authors, foundry-reviewers]
+  codeowners:
+    preserve_unmanaged: false
+    rules:
+      - pattern: ".*"
+        teams: [foundry-reviewers]
+      - pattern: '^(\.release/.*|cliff\.toml)$'
+        teams: [maintainers]
+      - pattern: '^(CODEOWNERS|docs/CODEOWNERS|\.gitea/.*|\.forgejo/.*|\.github/.*|AGENTS\.md|CLAUDE\.md|\.agents/.*)$'
+        teams: [maintainers]
+
 repositories:
   - name: docs-site
     profile: open

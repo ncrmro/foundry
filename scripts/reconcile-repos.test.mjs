@@ -1593,6 +1593,7 @@ test("reconcileCodeownersContent preserves unmanaged path rules after managed bl
 test("resolveCodeownersRules expands teams to @org/team for orgs and @member for personal users", () => {
   const teams = {
     maintainers: { members: ["ncrmro"], codeowners_mode: "members" },
+    owners: { forgejo_team: "Owners", members: ["ncrmro"] },
     "foundry-reviewers": { permission: "read", members: ["foundry-review"] },
   };
   const rules = [{ pattern: ".*", teams: ["maintainers", "foundry-reviewers"] }];
@@ -1603,6 +1604,125 @@ test("resolveCodeownersRules expands teams to @org/team for orgs and @member for
   assert.deepEqual(resolveCodeownersRules(rules, teams, "ks", "organization"), [
     { pattern: ".*", owners: ["@ncrmro", "@ks/foundry-reviewers"] },
   ]);
+
+  const ownerRules = [
+    { pattern: '^(\\.release/.*|cliff\\.toml)$', teams: ["owners"] },
+  ];
+  assert.deepEqual(resolveCodeownersRules(ownerRules, teams, "ncrmro", "user"), [
+    { pattern: '^(\\.release/.*|cliff\\.toml)$', owners: ["@ncrmro"] },
+  ]);
+  assert.deepEqual(resolveCodeownersRules(ownerRules, teams, "ks", "organization"), [
+    { pattern: '^(\\.release/.*|cliff\\.toml)$', owners: ["@ks/Owners"] },
+  ]);
+});
+
+test("reconcileRepo routes org human CODEOWNERS to @org/Owners without mutating built-in Owners team", async () => {
+  const orgTeams = [
+    { id: 11, name: "Owners", permission: "owner", includes_all_repositories: true },
+  ];
+  const membersByTeam = new Map([[11, new Set(["ncrmro"])]]);
+  const reposByTeam = new Map();
+  let codeowners = null;
+  let ownersMutations = 0;
+
+  await withMockForgejo(
+    (req) => {
+      if (req.method === "GET" && req.pathname === "/api/v1/orgs/ks") {
+        return { json: { username: "ks" } };
+      }
+      if (req.method === "GET" && req.pathname === "/api/v1/orgs/ks/teams") {
+        return { json: orgTeams };
+      }
+      if (req.method === "POST" && req.pathname === "/api/v1/orgs/ks/teams") {
+        if (String(req.body?.name ?? "").toLowerCase() === "owners") ownersMutations++;
+        const team = { id: orgTeams.length + 100, ...req.body };
+        orgTeams.push(team);
+        membersByTeam.set(team.id, new Set());
+        reposByTeam.set(team.id, new Set());
+        return { status: 201, json: team };
+      }
+      if (req.pathname.startsWith("/api/v1/teams/")) {
+        const parts = req.pathname.split("/");
+        const tid = Number(parts[4]);
+        if (tid === 11 && req.method !== "GET") {
+          ownersMutations++;
+          return { status: 500, json: { message: "must not mutate built-in Owners team" } };
+        }
+        if (parts[5] === "members" && req.method === "GET") {
+          return { json: [...(membersByTeam.get(tid) ?? [])].map((login) => ({ login })) };
+        }
+        if (parts[5] === "members" && req.method === "PUT") {
+          membersByTeam.get(tid).add(decodeURIComponent(parts[6]));
+          return { status: 204 };
+        }
+        if (parts[5] === "repos" && req.method === "GET") {
+          const slug = `${parts[6]}/${parts[7]}`;
+          return reposByTeam.get(tid)?.has(slug) ? { json: { full_name: slug } } : { status: 404, json: {} };
+        }
+        if (parts[5] === "repos" && req.method === "PUT") {
+          reposByTeam.get(tid).add(`${parts[6]}/${parts[7]}`);
+          return { status: 204 };
+        }
+      }
+      if (req.method === "GET" && req.pathname === "/api/v1/repos/ks/os") {
+        return { json: { name: "os", default_branch: "main", archived: false, mirror: false, empty: false } };
+      }
+      if (req.method === "GET" && req.pathname === "/api/v1/repos/ks/os/contents/CODEOWNERS") {
+        if (codeowners === null) return { status: 404, json: {} };
+        return { json: { sha: "sha-1", content: Buffer.from(codeowners).toString("base64") } };
+      }
+      if (req.method === "GET" && req.pathname === "/api/v1/repos/ks/os/contents/.forgejo/CODEOWNERS") {
+        return { status: 404, json: {} };
+      }
+      if (req.method === "POST" && req.pathname === "/api/v1/repos/ks/os/contents/CODEOWNERS") {
+        codeowners = Buffer.from(req.body.content, "base64").toString("utf-8");
+        return { status: 201, json: {} };
+      }
+      return { status: 404, json: { message: `unhandled ${req.method} ${req.pathname}` } };
+    },
+    async ({ baseUrl }) => {
+      const client = createClient({ baseUrl, token: "tok" });
+      const teams = {
+        maintainers: { forgejo_team: "Owners", permission: "admin", members: ["ncrmro"] },
+        "foundry-reviewers": { permission: "read", members: ["foundry-review"] },
+      };
+      const spec = {
+        owner: "ks",
+        name: "os",
+        teams: ["maintainers", "foundry-reviewers"],
+        codeowners: {
+          preserve_unmanaged: false,
+          rules: [
+            { pattern: ".*", teams: ["foundry-reviewers"] },
+            { pattern: '^(\\.release/.*|cliff\\.toml)$', teams: ["maintainers"] },
+          ],
+        },
+      };
+
+      const res = await reconcileRepo(client, spec, "ncrmro", "reconcile", REPO_ROOT, { teams });
+      assert.equal(res.status, "reconciled_with_warnings");
+      assert.equal(ownersMutations, 0, "must never create, patch, or attach built-in Owners team");
+      assert.ok(res.warnings.includes("skipped_builtin_owners_team:ks/Owners"));
+      assert.match(codeowners, /\.\* @ks\/foundry-reviewers/);
+      assert.match(codeowners, /\^\(\\\.release\/\.\*\|cliff\\\.toml\)\$ @ks\/Owners/);
+
+      // Normal happy path: maintainers referenced only in codeowners.rules (no permission, not in spec.teams)
+      const cleanTeams = {
+        maintainers: { forgejo_team: "Owners", members: ["ncrmro"] },
+        "foundry-reviewers": { permission: "read", members: ["foundry-review"] },
+      };
+      const cleanSpec = {
+        owner: "ks",
+        name: "os",
+        teams: ["foundry-reviewers"],
+        codeowners: spec.codeowners,
+      };
+      const second = await reconcileRepo(client, cleanSpec, "ncrmro", "reconcile", REPO_ROOT, { teams: cleanTeams });
+      assert.equal(second.status, "in_sync");
+      assert.deepEqual(second.warnings, []);
+      assert.equal(ownersMutations, 0);
+    }
+  );
 });
 
 test("reconcileRepo projects teams to personal-owner collaborators and idempotent PR fallback for protected CODEOWNERS", async () => {

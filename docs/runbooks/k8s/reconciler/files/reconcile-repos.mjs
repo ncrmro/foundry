@@ -1972,6 +1972,17 @@ export async function reconcileRepo(client, spec, currentUser, mode, specDir, op
             (t) => String(t?.name ?? "").toLowerCase() === forgejoTeamName.toLowerCase()
           ) ?? null;
 
+        // Forgejo's built-in `Owners` team (`permission: "owner"`, `includes_all_repositories: true`)
+        // is managed by the organization itself. Never create, PATCH, prune, or attach repos to it;
+        // allow referencing it in `teams:` / `codeowners.rules` for `@<org>/Owners` routing only.
+        if (
+          forgejoTeamName.toLowerCase() === "owners" ||
+          String(team?.permission ?? "").toLowerCase() === "owner"
+        ) {
+          result.warnings.push(`skipped_builtin_owners_team:${owner}/${forgejoTeamName}`);
+          continue;
+        }
+
         if (!team) {
           result.drift.push(`org_team_missing:${owner}/${forgejoTeamName}`);
           if (mode === "reconcile") {
