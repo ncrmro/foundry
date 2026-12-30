@@ -1242,6 +1242,33 @@ function defaultUnitsMapForPermission(permission) {
   return map;
 }
 
+const orgTeamLocks = new WeakMap();
+
+async function withOrgTeamLock(client, owner, teamName, fn) {
+  let locks = orgTeamLocks.get(client);
+  if (!locks) {
+    locks = new Map();
+    orgTeamLocks.set(client, locks);
+  }
+  const key = `${String(owner).toLowerCase()}/${String(teamName).toLowerCase()}`;
+  const prev = locks.get(key) ?? Promise.resolve();
+  let release;
+  const next = new Promise((resolve) => {
+    release = resolve;
+  });
+  const chained = prev.then(() => next);
+  locks.set(key, chained);
+  await prev;
+  try {
+    return await fn();
+  } finally {
+    release();
+    if (locks.get(key) === chained) {
+      locks.delete(key);
+    }
+  }
+}
+
 async function getOrgTeamsCached(client, owner) {
   let byOrg = orgTeamsCache.get(client);
   if (!byOrg) {
@@ -1250,8 +1277,14 @@ async function getOrgTeamsCached(client, owner) {
   }
   const key = String(owner).toLowerCase();
   if (!byOrg.has(key)) {
-    const list = await client.paginate(`/orgs/${encodeURIComponent(owner)}/teams`);
-    byOrg.set(key, Array.isArray(list) ? list : []);
+    const p = client
+      .paginate(`/orgs/${encodeURIComponent(owner)}/teams`)
+      .then((list) => (Array.isArray(list) ? list : []))
+      .catch((err) => {
+        byOrg.delete(key);
+        throw err;
+      });
+    byOrg.set(key, p);
   }
   return byOrg.get(key);
 }
@@ -1263,13 +1296,21 @@ async function getTeamMembersCached(client, teamId) {
     teamMembersCache.set(client, byTeam);
   }
   if (!byTeam.has(teamId)) {
-    const list = await client.paginate(`/teams/${encodeURIComponent(teamId)}/members`);
-    const logins = new Set(
-      (Array.isArray(list) ? list : [])
-        .map((m) => String(m?.login ?? m?.username ?? "").toLowerCase())
-        .filter(Boolean)
-    );
-    byTeam.set(teamId, logins);
+    const p = client
+      .paginate(`/teams/${encodeURIComponent(teamId)}/members`)
+      .then(
+        (list) =>
+          new Set(
+            (Array.isArray(list) ? list : [])
+              .map((m) => String(m?.login ?? m?.username ?? "").toLowerCase())
+              .filter(Boolean)
+          )
+      )
+      .catch((err) => {
+        byTeam.delete(teamId);
+        throw err;
+      });
+    byTeam.set(teamId, p);
   }
   return byTeam.get(teamId);
 }
@@ -1280,11 +1321,13 @@ async function getTeamMembersCached(client, teamId) {
  * - Renders managed rules inside `# BEGIN FOUNDRY MANAGED CODEOWNERS` /
  *   `# END FOUNDRY MANAGED CODEOWNERS` markers.
  * - Preserves unmanaged comments and non-overlapping path rules verbatim
- *   AFTER the managed block (so a managed catch-all `.*` never overrides
- *   repo-specific path rules under Forgejo's last-match-wins semantics).
+ *   AFTER the managed block. Note that Forgejo 17 unions owners across all
+ *   matching CODEOWNERS lines (it is not last-match-wins), so managed rules
+ *   and preserved repo-specific rules compose additively.
+ * - Rejects malformed (unmatched or nested) managed markers fail-closed so
+ *   unmanaged policy lines are never accidentally stripped.
  * - Folds duplicate unmanaged lines whose pattern is now managed so rules are
- *   never duplicated or shadowed, converging in a single pass with zero churn
- *   on subsequent runs.
+ *   never duplicated, converging in a single pass with zero churn on subsequent runs.
  */
 export function reconcileCodeownersContent(existingText, desiredRules = [], options = {}) {
   const preserveUnmanaged = options.preserveUnmanaged !== false;
@@ -1314,10 +1357,16 @@ export function reconcileCodeownersContent(existingText, desiredRules = [], opti
     for (const line of lines) {
       const trimmed = line.trim();
       if (trimmed === CODEOWNERS_BEGIN) {
+        if (inManagedBlock) {
+          throw new Error("Malformed CODEOWNERS: nested BEGIN FOUNDRY MANAGED CODEOWNERS marker");
+        }
         inManagedBlock = true;
         continue;
       }
       if (trimmed === CODEOWNERS_END) {
+        if (!inManagedBlock) {
+          throw new Error("Malformed CODEOWNERS: unmatched END FOUNDRY MANAGED CODEOWNERS marker");
+        }
         inManagedBlock = false;
         continue;
       }
@@ -1330,6 +1379,9 @@ export function reconcileCodeownersContent(existingText, desiredRules = [], opti
         }
       }
       preservedLines.push(line);
+    }
+    if (inManagedBlock) {
+      throw new Error("Malformed CODEOWNERS: unterminated BEGIN FOUNDRY MANAGED CODEOWNERS marker");
     }
     while (preservedLines.length > 0 && preservedLines[0].trim() === "") preservedLines.shift();
     while (preservedLines.length > 0 && preservedLines[preservedLines.length - 1].trim() === "") {
@@ -1866,14 +1918,24 @@ async function deliverFileUpdatesViaPr(client, rp, defaultBranch, branchName, pr
   }
 
   const openPrs = await client.paginate(`${rp}/pulls?state=open`);
-  const existingPr = openPrs.find((p) => p?.head?.ref === branchName) ?? null;
+  const existingPr =
+    openPrs.find(
+      (p) =>
+        p?.head?.ref === branchName &&
+        (p?.head?.repo_id == null ||
+          p?.base?.repo_id == null ||
+          p.head.repo_id === p.base.repo_id)
+    ) ?? null;
+  const safePrBody = /\bauto-merge\s*:\s*false\b/i.test(String(prBody ?? ""))
+    ? prBody
+    : `${prBody}\n\nAuto-merge: false`;
   let openedPr = null;
   if (!existingPr) {
     openedPr = await client.request("POST", `${rp}/pulls`, {
       title: prTitle,
       head: branchName,
       base: defaultBranch,
-      body: prBody,
+      body: safePrBody,
     });
   }
   return { written, openedPr };
@@ -1902,8 +1964,16 @@ export async function reconcileRepo(client, spec, currentUser, mode, specDir, op
       result.status = "drift_detected";
       return result;
     }
-    const createPath =
-      owner === currentUser ? "/user/repos" : `/admin/users/${encodeURIComponent(owner)}/repos`;
+    let createPath;
+    if (String(owner).toLowerCase() === String(currentUser ?? "").toLowerCase()) {
+      createPath = "/user/repos";
+    } else {
+      const targetOwnerKind = await probeOwnerKind(client, owner);
+      createPath =
+        targetOwnerKind === "organization"
+          ? `/orgs/${encodeURIComponent(owner)}/repos`
+          : `/admin/users/${encodeURIComponent(owner)}/repos`;
+    }
     const autoInit = spec.auto_init ?? true;
     const createPayload = {
       name,
@@ -1962,94 +2032,146 @@ export async function reconcileRepo(client, spec, currentUser, mode, specDir, op
   const derivedCollaborators = {};
   if (referencedTeamNames.length > 0) {
     if (ownerKind === "organization") {
-      const orgTeams = await getOrgTeamsCached(client, owner);
       for (const logicalName of referencedTeamNames) {
         const teamDef = teamsCatalog[logicalName];
         if (!teamDef.permission) continue;
         const forgejoTeamName = teamDef.forgejo_team ?? logicalName;
-        let team =
-          orgTeams.find(
-            (t) => String(t?.name ?? "").toLowerCase() === forgejoTeamName.toLowerCase()
-          ) ?? null;
 
-        // Forgejo's built-in `Owners` team (`permission: "owner"`, `includes_all_repositories: true`)
-        // is managed by the organization itself. Never create, PATCH, prune, or attach repos to it;
-        // allow referencing it in `teams:` / `codeowners.rules` for `@<org>/Owners` routing only.
-        if (
-          forgejoTeamName.toLowerCase() === "owners" ||
-          String(team?.permission ?? "").toLowerCase() === "owner"
-        ) {
-          result.warnings.push(`skipped_builtin_owners_team:${owner}/${forgejoTeamName}`);
-          continue;
-        }
+        const team = await withOrgTeamLock(client, owner, forgejoTeamName, async () => {
+          const orgTeams = await getOrgTeamsCached(client, owner);
+          let currentTeam =
+            orgTeams.find(
+              (t) => String(t?.name ?? "").toLowerCase() === forgejoTeamName.toLowerCase()
+            ) ?? null;
 
-        if (!team) {
-          result.drift.push(`org_team_missing:${owner}/${forgejoTeamName}`);
-          if (mode === "reconcile") {
-            team = await client.request("POST", `/orgs/${encodeURIComponent(owner)}/teams`, {
-              name: forgejoTeamName,
-              description: teamDef.description ?? "",
-              permission: teamDef.permission,
-              includes_all_repositories: Boolean(teamDef.includes_all_repositories ?? false),
-              units_map: teamDef.units_map ?? defaultUnitsMapForPermission(teamDef.permission),
-            });
-            orgTeams.push(team);
-            result.actions.push(`created_org_team:${owner}/${forgejoTeamName}`);
+          // Forgejo's built-in `Owners` team (`permission: "owner"`, `includes_all_repositories: true`)
+          // is managed by the organization itself. Never create, PATCH, prune, or attach repos to it;
+          // allow referencing it in `teams:` / `codeowners.rules` for `@<org>/Owners` routing only.
+          if (
+            forgejoTeamName.toLowerCase() === "owners" ||
+            String(currentTeam?.permission ?? "").toLowerCase() === "owner"
+          ) {
+            result.warnings.push(`skipped_builtin_owners_team:${owner}/${forgejoTeamName}`);
+            return null;
           }
-        } else if (team.permission !== teamDef.permission) {
-          result.drift.push(
-            `org_team_permission_drifted:${owner}/${forgejoTeamName}:${teamDef.permission}`
-          );
-          if (mode === "reconcile") {
-            await client.request("PATCH", `/teams/${encodeURIComponent(team.id)}`, {
-              name: forgejoTeamName,
-              permission: teamDef.permission,
-              units_map: teamDef.units_map ?? defaultUnitsMapForPermission(teamDef.permission),
-            });
-            team.permission = teamDef.permission;
-            result.actions.push(
-              `updated_org_team:${owner}/${forgejoTeamName}:${teamDef.permission}`
-            );
-          }
-        }
 
-        if (team?.id != null) {
-          const desiredMembers = teamDef.members ?? [];
-          if (desiredMembers.length > 0) {
-            const existingMembers = await getTeamMembersCached(client, team.id);
-            for (const member of desiredMembers) {
-              if (!existingMembers.has(member.toLowerCase())) {
-                result.drift.push(`org_team_member_missing:${owner}/${forgejoTeamName}:${member}`);
-                if (mode === "reconcile") {
-                  await client.request(
-                    "PUT",
-                    `/teams/${encodeURIComponent(team.id)}/members/${encodeURIComponent(member)}`
-                  );
-                  existingMembers.add(member.toLowerCase());
-                  result.actions.push(
-                    `added_org_team_member:${owner}/${forgejoTeamName}:${member}`
-                  );
-                }
+          const desiredIncludesAll = Boolean(teamDef.includes_all_repositories ?? false);
+          const desiredUnitsMap = teamDef.units_map ?? defaultUnitsMapForPermission(teamDef.permission);
+
+          if (!currentTeam) {
+            result.drift.push(`org_team_missing:${owner}/${forgejoTeamName}`);
+            if (mode === "reconcile") {
+              currentTeam = await client.request("POST", `/orgs/${encodeURIComponent(owner)}/teams`, {
+                name: forgejoTeamName,
+                description: teamDef.description ?? "",
+                permission: teamDef.permission,
+                includes_all_repositories: desiredIncludesAll,
+                units_map: desiredUnitsMap,
+              });
+              orgTeams.push(currentTeam);
+              result.actions.push(`created_org_team:${owner}/${forgejoTeamName}`);
+            }
+          } else {
+            const permissionDrifted = currentTeam.permission !== teamDef.permission;
+            const includesAllDrifted =
+              typeof currentTeam.includes_all_repositories === "boolean" &&
+              currentTeam.includes_all_repositories !== desiredIncludesAll;
+            const unitsMapDrifted =
+              currentTeam.units_map &&
+              typeof currentTeam.units_map === "object" &&
+              Object.entries(desiredUnitsMap).some(
+                ([unit, perm]) => currentTeam.units_map[unit] !== perm
+              );
+            if (permissionDrifted || includesAllDrifted || unitsMapDrifted) {
+              if (permissionDrifted) {
+                result.drift.push(
+                  `org_team_permission_drifted:${owner}/${forgejoTeamName}:${teamDef.permission}`
+                );
+              }
+              if (includesAllDrifted) {
+                result.drift.push(
+                  `org_team_scope_drifted:${owner}/${forgejoTeamName}:includes_all_repositories=${desiredIncludesAll}`
+                );
+              }
+              if (unitsMapDrifted) {
+                result.drift.push(`org_team_units_drifted:${owner}/${forgejoTeamName}`);
+              }
+              if (mode === "reconcile") {
+                await client.request("PATCH", `/teams/${encodeURIComponent(currentTeam.id)}`, {
+                  name: forgejoTeamName,
+                  permission: teamDef.permission,
+                  includes_all_repositories: desiredIncludesAll,
+                  units_map: desiredUnitsMap,
+                });
+                currentTeam.permission = teamDef.permission;
+                currentTeam.includes_all_repositories = desiredIncludesAll;
+                currentTeam.units_map = { ...(currentTeam.units_map ?? {}), ...desiredUnitsMap };
+                result.actions.push(
+                  `updated_org_team:${owner}/${forgejoTeamName}:${teamDef.permission}`
+                );
               }
             }
           }
 
-          if (!team.includes_all_repositories) {
-            const hasRepo = await client.request(
-              "GET",
-              `/teams/${encodeURIComponent(team.id)}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}`,
-              null,
-              { allow404: true }
-            );
-            if (!hasRepo) {
-              result.drift.push(`org_team_repo_missing:${owner}/${forgejoTeamName}`);
-              if (mode === "reconcile") {
-                await client.request(
-                  "PUT",
-                  `/teams/${encodeURIComponent(team.id)}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}`
-                );
-                result.actions.push(`attached_org_team_repo:${owner}/${forgejoTeamName}`);
+          if (currentTeam?.id != null) {
+            const desiredMembers = teamDef.members ?? [];
+            const desiredMemberSet = new Set(desiredMembers.map((m) => m.toLowerCase()));
+            if (desiredMembers.length > 0 || teamDef.prune_members === true) {
+              const existingMembers = await getTeamMembersCached(client, currentTeam.id);
+              for (const member of desiredMembers) {
+                if (!existingMembers.has(member.toLowerCase())) {
+                  result.drift.push(`org_team_member_missing:${owner}/${forgejoTeamName}:${member}`);
+                  if (mode === "reconcile") {
+                    await client.request(
+                      "PUT",
+                      `/teams/${encodeURIComponent(currentTeam.id)}/members/${encodeURIComponent(member)}`
+                    );
+                    existingMembers.add(member.toLowerCase());
+                    result.actions.push(
+                      `added_org_team_member:${owner}/${forgejoTeamName}:${member}`
+                    );
+                  }
+                }
               }
+              if (teamDef.prune_members === true) {
+                for (const existingMember of [...existingMembers]) {
+                  if (!desiredMemberSet.has(existingMember)) {
+                    result.drift.push(
+                      `org_team_member_extra:${owner}/${forgejoTeamName}:${existingMember}`
+                    );
+                    if (mode === "reconcile") {
+                      await client.request(
+                        "DELETE",
+                        `/teams/${encodeURIComponent(currentTeam.id)}/members/${encodeURIComponent(existingMember)}`
+                      );
+                      existingMembers.delete(existingMember);
+                      result.actions.push(
+                        `pruned_org_team_member:${owner}/${forgejoTeamName}:${existingMember}`
+                      );
+                    }
+                  }
+                }
+              }
+            }
+          }
+          return currentTeam;
+        });
+
+        if (team?.id != null && !team.includes_all_repositories) {
+          const hasRepo = await client.request(
+            "GET",
+            `/teams/${encodeURIComponent(team.id)}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}`,
+            null,
+            { allow404: true }
+          );
+          if (!hasRepo) {
+            result.drift.push(`org_team_repo_missing:${owner}/${forgejoTeamName}`);
+            if (mode === "reconcile") {
+              await client.request(
+                "PUT",
+                `/teams/${encodeURIComponent(team.id)}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}`
+              );
+              result.actions.push(`attached_org_team_repo:${owner}/${forgejoTeamName}`);
             }
           }
         }
@@ -2111,15 +2233,24 @@ export async function reconcileRepo(client, spec, currentUser, mode, specDir, op
   for (const [relPath, refName] of Object.entries(spec.file_refs ?? {})) {
     managedFiles[relPath] = readContainedSpecFile(specDir, refName);
   }
+  const CODEOWNERS_CANDIDATE_PATHS = [
+    "CODEOWNERS",
+    "docs/CODEOWNERS",
+    ".gitea/CODEOWNERS",
+    ".forgejo/CODEOWNERS",
+  ];
   const hasDeclarativeCodeowners = Boolean(
     spec.codeowners && Array.isArray(spec.codeowners.rules) && spec.codeowners.rules.length > 0
   );
-  const seedFiles = { ...(spec.seed_files ?? {}) };
+  const seedFiles = {};
+  for (const [relPath, rawDesired] of Object.entries(spec.seed_files ?? {})) {
+    if (hasDeclarativeCodeowners && CODEOWNERS_CANDIDATE_PATHS.includes(relPath)) {
+      continue;
+    }
+    seedFiles[relPath] = rawDesired;
+  }
   for (const [relPath, refName] of Object.entries(spec.seed_file_refs ?? {})) {
-    if (
-      hasDeclarativeCodeowners &&
-      ["CODEOWNERS", ".forgejo/CODEOWNERS", ".gitea/CODEOWNERS", "docs/CODEOWNERS"].includes(relPath)
-    ) {
+    if (hasDeclarativeCodeowners && CODEOWNERS_CANDIDATE_PATHS.includes(relPath)) {
       continue;
     }
     seedFiles[relPath] = readContainedSpecFile(specDir, refName);
@@ -2259,28 +2390,41 @@ export async function reconcileRepo(client, spec, currentUser, mode, specDir, op
     if (resolvedCoRules.length > 0) {
       let coPath = spec.codeowners.path ?? null;
       let existingCoFile = null;
-      if (coPath) {
-        existingCoFile = await client.request(
+      const foundCoFiles = [];
+      for (const candidate of CODEOWNERS_CANDIDATE_PATHS) {
+        const found = await client.request(
           "GET",
-          `${rp}/contents/${encodePathSegments(coPath)}?ref=${encodeURIComponent(defaultBranch)}`,
+          `${rp}/contents/${encodePathSegments(candidate)}?ref=${encodeURIComponent(defaultBranch)}`,
           null,
           { allow404: true }
         );
-      } else {
-        for (const candidate of ["CODEOWNERS", ".forgejo/CODEOWNERS"]) {
-          const found = await client.request(
+        if (found !== null) {
+          foundCoFiles.push({ path: candidate, file: found });
+        }
+      }
+      if (coPath) {
+        const match = foundCoFiles.find((f) => f.path === coPath);
+        if (match) {
+          existingCoFile = match.file;
+        } else if (!CODEOWNERS_CANDIDATE_PATHS.includes(coPath)) {
+          existingCoFile = await client.request(
             "GET",
-            `${rp}/contents/${encodePathSegments(candidate)}?ref=${encodeURIComponent(defaultBranch)}`,
+            `${rp}/contents/${encodePathSegments(coPath)}?ref=${encodeURIComponent(defaultBranch)}`,
             null,
             { allow404: true }
           );
-          if (found !== null) {
-            coPath = candidate;
-            existingCoFile = found;
-            break;
-          }
         }
-        if (!coPath) coPath = "CODEOWNERS";
+      } else if (foundCoFiles.length > 0) {
+        // Mirror Forgejo 17 lookup order: CODEOWNERS -> docs/CODEOWNERS -> .gitea/CODEOWNERS -> .forgejo/CODEOWNERS
+        coPath = foundCoFiles[0].path;
+        existingCoFile = foundCoFiles[0].file;
+      } else {
+        coPath = "CODEOWNERS";
+      }
+      for (const extra of foundCoFiles) {
+        if (extra.path !== coPath) {
+          result.warnings.push(`codeowners_shadow_file:${extra.path} (active=${coPath})`);
+        }
       }
 
       const existingCoText = existingCoFile?.content
@@ -2599,7 +2743,7 @@ export async function reconcileRepo(client, spec, currentUser, mode, specDir, op
   }
 
   const canWriteDirectWorkflows = Boolean(spec.reconcile_workflow_files) && delivery !== "pr";
-  const canDeliverPrWorkflows = delivery === "pr";
+  const canDeliverPrWorkflows = delivery === "pr" && spec.reconcile_workflow_files !== false;
   const prWorkflowUpdates = [];
 
   for (const foundPath of targetPaths) {
@@ -2721,7 +2865,7 @@ export async function reconcileActionsVariablesAtPrefix(
   const activeNames = new Set();
   for (const [varName, rawVal] of Object.entries(desiredVars ?? {})) {
     if (rawVal === undefined || rawVal === null) continue;
-    activeNames.add(varName);
+    activeNames.add(String(varName).toUpperCase());
     const wantVal = String(rawVal);
     const vp = `${apiPrefix}/actions/variables/${encodeURIComponent(varName)}`;
     const existingVar = await client.request("GET", vp, null, { allow404: true });
@@ -2741,7 +2885,7 @@ export async function reconcileActionsVariablesAtPrefix(
   }
 
   for (const varName of deleteVars ?? []) {
-    if (!varName || activeNames.has(varName)) continue;
+    if (!varName || activeNames.has(String(varName).toUpperCase())) continue;
     const vp = `${apiPrefix}/actions/variables/${encodeURIComponent(varName)}`;
     const existingVar = await client.request("GET", vp, null, { allow404: true });
     if (existingVar !== null) {

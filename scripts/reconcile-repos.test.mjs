@@ -1986,3 +1986,228 @@ test("loadSpecs layers top-level teams and repo codeowners cleanly and rejects i
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("reconcileCodeownersContent rejects unmatched or nested markers fail-closed", () => {
+  assert.throws(
+    () =>
+      reconcileCodeownersContent(
+        "# BEGIN FOUNDRY MANAGED CODEOWNERS\n.* @foundry-review\n# unmanaged without end\n",
+        [{ pattern: ".*", owners: ["@foundry-review"] }]
+      ),
+    /unterminated BEGIN/
+  );
+  assert.throws(
+    () =>
+      reconcileCodeownersContent(
+        ".* @ncrmro\n# END FOUNDRY MANAGED CODEOWNERS\n",
+        [{ pattern: ".*", owners: ["@foundry-review"] }]
+      ),
+    /unmatched END/
+  );
+  assert.throws(
+    () =>
+      reconcileCodeownersContent(
+        "# BEGIN FOUNDRY MANAGED CODEOWNERS\n# BEGIN FOUNDRY MANAGED CODEOWNERS\n# END FOUNDRY MANAGED CODEOWNERS\n",
+        [{ pattern: ".*", owners: ["@foundry-review"] }]
+      ),
+    /nested BEGIN/
+  );
+});
+
+test("concurrent org-team reconciliation serializes team creation, prunes extra members, and patches scope/units drift", async () => {
+  const orgTeams = [
+    {
+      id: 200,
+      name: "foundry-reviewers",
+      permission: "read",
+      includes_all_repositories: true,
+      units_map: { "repo.code": "write" },
+    },
+  ];
+  const membersByTeam = new Map([[200, new Set(["foundry-review", "stale-bot"])]]);
+  const reposByTeam = new Map([[200, new Set()]]);
+  let createCalls = 0;
+  let patchCalls = 0;
+  let pruneCalls = 0;
+
+  await withMockForgejo(
+    (req) => {
+      if (req.method === "GET" && req.pathname === "/api/v1/orgs/ks") {
+        return { json: { username: "ks" } };
+      }
+      if (req.method === "GET" && req.pathname === "/api/v1/orgs/ks/teams") {
+        return { json: [...orgTeams] };
+      }
+      if (req.method === "POST" && req.pathname === "/api/v1/orgs/ks/teams") {
+        createCalls += 1;
+        if (orgTeams.some((t) => t.name === req.body.name)) {
+          return { status: 422, json: { message: "Team already exists" } };
+        }
+        const created = { id: 200 + orgTeams.length, ...req.body };
+        orgTeams.push(created);
+        membersByTeam.set(created.id, new Set());
+        reposByTeam.set(created.id, new Set());
+        return { status: 201, json: created };
+      }
+      if (req.method === "PATCH" && req.pathname === "/api/v1/teams/200") {
+        patchCalls += 1;
+        Object.assign(orgTeams[0], req.body);
+        return { json: orgTeams[0] };
+      }
+      if (req.pathname.startsWith("/api/v1/teams/")) {
+        const parts = req.pathname.split("/");
+        const tid = Number(parts[4]);
+        if (parts[5] === "members" && req.method === "GET") {
+          return { json: [...(membersByTeam.get(tid) ?? [])].map((login) => ({ login })) };
+        }
+        if (parts[5] === "members" && req.method === "PUT") {
+          membersByTeam.get(tid).add(parts[6]);
+          return { status: 204 };
+        }
+        if (parts[5] === "members" && req.method === "DELETE") {
+          pruneCalls += 1;
+          membersByTeam.get(tid).delete(parts[6]);
+          return { status: 204 };
+        }
+        if (parts[5] === "repos" && req.method === "GET") {
+          const slug = `${parts[6]}/${parts[7]}`;
+          return reposByTeam.get(tid)?.has(slug) ? { json: { full_name: slug } } : { status: 404, json: {} };
+        }
+        if (parts[5] === "repos" && req.method === "PUT") {
+          reposByTeam.get(tid).add(`${parts[6]}/${parts[7]}`);
+          return { status: 204 };
+        }
+      }
+      if (req.method === "GET" && /^\/api\/v1\/repos\/ks\/repo-[1-4]$/.test(req.pathname)) {
+        const name = req.pathname.split("/").pop();
+        return { json: { name, default_branch: "main", archived: false, mirror: false, empty: false } };
+      }
+      return { status: 404, json: {} };
+    },
+    async ({ baseUrl }) => {
+      const client = createClient({ baseUrl, token: "tok" });
+      const teams = {
+        "foundry-authors": { permission: "write", members: ["foundry"] },
+        "foundry-reviewers": {
+          permission: "read",
+          members: ["foundry-review"],
+          includes_all_repositories: false,
+          prune_members: true,
+        },
+      };
+      const specs = ["repo-1", "repo-2", "repo-3", "repo-4"].map((name) => ({
+        owner: "ks",
+        name,
+        teams: ["foundry-authors", "foundry-reviewers"],
+      }));
+
+      const results = await mapWithConcurrency(specs, 4, (s) =>
+        reconcileRepo(client, s, "ncrmro", "reconcile", REPO_ROOT, { teams })
+      );
+      assert.equal(createCalls, 1, "concurrent workers must create foundry-authors exactly once");
+      assert.equal(patchCalls, 1, "scope/units drift on foundry-reviewers patched once");
+      assert.equal(pruneCalls, 1, "stale-bot pruned once");
+      assert.ok(!membersByTeam.get(200).has("stale-bot"));
+      assert.equal(orgTeams[0].includes_all_repositories, false);
+      assert.equal(orgTeams[0].units_map["repo.code"], "read");
+      for (const r of results) {
+        assert.notEqual(r.status, "error");
+      }
+    }
+  );
+});
+
+test("reconcileRepo respects reconcile_workflow_files: false under delivery: pr, probes all 4 CODEOWNERS paths, creates org repos via /orgs, and ignores fork PRs", async () => {
+  let createdPath = null;
+  let openedPrPayloads = [];
+  const wfContent = "name: Validate\non: [pull_request]\njobs:\n  test:\n    runs-on: ubuntu-nano\n    steps:\n      - run: echo ok\n";
+
+  await withMockForgejo(
+    (req) => {
+      if (req.method === "GET" && req.pathname === "/api/v1/orgs/ks") {
+        return { json: { username: "ks" } };
+      }
+      if (req.method === "GET" && req.pathname === "/api/v1/repos/ks/new-repo") {
+        return createdPath
+          ? { json: { name: "new-repo", default_branch: "main", archived: false, mirror: false, empty: false } }
+          : { status: 404, json: {} };
+      }
+      if (req.method === "POST" && req.pathname === "/api/v1/orgs/ks/repos") {
+        createdPath = req.pathname;
+        return { status: 201, json: { name: "new-repo", default_branch: "main", archived: false, mirror: false, empty: false } };
+      }
+      if (req.method === "GET" && req.pathname === "/api/v1/repos/ks/new-repo/contents/docs/CODEOWNERS") {
+        return { json: { sha: "sha-docs", content: Buffer.from(".* @someone\n").toString("base64") } };
+      }
+      if (req.method === "GET" && req.pathname === "/api/v1/repos/ks/new-repo/contents/.forgejo/CODEOWNERS") {
+        return { json: { sha: "sha-fg", content: Buffer.from(".* @other\n").toString("base64") } };
+      }
+      if (req.method === "GET" && req.pathname === "/api/v1/repos/ks/new-repo/contents/.forgejo/workflows") {
+        return { json: [{ type: "file", name: "validate.yaml", path: ".forgejo/workflows/validate.yaml", sha: "wf-1" }] };
+      }
+      if (req.method === "GET" && req.pathname === "/api/v1/repos/ks/new-repo/contents/.forgejo/workflows/validate.yaml") {
+        return { json: { sha: "wf-1", content: Buffer.from(wfContent).toString("base64") } };
+      }
+      if (req.method === "GET" && req.pathname === "/api/v1/repos/ks/new-repo/branches/chore/foundry-reconcile-codeowners") {
+        return { status: 404, json: {} };
+      }
+      if (req.method === "POST" && req.pathname === "/api/v1/repos/ks/new-repo/branches") {
+        return { status: 201, json: { name: req.body.new_branch_name } };
+      }
+      if (req.method === "PUT" && req.pathname === "/api/v1/repos/ks/new-repo/contents/docs/CODEOWNERS") {
+        return { json: {} };
+      }
+      if (req.method === "GET" && req.pathname === "/api/v1/repos/ks/new-repo/pulls") {
+        // Fork PR with colliding head.ref must NOT suppress same-repo reconciler PR
+        return {
+          json: [
+            {
+              number: 99,
+              head: { ref: "chore/foundry-reconcile-codeowners", repo_id: 999 },
+              base: { ref: "main", repo_id: 1 },
+            },
+          ],
+        };
+      }
+      if (req.method === "POST" && req.pathname === "/api/v1/repos/ks/new-repo/pulls") {
+        openedPrPayloads.push(req.body);
+        return { status: 201, json: { number: 100 } };
+      }
+      return { status: 404, json: {} };
+    },
+    async ({ baseUrl }) => {
+      const client = createClient({ baseUrl, token: "tok" });
+      const res = await reconcileRepo(
+        client,
+        {
+          owner: "ks",
+          name: "new-repo",
+          delivery: "pr",
+          reconcile_workflow_files: false,
+          seed_files: { ".forgejo/CODEOWNERS": ".* @should-be-suppressed\n" },
+          codeowners: {
+            rules: [{ pattern: ".*", owners: ["@foundry-review"] }],
+          },
+          workflow_concurrency: {
+            validate: { group: "validate-${{ forgejo.ref }}", "cancel-in-progress": true },
+          },
+        },
+        "ncrmro",
+        "reconcile",
+        REPO_ROOT
+      );
+      assert.equal(createdPath, "/api/v1/orgs/ks/repos", "org repo creation must use /orgs/{owner}/repos");
+      assert.ok(
+        res.warnings.some((w) => w.startsWith("codeowners_shadow_file:.forgejo/CODEOWNERS")),
+        "must warn about competing lower-priority shadow CODEOWNERS"
+      );
+      assert.ok(
+        res.warnings.some((w) => w.startsWith("workflow_concurrency_missing:")),
+        "reconcile_workflow_files: false must keep workflow checks audit-only even under delivery: pr"
+      );
+      assert.equal(openedPrPayloads.length, 1, "only CODEOWNERS PR should be opened, not a workflow PR");
+      assert.equal(openedPrPayloads[0].head, "chore/foundry-reconcile-codeowners");
+      assert.match(openedPrPayloads[0].body, /Auto-merge:\s*false/i);
+    }
+  );
+});

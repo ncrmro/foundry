@@ -43,7 +43,7 @@ profiles:
       default_delete_branch_after_merge: true
     branch_protection:
       branch_name: main
-      enable_push: true
+      enable_push: false
       apply_to_admins: false
       enable_merge_whitelist: false
       merge_whitelist_usernames: []
@@ -80,7 +80,7 @@ profiles:
       default_delete_branch_after_merge: true
     branch_protection:
       branch_name: main
-      enable_push: true
+      enable_push: false
       apply_to_admins: true
       required_approvals: 1
       dismiss_stale_approvals: true
@@ -110,7 +110,7 @@ profiles:
       FOUNDRY_REQUIRE_SIGNED_COMMITS: "true"
     branch_protection:
       branch_name: main
-      enable_push: true
+      enable_push: false
       apply_to_admins: true
       required_approvals: 1
       dismiss_stale_approvals: true
