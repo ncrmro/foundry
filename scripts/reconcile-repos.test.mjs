@@ -28,6 +28,7 @@ import {
   reconcileOrg,
   reconcilePinnedWorkflowsContent,
   reconcileRepo,
+  reconcileRepoWithReport,
   reconcileUser,
   reconcileWorkflowConcurrencyContent,
   resolveCodeownersRules,
@@ -1852,6 +1853,7 @@ test("reconcileRepo projects teams to personal-owner collaborators and idempoten
       const spec = {
         owner: "ncrmro",
         name: "research",
+        seed_files: { ".forgejo/CODEOWNERS": ".* @legacy" },
         teams: ["foundry-authors", "foundry-reviewers"],
         codeowners: {
           rules: [{ pattern: ".*", teams: ["maintainers", "foundry-reviewers"] }],
@@ -1864,6 +1866,7 @@ test("reconcileRepo projects teams to personal-owner collaborators and idempoten
       assert.ok(audit.drift.includes("collaborator:foundry:write"));
       assert.ok(audit.drift.includes("collaborator:foundry-review:read"));
       assert.ok(audit.drift.includes("codeowners:CODEOWNERS_drifted"));
+      assert.ok(!audit.drift.some((v) => v.startsWith("seed_file:")));
       assert.equal(permWrites, 0);
       assert.equal(prOpens, 0);
 
@@ -1944,7 +1947,7 @@ test("reconcileRepo creates native Forgejo org teams, attaches repos, writes @or
         if (codeowners === null) return { status: 404, json: {} };
         return { json: { sha: "sha-1", content: Buffer.from(codeowners).toString("base64") } };
       }
-      if (req.method === "GET" && req.pathname === "/api/v1/repos/ks/os/contents/.forgejo/CODEOWNERS") {
+      if (req.method === "GET" && [".forgejo", ".gitea", "docs"].some(dir => req.pathname === `/api/v1/repos/ks/os/contents/${dir}/CODEOWNERS`)) {
         return { status: 404, json: {} };
       }
       if (req.method === "POST" && req.pathname === "/api/v1/repos/ks/os/contents/CODEOWNERS") {
@@ -1963,6 +1966,7 @@ test("reconcileRepo creates native Forgejo org teams, attaches repos, writes @or
       const spec = {
         owner: "ks",
         name: "os",
+        seed_files: { ".forgejo/CODEOWNERS": ".* @legacy\n^policy/ @human\n" },
         teams: ["foundry-authors", "foundry-reviewers"],
         codeowners: {
           rules: [{ pattern: ".*", owners: ["@ncrmro"], teams: ["foundry-reviewers"] }],
@@ -1978,6 +1982,8 @@ test("reconcileRepo creates native Forgejo org teams, attaches repos, writes @or
       assert.ok(reposByTeam.get(101).has("ks/os"));
       assert.match(codeowners, /\.\* @ncrmro @ks\/foundry-reviewers/);
 
+      assert.ok(codeowners.includes("^policy/ @human"));
+      assert.ok(!codeowners.includes("@legacy"));
       const writesAfterFirst = writes;
       const second = await reconcileRepo(client, spec, "ncrmro", "reconcile", REPO_ROOT, { teams });
       assert.equal(second.status, "in_sync");
@@ -2043,6 +2049,98 @@ test("loadSpecs layers top-level teams and repo codeowners cleanly and rejects i
   }
 });
 
+test("a later branch failure retains verified grants and does not abort the next repo", async () => {
+  const client = { async request(method, path) {
+    if (path.endsWith("/permission")) return { permission: this.grant ?? "none" };
+    if (method === "PUT" && path.endsWith("/collaborators/reviewer")) {
+      this.grant = "read";
+      return;
+    }
+    if (path.includes("/contents/")) return null;
+    if (path.includes("/branches/")) {
+      assert.equal(path, "/repos/demo/first/branches/chore/foundry-reconcile-files");
+      throw Error("branch lookup failed (400)");
+    }
+    return { default_branch: "main" };
+  }};
+  const results = await mapWithConcurrency([
+    { owner: "demo", name: "first", collaborators: { reviewer: "read" },
+      delivery: "pr", files: { "README.md": "hello" } },
+    { owner: "demo", name: "second" },
+  ], 1, (spec) => reconcileRepoWithReport(client, spec, "operator", "reconcile", REPO_ROOT));
+  assert.equal(results[0].status, "error");
+  assert.match(results[0].error, /branch lookup failed/);
+  assert.deepEqual(results[0].actions, ["granted:reviewer:read"]);
+  assert.equal(results[1].status, "in_sync");
+});
+
+test("unconfirmed team membership or repository attachment fails closed", async () => {
+  for (const missing of ["membership", "attachment"]) {
+    const client = {
+      async paginate(path) {
+        if (path.endsWith("/teams")) return [{ id: 7, includes_all_repositories: false, name: "reviewers", permission: "read", units_map: { "repo.pulls": "read" } }];
+        return missing === "membership" ? [] : [{ login: "reviewer" }];
+      },
+      async request(method, path) {
+        if (method === "PUT" || path.startsWith("/teams/")) return null;
+        return { name: "sample" };
+      },
+    };
+    await assert.rejects(reconcileRepo(client, { owner: "org", name: "sample", teams: ["reviewers"] },
+      "operator", "reconcile", REPO_ROOT, { teams: { reviewers: { members: ["reviewer"], permission: "read", units_map: { "repo.pulls": "read" } } } }),
+      missing === "membership" ? /membership not confirmed/ : /repository not confirmed/);
+  }
+});
+
+for (const units of [undefined, null, [], "invalid", { "repo.code": "read" }]) {
+  test(`repair and verify unconfirmed pull access: ${JSON.stringify(units)}`, async () => {
+    const team = { id: 9, name: "reviewers", permission: "read", includes_all_repositories: true,
+      units_map: units };
+    let writes = 0;
+    const client = {
+      async paginate() { return [structuredClone(team)]; },
+      async request(method, path, body) {
+        if (path !== "/teams/9") return {};
+        if (method === "PATCH") {
+          writes++;
+          team.units_map = body.units_map;
+          return null;
+        }
+        return structuredClone(team);
+      },
+    };
+    const run = (mode) => reconcileRepo(client, { owner: "org", name: "sample", teams: ["reviewers"] },
+      "operator", mode, REPO_ROOT, { teams: { reviewers: { permission: "read", includes_all_repositories: true } } });
+    assert.equal((await run("audit")).status, "drift_detected");
+    assert.equal(writes, 0);
+    assert.equal((await run("reconcile")).status, "reconciled");
+    assert.equal(team.units_map["repo.pulls"], "read");
+    assert.equal((await run("reconcile")).status, "in_sync");
+    assert.equal(writes, 1);
+  });
+
+}
+
+test("managed ownership preserves alternate paths and never writes a second seed", async () => {
+  for (const path of [".gitea/CODEOWNERS", "docs/CODEOWNERS"]) {
+    const writes = [];
+    const client = { async request(method, endpoint, body) {
+      if (endpoint.startsWith("/orgs/")) return null;
+      if (!endpoint.includes("/contents/")) return { default_branch: "main" };
+      if (method === "GET") return endpoint.endsWith("/" + path + "?ref=main")
+        ? { sha: "1", content: Buffer.from("^policy/ @human\n").toString("base64") } : null;
+      writes.push(endpoint);
+      assert.match(Buffer.from(body.content, "base64").toString(), /\^policy\/ @human/);
+    }};
+    await reconcileRepo(client, { owner: "demo", name: "app",
+      seed_files: { ".forgejo/CODEOWNERS": ".* @old" },
+      seed_file_refs: { ".forgejo/CODEOWNERS": "obsolete-owner-seed.txt" },
+      codeowners: { rules: [{ pattern: ".*", owners: ["@reviewer"] }] },
+    }, "operator", "reconcile", REPO_ROOT);
+    assert.deepEqual(writes, ["/repos/demo/app/contents/" + path]);
+  }
+});
+
 test("reconcileCodeownersContent rejects unmatched or nested markers fail-closed", () => {
   assert.throws(
     () =>
@@ -2105,6 +2203,7 @@ test("concurrent org-team reconciliation serializes team creation, prunes extra 
         reposByTeam.set(created.id, new Set());
         return { status: 201, json: created };
       }
+      if (req.method === "GET" && req.pathname === "/api/v1/teams/200") return { json: orgTeams[0] };
       if (req.method === "PATCH" && req.pathname === "/api/v1/teams/200") {
         patchCalls += 1;
         Object.assign(orgTeams[0], req.body);
@@ -2266,4 +2365,17 @@ test("reconcileRepo respects reconcile_workflow_files: false under delivery: pr,
       assert.match(openedPrPayloads[0].body, /Auto-merge:\s*false/i);
     }
   );
+});
+
+test("distinct initial owner seeds fail closed before any owner file is written", async () => {
+  const client = { async request(method, endpoint) {
+    assert.equal(method, "GET");
+    if (endpoint.startsWith("/orgs/") || endpoint.includes("/contents/")) return null;
+    return { default_branch: "main" };
+  }};
+  await assert.rejects(reconcileRepo(client, {
+    owner: "demo", name: "app",
+    seed_files: { "CODEOWNERS": "^policy/ @human", "docs/CODEOWNERS": "^ops/ @operator" },
+    codeowners: { rules: [{ pattern: ".*", owners: ["@reviewer"] }] },
+  }, "operator", "reconcile", REPO_ROOT), /Conflicting CODEOWNERS seeds/);
 });

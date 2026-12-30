@@ -1945,7 +1945,23 @@ async function deliverFileUpdatesViaPr(client, rp, defaultBranch, branchName, pr
   return { written, openedPr };
 }
 
-export async function reconcileRepo(client, spec, currentUser, mode, specDir, options = {}) {
+// Keep verified changes visible when a later phase (for example PR delivery) fails.
+export async function reconcileRepoWithReport(client, spec, currentUser, mode, specDir, options = {}) {
+  const progress = {};
+  try {
+    return await reconcileRepo(client, spec, currentUser, mode, specDir, options, progress);
+  } catch (err) {
+    return {
+      repo: `${spec.owner ?? "?"}/${spec.name ?? "?"}`,
+      drift: [], warnings: [], actions: [],
+      ...progress,
+      status: "error",
+      error: err?.message ?? String(err),
+    };
+  }
+}
+
+export async function reconcileRepo(client, spec, currentUser, mode, specDir, options = {}, result = {}) {
   const { owner, name } = spec;
   if (!owner || !name) {
     throw new Error(`Repository spec must declare both "owner" and "name" (got owner=${owner}, name=${name})`);
@@ -1959,7 +1975,7 @@ export async function reconcileRepo(client, spec, currentUser, mode, specDir, op
   const allowUnconfiguredSigningKey = Boolean(
     options.allowUnconfiguredSigningKey || spec.allow_unconfigured_signing_key
   );
-  const result = { repo: `${owner}/${name}`, drift: [], warnings: [], actions: [], status: "in_sync" };
+  Object.assign(result, { repo: `${owner}/${name}`, drift: [], warnings: [], actions: [], status: "in_sync" });
 
   let repo = await client.request("GET", rp, null, { allow404: true });
   if (repo === null) {
@@ -2062,6 +2078,14 @@ export async function reconcileRepo(client, spec, currentUser, mode, specDir, op
           const desiredIncludesAll = Boolean(teamDef.includes_all_repositories ?? false);
           const desiredUnitsMap = teamDef.units_map ?? defaultUnitsMapForPermission(teamDef.permission);
 
+          const matchesUnits = (units) =>
+            units != null && typeof units === "object" && !Array.isArray(units) &&
+            Object.entries(desiredUnitsMap).every(([unit, perm]) => (units[unit] ?? "none") === perm);
+          const matchesPolicy = (team) =>
+            team?.permission === teamDef.permission &&
+            team.includes_all_repositories === desiredIncludesAll &&
+            matchesUnits(team.units_map);
+
           if (!currentTeam) {
             result.drift.push(`org_team_missing:${owner}/${forgejoTeamName}`);
             if (mode === "reconcile") {
@@ -2072,20 +2096,16 @@ export async function reconcileRepo(client, spec, currentUser, mode, specDir, op
                 includes_all_repositories: desiredIncludesAll,
                 units_map: desiredUnitsMap,
               });
+              if (currentTeam?.id == null || !matchesPolicy(currentTeam)) {
+                throw Error(`Team creation not confirmed: ${owner}/${forgejoTeamName}`);
+              }
               orgTeams.push(currentTeam);
               result.actions.push(`created_org_team:${owner}/${forgejoTeamName}`);
             }
           } else {
             const permissionDrifted = currentTeam.permission !== teamDef.permission;
-            const includesAllDrifted =
-              typeof currentTeam.includes_all_repositories === "boolean" &&
-              currentTeam.includes_all_repositories !== desiredIncludesAll;
-            const unitsMapDrifted =
-              currentTeam.units_map &&
-              typeof currentTeam.units_map === "object" &&
-              Object.entries(desiredUnitsMap).some(
-                ([unit, perm]) => currentTeam.units_map[unit] !== perm
-              );
+            const includesAllDrifted = currentTeam.includes_all_repositories !== desiredIncludesAll;
+            const unitsMapDrifted = !matchesUnits(currentTeam.units_map);
             if (permissionDrifted || includesAllDrifted || unitsMapDrifted) {
               if (permissionDrifted) {
                 result.drift.push(
@@ -2107,9 +2127,11 @@ export async function reconcileRepo(client, spec, currentUser, mode, specDir, op
                   includes_all_repositories: desiredIncludesAll,
                   units_map: desiredUnitsMap,
                 });
-                currentTeam.permission = teamDef.permission;
-                currentTeam.includes_all_repositories = desiredIncludesAll;
-                currentTeam.units_map = { ...(currentTeam.units_map ?? {}), ...desiredUnitsMap };
+                const verified = await client.request("GET", `/teams/${encodeURIComponent(currentTeam.id)}`);
+                if (verified?.id !== currentTeam.id || !matchesPolicy(verified)) {
+                  throw Error(`Team permission not confirmed: ${owner}/${forgejoTeamName}`);
+                }
+                Object.assign(currentTeam, verified);
                 result.actions.push(
                   `updated_org_team:${owner}/${forgejoTeamName}:${teamDef.permission}`
                 );
@@ -2130,6 +2152,10 @@ export async function reconcileRepo(client, spec, currentUser, mode, specDir, op
                       "PUT",
                       `/teams/${encodeURIComponent(currentTeam.id)}/members/${encodeURIComponent(member)}`
                     );
+                    const members = await client.paginate(`/teams/${encodeURIComponent(currentTeam.id)}/members`);
+                    if (!members.some((m) => (m.login ?? m.username ?? "").toLowerCase() === member.toLowerCase())) {
+                      throw Error(`Team membership not confirmed: ${owner}/${forgejoTeamName}:${member}`);
+                    }
                     existingMembers.add(member.toLowerCase());
                     result.actions.push(
                       `added_org_team_member:${owner}/${forgejoTeamName}:${member}`
@@ -2175,6 +2201,13 @@ export async function reconcileRepo(client, spec, currentUser, mode, specDir, op
                 "PUT",
                 `/teams/${encodeURIComponent(team.id)}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}`
               );
+              const attached = await client.request(
+                "GET",
+                `/teams/${encodeURIComponent(team.id)}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}`
+              );
+              if (attached?.full_name?.toLowerCase() !== result.repo.toLowerCase()) {
+                throw Error(`Team repository not confirmed: ${owner}/${forgejoTeamName}:${name}`);
+              }
               result.actions.push(`attached_org_team_repo:${owner}/${forgejoTeamName}`);
             }
           }
@@ -2248,15 +2281,10 @@ export async function reconcileRepo(client, spec, currentUser, mode, specDir, op
   );
   const seedFiles = {};
   for (const [relPath, rawDesired] of Object.entries(spec.seed_files ?? {})) {
-    if (hasDeclarativeCodeowners && CODEOWNERS_CANDIDATE_PATHS.includes(relPath)) {
-      continue;
-    }
     seedFiles[relPath] = rawDesired;
   }
   for (const [relPath, refName] of Object.entries(spec.seed_file_refs ?? {})) {
-    if (hasDeclarativeCodeowners && CODEOWNERS_CANDIDATE_PATHS.includes(relPath)) {
-      continue;
-    }
+    if (hasDeclarativeCodeowners && CODEOWNERS_CANDIDATE_PATHS.includes(relPath)) continue;
     seedFiles[relPath] = readContainedSpecFile(specDir, refName);
   }
 
@@ -2330,6 +2358,11 @@ export async function reconcileRepo(client, spec, currentUser, mode, specDir, op
 
   // 2a. Seed-once files: create only when missing, NEVER overwrite existing files
   for (const [relPath, rawDesired] of Object.entries(seedFiles)) {
+    // A managed owner file supersedes inherited seeds, including alternate lookup paths.
+    if (hasDeclarativeCodeowners &&
+        CODEOWNERS_CANDIDATE_PATHS.includes(relPath)) {
+      continue;
+    }
     const desired = String(rawDesired);
     const encodedRel = encodePathSegments(relPath);
     const ep = `${rp}/contents/${encodedRel}`;
@@ -2434,12 +2467,25 @@ export async function reconcileRepo(client, spec, currentUser, mode, specDir, op
       const existingCoText = existingCoFile?.content
         ? Buffer.from(existingCoFile.content.replace(/\s+/g, ""), "base64").toString("utf-8")
         : null;
-      const coCheck = reconcileCodeownersContent(existingCoText, resolvedCoRules, {
+      // Preserve seed-specific human protections on initial creation without writing a second file.
+      let initialOwners = existingCoText;
+      if (!existingCoFile) {
+        for (const key of CODEOWNERS_CANDIDATE_PATHS) {
+          const ref = spec.seed_file_refs?.[key];
+          const seed = ref == null ? seedFiles[key] : readContainedSpecFile(specDir, ref);
+          if (seed == null) continue;
+          if (initialOwners != null && initialOwners !== seed) {
+            throw Error("Conflicting CODEOWNERS seeds: consolidate human protections before initialization");
+          }
+          initialOwners = seed;
+        }
+      }
+      const coCheck = reconcileCodeownersContent(initialOwners, resolvedCoRules, {
         preserveUnmanaged: spec.codeowners.preserve_unmanaged !== false,
       });
 
-      if (coCheck.status !== "in_sync") {
-        result.drift.push(`codeowners:${coPath}_${coCheck.status}`);
+      if (!existingCoFile || coCheck.status !== "in_sync") {
+        result.drift.push(`codeowners:${coPath}_${existingCoFile ? coCheck.status : "missing"}`);
         if (mode === "reconcile") {
           const coDelivery = spec.codeowners.delivery ?? delivery;
           const coPrFallback = spec.codeowners.pr_fallback !== false;
@@ -3085,20 +3131,9 @@ async function main() {
     }
   });
 
-  const repoResults = await mapWithConcurrency(filteredRepositories, concurrency, async (r) => {
-    try {
-      return await reconcileRepo(client, r, currentUser, values.mode, loaded.specDir, runOpts);
-    } catch (err) {
-      return {
-        repo: `${r.owner ?? "?"}/${r.name ?? "?"}`,
-        status: "error",
-        error: err?.message ?? String(err),
-        drift: [],
-        warnings: [],
-        actions: [],
-      };
-    }
-  });
+  const repoResults = await mapWithConcurrency(filteredRepositories, concurrency, (repo) =>
+    reconcileRepoWithReport(client, repo, currentUser, values.mode, loaded.specDir, runOpts)
+  );
 
   const results = [...userResults, ...orgResults, ...repoResults];
   const errorCount = results.filter((r) => r.status === "error").length;
