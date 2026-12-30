@@ -1,11 +1,17 @@
 name: Foundry Agent Cell
-
 # Bounded, 100% write-credential-free single-cell agent workflow.
 # Emits strict JSON-schema output (`schemas/agent-cell-output.schema.json`) alongside ATIF-v1.8
 # (plus optional native `agent-session` JSONL+HTML logs).
 # Spark/DGX inference priority is derived server-side at the AI Gateway from verified OIDC claims
 # (`event_name`, `workflow_ref`) rather than a client-supplied priority header.
 on:
+  issues:
+    types: [opened, reopened, labeled, unlabeled, assigned]
+  pull_request_target:
+    types: [opened, reopened, synchronize, edited, assigned]
+  pull_request_review:
+    types: [submitted]
+  status:
   workflow_call:
     inputs:
       cell:
@@ -155,9 +161,40 @@ on:
         description: "Runner label override"
         required: false
         default: ""
-
+      request:
+        description: Task for the shared agent
+        type: string
+      source_repo:
+        description: Internal verified supervisor source repository
+        type: string
+        required: false
+      source_run:
+        description: Internal verified source run ID (supervisor recovery)
+        type: string
+        required: false
+      kind:
+        description: Structured supervisor recovery kind
+        type: string
+        required: false
+      target_number:
+        description: Target issue or PR number for concurrency serialization
+        type: string
+        required: false
+      sha:
+        description: Expected PR head SHA for supervisor recovery
+        type: string
+        required: false
+      recovery_id:
+        description: Unique supervisor recovery correlation ID
+        type: string
+        required: false
+# Only review events share the per-PR automerge lock.
+concurrency:
+  group: ${{ github.event_name == 'pull_request_review' && format('agents-{0}-{1}', github.repository, github.event.pull_request.number || github.run_id) || format('agent-{0}', github.run_id) }}
+  cancel-in-progress: false
 jobs:
   agent:
+    if: ${{ inputs.cell != '' && inputs.request == '' }}
     runs-on: ${{ inputs.runner || vars.CI_RUNNER || vars.AGENT_RUNNER }}
     enable-openid-connect: true
     outputs:
@@ -191,3 +228,28 @@ jobs:
           run_id: ${{ inputs.run_id || github.run_id || 'local-agent' }}
           s3_key: ${{ inputs.s3_key || '' }}
           s3_allowed_prefix: ${{ inputs.s3_key || '' }}
+  assignment:
+    if: ${{ (inputs.cell == '' && contains(fromJSON('["issues","pull_request_target","pull_request_review","status"]'), github.event_name)) || (github.event_name == 'workflow_dispatch' && inputs.request != '') }}
+    runs-on: ${{ vars.AGENT_RUNNER || vars.CI_RUNNER || 'ubuntu-slim' }}
+    enable-openid-connect: true
+    uses: ncrmro/agents/.forgejo/workflows/agent.yaml@main
+    secrets: inherit
+  automerge:
+    if: ${{ github.event_name == 'pull_request_review' && inputs.cell == '' && vars.FOUNDRY_AUTOMERGE_ENABLED == 'true' && github.event.review.state == 'approved' && vars.SOFTWARE_FACTORY_ENABLED == 'true' && vars.OPENBAO_ADDR != '' }}
+    runs-on: ${{ vars.AGENT_RUNNER || vars.CI_RUNNER }}
+    enable-openid-connect: true
+    timeout-minutes: 10
+    env:
+      OPENBAO_ADDR: ${{ vars.OPENBAO_ADDR }}
+      FORGEJO_SERVER_URL: ${{ github.server_url }}
+      TARGET_REPO: ${{ github.repository }}
+      REPO_OWNER: ${{ github.repository_owner }}
+      REVIEW_SHA: ${{ github.event.review.commit_id }}
+      PR_NUMBER: ${{ github.event.pull_request.number || '' }}
+    steps:
+      - uses: https://data.forgejo.org/actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: main
+          persist-credentials: false
+      - name: Queue squash automerge via OpenBao OIDC and Forgejo branch protection
+        run: node scripts/ci/automerge.mjs

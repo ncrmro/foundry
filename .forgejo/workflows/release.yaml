@@ -1,5 +1,4 @@
 name: Release (OpenBao OIDC + git-cliff)
-
 # Host-agnostic Forgejo Actions semantic release workflow.
 # - Normal push to main: updates moving `alpha` prerelease and opens/updates `release/next` PR (`chore(main): release vX.Y.Z`)
 # - Human-merged `release/next` PR (verified via Forgejo PR API against `RELEASE_HUMANS`):
@@ -7,12 +6,11 @@ name: Release (OpenBao OIDC + git-cliff)
 on:
   push:
     branches: [main]
+    tags: ['v*']
   workflow_dispatch:
-
 concurrency:
   group: foundry-release-main
   cancel-in-progress: false
-
 jobs:
   release:
     if: ${{ vars.FOUNDRY_RELEASE_ENABLED == 'true' && github.ref == 'refs/heads/main' && vars.OPENBAO_ADDR != '' }}
@@ -31,7 +29,6 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-
       - name: Obtain Forgejo release token from OpenBao OIDC
         run: |
           set -euo pipefail
@@ -71,7 +68,6 @@ jobs:
           ')"
           echo "::add-mask::${release_token}"
           echo "RELEASE_TOKEN=${release_token}" >> "$GITHUB_ENV"
-
       - name: Update moving alpha prerelease
         run: |
           set -euo pipefail
@@ -102,7 +98,6 @@ jobs:
               -H "Content-Type: application/json" \
               "${API}/releases" -d "$payload" >/dev/null
           fi
-
       - name: Tag verified human-merged release or update release/next PR
         run: |
           set -euo pipefail
@@ -221,4 +216,69 @@ jobs:
               -H "Authorization: token ${RELEASE_TOKEN}" \
               -H "Content-Type: application/json" \
               "${API}/pulls" -d "$payload" >/dev/null
+          fi
+  mirror:
+    if: ${{ vars.FOUNDRY_MIRROR_ENABLED == 'true' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) && vars.OPENBAO_ADDR != '' }}
+    runs-on: ${{ vars.CI_RUNNER }}
+    enable-openid-connect: true
+    timeout-minutes: 5
+    env:
+      OPENBAO_ADDR: ${{ vars.OPENBAO_ADDR }}
+      RELEASE_HUMANS: ${{ vars.RELEASE_HUMANS }}
+      TARGET_REPO: ${{ vars.MIRROR_TARGET_REPO || github.repository }}
+    steps:
+      - uses: https://data.forgejo.org/actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Push ref and publish GitHub Release on v* tags via OpenBao OIDC
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            export RELEASE_TAG="${GITHUB_REF#refs/tags/}"
+            [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ && "$GITHUB_REF" == "refs/tags/$RELEASE_TAG" ]] || {
+              echo "ERROR: Tag '${RELEASE_TAG}' is not a valid SemVer vX.Y.Z or prerelease vX.Y.Z-<pre> tag." >&2
+              exit 1
+            }
+            export TAG_SHA="$(git rev-parse "${GITHUB_REF}^{commit}")"
+            export IS_PRERELEASE="false"
+            if [[ "$RELEASE_TAG" == *-* ]]; then
+              export IS_PRERELEASE="true"
+              if git show-ref --verify --quiet refs/remotes/origin/main; then
+                git merge-base --is-ancestor "$TAG_SHA" refs/remotes/origin/main || {
+                  echo "ERROR: Prerelease tag ${RELEASE_TAG} (${TAG_SHA}) is not an ancestor of origin/main." >&2
+                  exit 1
+                }
+              fi
+            fi
+            node scripts/ci/mirror-github.mjs verify-tag
+          fi
+          oidc_url="$(node -e 'const u = new URL(process.env.ACTIONS_ID_TOKEN_REQUEST_URL); u.searchParams.set("audience", "openbao-foundry-mirror"); process.stdout.write(u.toString());')"
+          oidc_json="$(curl --fail --silent --show-error --max-time 20 \
+            --header "Authorization: bearer ${ACTIONS_ID_TOKEN_REQUEST_TOKEN}" \
+            "$oidc_url")"
+          oidc_jwt="$(printf '%s' "$oidc_json" | node -e 'const d = JSON.parse(require("fs").readFileSync(0,"utf8")); if (!d.value) process.exit(1); process.stdout.write(d.value);')"
+
+          login_json="$(curl --fail --silent --show-error --max-time 20 \
+            --request POST \
+            --header "Content-Type: application/json" \
+            --data "$(node -e 'process.stdout.write(JSON.stringify({role:"foundry-github-mirror",jwt:process.argv[1]}))' "$oidc_jwt")" \
+            "${OPENBAO_ADDR}/v1/auth/jwt-forgejo/login")"
+          bao_token="$(printf '%s' "$login_json" | node -e 'const d = JSON.parse(require("fs").readFileSync(0,"utf8")); if (!d.auth?.client_token) process.exit(1); process.stdout.write(d.auth.client_token);')"
+
+          secret_json="$(curl --fail --silent --show-error --max-time 20 \
+            --header "X-Vault-Token: ${bao_token}" \
+            "${OPENBAO_ADDR}/v1/secret/data/apps/foundry/github-mirror")"
+
+          gh_token="$(SECRET_JSON="$secret_json" TARGET_REPO="$TARGET_REPO" node scripts/ci/mirror-github.mjs github-token)"
+          echo "::add-mask::${gh_token}"
+          auth_header="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$gh_token" | base64 | tr -d '\n')"
+          # Preserve exact ref (including annotated tag objects on refs/tags/v*).
+          git -c "http.https://github.com/.extraheader=${auth_header}" \
+            push --atomic "https://github.com/${TARGET_REPO}.git" "${GITHUB_REF}:${GITHUB_REF}"
+
+          # On v* tag mirror, publish the corresponding GitHub Release (marking SemVer prereleases accordingly).
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            TAG="${GITHUB_REF#refs/tags/}"
+            GH_TOKEN="$gh_token" TARGET_REPO="$TARGET_REPO" TAG="$TAG" node scripts/ci/mirror-github.mjs publish-release
           fi

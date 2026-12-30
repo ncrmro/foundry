@@ -1,32 +1,68 @@
 name: Validate Foundry
-
 on:
   pull_request:
+    types: [opened, edited, synchronize, reopened]
     branches: [main]
   push:
     branches: [main]
-
+  workflow_dispatch:
+    inputs:
+      suite:
+        description: Validation suite to run
+        type: choice
+        options: [standard, policy, persona-review]
+        default: standard
+      pr_title:
+        description: "PR title or commit subject to validate (Conventional Commits)"
+        required: false
+        default: "feat(examples): pin WSA-0043-v1.2.0 release asset in sources.yaml"
+      sources_path:
+        description: "Path to sources.yaml to validate immutable release URLs and 64-hex sha256 pins"
+        required: false
+        default: "examples/usecases/product-asset-pin-sync/sources.yaml"
+      entity_ref:
+        description: Canonical entity reference (e.g. PR-42, DOC-1, EV-0040)
+        required: false
+        type: string
+        default: DOC-1
+      target:
+        description: Target doc path(s) or changed-docs
+        required: false
+        type: string
+        default: README.md
+      items:
+        description: JSON array of persona reviewers
+        required: false
+        type: string
+        default: '["skeptical-buyer","design-critic","principal-engineer"]'
+      model:
+        description: Optional AI Gateway model ID
+        required: false
+        type: string
+        default: model-a
+      dry_run:
+        description: Run offline deterministic fixture check without calling AI Gateway
+        required: false
+        type: boolean
+        default: true
 concurrency:
   group: validate-${{ github.ref }}
   cancel-in-progress: true
-
 jobs:
   validate:
+    if: github.event_name != 'workflow_dispatch' || inputs.suite == 'standard'
     runs-on: ${{ vars.CI_RUNNER }}
     timeout-minutes: 15
     steps:
       - uses: https://data.forgejo.org/actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
-
       - name: Verify image digest pinning
         run: node scripts/images-bom.mjs --check
-
       - name: Verify reusable workflows, reconciler, and action contracts
         run: |
           node scripts/check-workflows.mjs
           node --test actions/agent-cell/index.test.mjs actions/map-reduce/*/index.test.mjs actions/s3-raw-artifact/index.test.mjs actions/pages-publish/index.test.mjs actions/website-audit/index.test.mjs scripts/reconcile-repos.test.mjs
-
       - name: Install verified DuckDB CLI for Linux x86_64
         run: |
           python3 - <<'PYTHON'
@@ -42,9 +78,145 @@ jobs:
           with open(os.environ["GITHUB_PATH"], "a") as path:
               print(binary.parent, file=path)
           PYTHON
-
       - name: Verify DuckDB SQL macro library
         run: node scripts/check-sql.mjs
-
       - name: Verify ATIF-v1.8 fixtures
         run: node scripts/validate-atif.mjs examples/atif/*.json
+  conventional-commits:
+    if: ${{ github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.suite == 'policy') }}
+    name: conventional-commits
+    runs-on: ${{ vars.CI_RUNNER || vars.AGENT_RUNNER }}
+    steps:
+      - name: Validate Conventional Commit title
+        shell: sh
+        env:
+          PR_TITLE: "${{ github.event.pull_request.title || inputs.pr_title || 'chore(ci): policy check' }}"
+        run: |
+          set -eu
+          # Forgejo uses this title prefix to represent drafts.
+          PR_TITLE=${PR_TITLE#WIP: }
+          PATTERN='^(feat|fix|refactor|docs|chore|test|ci|build|perf|style|revert)(\([a-z0-9,._/-]+\))?!?: .+'
+          if ! printf '%s\n' "$PR_TITLE" | grep -Eq "$PATTERN"; then
+            echo "ERROR: PR title does not follow Conventional Commits: $PR_TITLE" >&2
+            exit 1
+          fi
+          echo "OK: Conventional Commit title verified: $PR_TITLE"
+  release-pins:
+    name: release-pins
+    needs: [conventional-commits]
+    runs-on: ${{ vars.CI_RUNNER || vars.AGENT_RUNNER }}
+    steps:
+      - uses: https://data.forgejo.org/actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Validate every release URL and sha256 pin in sources.yaml
+        shell: sh
+        env:
+          SOURCES_PATH: "${{ inputs.sources_path || 'sources.yaml' }}"
+          EVENT_NAME: "${{ github.event_name }}"
+          OUT_DIR: "${{ env.ACT_OUT_DIR }}"
+          REPO_ROOT: "${{ env.FOUNDRY_REPO_ROOT }}"
+        run: |
+          set -eu
+          ROOT="${REPO_ROOT:-.}"
+          SRC="${ROOT}/${SOURCES_PATH}"
+          if [ ! -f "$SRC" ]; then
+            if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+              echo "ERROR: Explicitly requested ${SOURCES_PATH} not found at ${SRC}" >&2
+              exit 1
+            fi
+            echo "INFO: No ${SOURCES_PATH} in workspace; pin validation not applicable."
+          else
+            # Validate every release_url/url and sha256 entry structurally (count must match and be >= 1)
+            URLS="$(grep -E '^[[:space:]]*(-[[:space:]]*)?(release_)?url:[[:space:]]*' "$SRC" || true)"
+            SHAS="$(grep -E '^[[:space:]]*(-[[:space:]]*)?sha256:[[:space:]]*' "$SRC" || true)"
+            URL_COUNT="$(printf '%s\n' "$URLS" | grep -c 'url:' || true)"
+            SHA_COUNT="$(printf '%s\n' "$SHAS" | grep -c 'sha256:' || true)"
+            if [ "$URL_COUNT" -eq 0 ] || [ "$URL_COUNT" -ne "$SHA_COUNT" ]; then
+              echo "ERROR: ${SOURCES_PATH} must pair every url: with a sha256: (urls=${URL_COUNT}, sha256s=${SHA_COUNT})" >&2
+              exit 1
+            fi
+            if printf '%s\n' "$URLS" | grep -Evq '/releases/download/[^[:space:]]+'; then
+              echo "ERROR: Every url: in ${SOURCES_PATH} must point to an immutable /releases/download/<tag>/<file> URL" >&2
+              exit 1
+            fi
+            if printf '%s\n' "$SHAS" | grep -Evq 'sha256:[[:space:]]*"?[0-9a-f]{64}"?[[:space:]]*$'; then
+              echo "ERROR: Every sha256: in ${SOURCES_PATH} must be a 64-char lowercase hex digest" >&2
+              exit 1
+            fi
+            echo "OK: Verified ${URL_COUNT} immutable release pin(s) in ${SOURCES_PATH}"
+          fi
+
+          if [ -n "${OUT_DIR:-}" ]; then
+            mkdir -p "${OUT_DIR}/pr-policy-gate"
+            cat > "${OUT_DIR}/pr-policy-gate/atif.json" <<'EOF'
+          {
+            "schema_version": "ATIF-v1.8",
+            "session_id": "pr-policy-gate-local",
+            "agent": { "name": "foundry-pr-policy-gate", "version": "1.0.0", "model_name": "deterministic" },
+            "steps": [
+              {
+                "step_id": 1,
+                "source": "agent",
+                "message": "Validated Conventional Commits subject and every immutable release URL + 64-hex sha256 pin.",
+                "extra": { "checks": ["conventional-commits", "release-pins"], "verdict": "PASS" }
+              }
+            ],
+            "final_metrics": {
+              "total_prompt_tokens": 0,
+              "total_completion_tokens": 0,
+              "total_cost_usd": 0,
+              "total_steps": 1
+            }
+          }
+          EOF
+          fi
+  changed-paths:
+    if: github.event_name == 'pull_request'
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-slim' }}
+    outputs:
+      persona: ${{ steps.paths.outputs.persona }}
+    steps:
+      - uses: https://data.forgejo.org/actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Match changed paths
+        id: paths
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          base=$(git merge-base "$BASE_SHA" HEAD)
+          match() {
+            local output=$1 status=0
+            shift
+            git diff --quiet "$base" HEAD -- "$@" || status=$?
+            case "$status" in
+              0) printf '%s=false\n' "$output" ;;
+              1) printf '%s=true\n' "$output" ;;
+              *) return "$status" ;;
+            esac >> "$GITHUB_OUTPUT"
+          }
+          match persona ':(glob)README.md' ':(glob)docs/**'
+  persona-review:
+    needs: changed-paths
+    if: ${{ !cancelled() && ((github.event_name == 'workflow_dispatch' && inputs.suite == 'persona-review') || needs.changed-paths.outputs.persona == 'true') && (github.event_name == 'workflow_dispatch' || (github.event.pull_request.head.repo.full_name == github.repository && vars.FOUNDRY_PERSONA_REVIEW_ENABLED == 'true')) }}
+    runs-on: ${{ vars.CI_RUNNER || vars.AGENT_RUNNER }}
+    enable-openid-connect: true
+    uses: ncrmro/foundry/.forgejo/workflows/map-reduce.yaml@main
+    with:
+      use_case: persona-review
+      target: ${{ inputs.target || (github.event.pull_request.number && format('PR-{0}', github.event.pull_request.number) || 'README.md') }}
+      items: ${{ inputs.items || '["skeptical-buyer","design-critic","principal-engineer"]' }}
+      prompt: "Conduct an independent persona review of the target documentation. Return strict JSON matching schemas/agent-cell-output.schema.json with verdict (approve|reject|needs_review|error), summary, findings, score, and confidence."
+      reduce_prompt: "Synthesize the persona panel feedback into prioritized actionable findings and an overall approval recommendation."
+      model: ${{ inputs.model || vars.AI_GATEWAY_MODEL || 'model-a' }}
+      max_parallel: "3"
+      data_boundary: public
+      runner: ${{ vars.CI_RUNNER || vars.AGENT_RUNNER }}
+      require_live: ${{ github.event_name == 'workflow_dispatch' && !inputs.dry_run || (github.event_name != 'workflow_dispatch' && vars.FOUNDRY_PERSONA_REVIEW_LIVE == 'true') }}
+      dry_run: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run || (github.event_name != 'workflow_dispatch' && vars.FOUNDRY_PERSONA_REVIEW_LIVE != 'true') }}
+      gateway_url: ${{ vars.AI_GATEWAY_URL || '' }}
+      artifact_transport: ${{ vars.FOUNDRY_ARTIFACT_URL != '' && 'oidc-pages' || 'shared-disk' }}
+      artifact_url: ${{ vars.FOUNDRY_ARTIFACT_URL || '' }}

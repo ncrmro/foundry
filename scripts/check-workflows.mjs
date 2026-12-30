@@ -19,7 +19,7 @@ const PAIRS = [
   [".forgejo/workflows/website-audit.yaml", "docs/runbooks/k8s/base/files/website-audit.yaml"],
 ];
 
-const REAL_ONLY = [".forgejo/workflows/agent.yaml", ".forgejo/workflows/pr-policy-gate.yaml"];
+const REAL_ONLY = [".forgejo/workflows/agent.yaml", ".forgejo/workflows/validate.yaml"];
 
 let failed = false;
 
