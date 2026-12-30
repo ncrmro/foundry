@@ -213,6 +213,62 @@ test("workflowMatchesPattern supports exact names and cron-* wildcard prefix", (
   assert.equal(workflowMatchesPattern("fleet-audit", "cron-*"), false);
 });
 
+test("single_cron_workflow is an optional boolean policy", () => {
+  assert.throws(
+    () => validateSpecDoc({ defaults: { single_cron_workflow: "true" } }),
+    /"single_cron_workflow" must be a boolean/
+  );
+});
+
+test("reconcileRepo reports duplicate cron files and keeps PR and audit-only pruning read-only", async () => {
+  const repoPath = "/api/v1/repos/org/app";
+  const workflowPath = `${repoPath}/contents/.forgejo/workflows`;
+  const files = ["cron-fleet.yaml", "cron-fleet.yml", "legacy.yml"];
+  await withMockForgejo(
+    (req) => {
+      if (req.pathname === repoPath && req.method === "GET") {
+        return { json: { name: "app", default_branch: "main" } };
+      }
+      if (req.pathname === workflowPath && req.method === "GET") {
+        return { json: files.map((name) => ({ type: "file", name, sha: `sha-${name}` })) };
+      }
+      if (req.pathname === `${workflowPath}/legacy.yml` && req.method === "DELETE") {
+        return { json: {} };
+      }
+      return { status: 404, json: {} };
+    },
+    async ({ baseUrl, requests }) => {
+      const client = createClient(baseUrl, "tok");
+      const spec = {
+        owner: "org",
+        name: "app",
+        allowed_workflows: ["agent", "validate", "release", "cron-*"],
+        single_cron_workflow: true,
+        prune_disallowed_workflows: true,
+      };
+      for (const [mode, writePolicy] of [
+        ["audit", { delivery: "direct" }],
+        ["reconcile", { delivery: "pr" }],
+        ["reconcile", { delivery: "direct", reconcile_workflow_files: false }],
+      ]) {
+        const result = await reconcileRepo(client, { ...spec, ...writePolicy }, "org", mode, REPO_ROOT);
+        assert.deepEqual(result.actions, []);
+        assert.ok(result.drift.includes("workflow_disallowed:.forgejo/workflows/legacy.yml"));
+        assert.ok(result.warnings.includes(
+          "workflow_multiple_cron_files:.forgejo/workflows/cron-fleet.yaml,.forgejo/workflows/cron-fleet.yml"
+        ));
+      }
+      assert.ok(requests.every((req) => req.method === "GET"));
+
+      const direct = await reconcileRepo(client, spec, "org", "reconcile", REPO_ROOT);
+      assert.deepEqual(direct.actions, ["deleted_workflow:.forgejo/workflows/legacy.yml"]);
+      const deletes = requests.filter((req) => req.method === "DELETE");
+      assert.equal(deletes.length, 1);
+      assert.equal(deletes[0].body.sha, "sha-legacy.yml");
+    }
+  );
+});
+
 test("starter workflow templates are idempotent under default workflow_concurrency", () => {
   const rawSpec = fs.readFileSync(
     path.join(REPO_ROOT, "docs/runbooks/k8s/reconciler/repos.example.yaml"),

@@ -25,6 +25,8 @@ jobs:
           PR_TITLE: "${{ github.event.pull_request.title || inputs.pr_title || 'chore(ci): policy check' }}"
         run: |
           set -eu
+          # Forgejo uses this title prefix to represent drafts.
+          PR_TITLE=${PR_TITLE#WIP: }
           PATTERN='^(feat|fix|refactor|docs|chore|test|ci|build|perf|style|revert)(\([a-z0-9,._/-]+\))?!?: .+'
           if ! printf '%s\n' "$PR_TITLE" | grep -Eq "$PATTERN"; then
             echo "ERROR: PR title does not follow Conventional Commits: $PR_TITLE" >&2

@@ -73,6 +73,7 @@ const ALLOWED_LAYER_KEYS = new Set([
   "allowed_workflows",
   "extra_allowed_workflows",
   "prune_disallowed_workflows",
+  "single_cron_workflow",
   "reconcile_workflow_files",
   "workflow_concurrency",
   "pinned_workflows",
@@ -537,6 +538,9 @@ function validateLayer(layer, context) {
     if (layer[listKey] !== undefined && !Array.isArray(layer[listKey])) {
       throw new Error(`"${listKey}" must be an array in ${context}`);
     }
+  }
+  if (layer.single_cron_workflow !== undefined && typeof layer.single_cron_workflow !== "boolean") {
+    throw new Error(`"single_cron_workflow" must be a boolean in ${context}`);
   }
   if (layer.teams !== undefined) {
     for (const t of layer.teams) {
@@ -2670,15 +2674,31 @@ export async function reconcileRepo(client, spec, currentUser, mode, specDir, op
   const trustedWorkflowHosts = [client.baseUrl, ...(spec.trusted_workflow_hosts ?? [])];
 
   let wfFiles = [];
-  if (allowedPatterns !== null || hasWcPolicies || hasPinnedWorkflows) {
+  if (allowedPatterns !== null || spec.single_cron_workflow || hasWcPolicies || hasPinnedWorkflows) {
     wfFiles = await listWorkflowFiles(client, owner, name, defaultBranch);
   }
 
+  if (spec.single_cron_workflow) {
+    const cronFiles = wfFiles.filter((entry) => workflowMatchesPattern(entry.stem, "cron-*"));
+    if (cronFiles.length > 1) {
+      const finding = `workflow_multiple_cron_files:${cronFiles.map((entry) => entry.path).join(",")}`;
+      result.drift.push(finding);
+      result.warnings.push(finding);
+    }
+  }
+
+  const canPruneDirectWorkflows =
+    mode === "reconcile" &&
+    Boolean(spec.prune_disallowed_workflows) &&
+    delivery !== "pr" &&
+    spec.reconcile_workflow_files !== false;
+
   if (allowedPatterns !== null) {
+    const deleted = new Set();
     for (const entry of wfFiles) {
       if (!allowedPatterns.some((pat) => workflowMatchesPattern(entry.stem, pat))) {
         result.drift.push(`workflow_disallowed:${entry.path}`);
-        if (mode === "reconcile" && Boolean(spec.prune_disallowed_workflows)) {
+        if (canPruneDirectWorkflows) {
           const encodedRel = encodePathSegments(entry.path);
           try {
             await client.request("DELETE", `${rp}/contents/${encodedRel}`, {
@@ -2686,6 +2706,7 @@ export async function reconcileRepo(client, spec, currentUser, mode, specDir, op
               message: `chore: prune disallowed workflow ${entry.path} via Foundry reconciler`,
               sha: entry.sha,
             });
+            deleted.add(entry.path);
             result.actions.push(`deleted_workflow:${entry.path}`);
           } catch (err) {
             if (isProtectedPathError(err)) {
@@ -2696,11 +2717,12 @@ export async function reconcileRepo(client, spec, currentUser, mode, specDir, op
           }
         } else {
           result.warnings.push(
-            `workflow_disallowed:${entry.path} (for scheduled jobs rename to cron-${entry.stem}.yaml, otherwise add "${entry.stem}" to extra_allowed_workflows)`
+            `workflow_disallowed:${entry.path} (migrate to a lifecycle workflow or declare a reviewed exception)`
           );
         }
       }
     }
+    wfFiles = wfFiles.filter((entry) => !deleted.has(entry.path));
   }
 
   // Resolve exact + wildcard workflow_concurrency targets directly against listed `wfFiles`
