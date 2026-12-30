@@ -48,8 +48,8 @@
       "upstream": "docker.io/rustfs/rustfs",
       "upstream_repo": "docker.io/rustfs/rustfs",
       "upstream_tag": "latest",
-      "digest": "sha256:69bd3c4d8d79b74723bfd68c9fbd9085155d4d4b44a5a136d87502f3075cc68c",
-      "pinned_ref": "docker.io/rustfs/rustfs@sha256:69bd3c4d8d79b74723bfd68c9fbd9085155d4d4b44a5a136d87502f3075cc68c"
+      "digest": "sha256:2b7ab5b97481d4670de29826b09999ec809ad94e1825cec39642023477742620",
+      "pinned_ref": "docker.io/rustfs/rustfs@sha256:2b7ab5b97481d4670de29826b09999ec809ad94e1825cec39642023477742620"
     },
     {
       "name": "node",
