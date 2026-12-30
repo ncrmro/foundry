@@ -21,6 +21,7 @@ import {
   parseSitemapXml,
   resolveVantage,
   runWebsiteAudit,
+  runPlaywrightCapture,
   startStaticServer,
   summarizeHar,
 } from "./index.mjs";
@@ -1342,4 +1343,28 @@ test("dual-vantage website-audit tags vantage, enforces expectedReleaseId, emits
     await sharedSrv.close();
     fs.rmSync(tmp, { recursive: true, force: true });
   }
+});
+
+test("optional Playwright skips a missing bundled browser only", async (t) => {
+  const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "audit-browser-"));
+  const previous = process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH;
+  t.after(() => {
+    fs.rmSync(outDir, { recursive: true, force: true });
+    if (previous === undefined) delete process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH;
+    else process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH = previous;
+  });
+  delete process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH;
+  const missing = new Error("browserType.launch: Executable doesn't exist at /fake/chrome-headless-shell");
+  const capture = (mode, error) => runPlaywrightCapture(
+    { mode, outDir, targetUrl: "https://example.com" },
+    async () => ({ chromium: { launch: async () => { throw error; } } }),
+  );
+  const result = await capture("auto", missing);
+  assert.equal(result.status, "skipped");
+  assert.equal(result.reason, "playwright_browser_not_installed");
+  assert.deepEqual(result.screenshots, []);
+  await assert.rejects(capture("required", missing), missing);
+  await assert.rejects(capture("auto", new Error("browser crashed")), /browser crashed/);
+  process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH = "/explicit/chromium";
+  await assert.rejects(capture("auto", missing), missing);
 });

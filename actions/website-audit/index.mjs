@@ -1257,10 +1257,12 @@ async function loadOptionalModule(name) {
  * Run Playwright visual + console/pageerror + minimal HAR capture.
  * @param {{ targetUrl: string, outDir: string, mode: "auto" | "required" | "skip" | string }} opts
  */
-async function runPlaywrightCapture({ targetUrl, outDir, mode }) {
-  if (mode === "skip") {
+export async function runPlaywrightCapture({ targetUrl, outDir, mode }, load = loadOptionalModule) {
+  /** @param {string} [reason] */
+  function skipped(reason) {
     return {
       status: "skipped",
+      ...(reason ? { reason } : {}),
       har_path: "",
       har_summary: summarizeHar(""),
       screenshots: /** @type {string[]} */ ([]),
@@ -1271,30 +1273,20 @@ async function runPlaywrightCapture({ targetUrl, outDir, mode }) {
       http_status: null,
     };
   }
+  if (mode === "skip") return skipped();
 
   /** @type {any} */
   let pw = null;
   try {
-    pw = await loadOptionalModule("playwright");
+    pw = await load("playwright");
   } catch {
     try {
-      pw = await loadOptionalModule("@playwright/test");
+      pw = await load("@playwright/test");
     } catch {
       if (mode === "required") {
         throw new Error("Playwright is required (run_playwright=required) but neither 'playwright' nor '@playwright/test' is installed.");
       }
-      return {
-        status: "skipped",
-        reason: "playwright_not_installed",
-        har_path: "",
-        har_summary: summarizeHar(""),
-        screenshots: /** @type {string[]} */ ([]),
-        console_errors: /** @type {string[]} */ ([]),
-        page_errors: /** @type {string[]} */ ([]),
-        desktop_overflow_x: false,
-        mobile_overflow_x: false,
-        http_status: null,
-      };
+      return skipped("playwright_not_installed");
     }
   }
 
@@ -1311,7 +1303,17 @@ async function runPlaywrightCapture({ targetUrl, outDir, mode }) {
   const launchOpts = process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH
     ? { executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH }
     : {};
-  const browser = await chromium.launch(launchOpts);
+  let browser;
+  try {
+    browser = await chromium.launch(launchOpts);
+  } catch (error) {
+    // The default headless shell may differ from chromium.executablePath().
+    if (mode === "auto" && !launchOpts.executablePath && error instanceof Error &&
+        /^browserType\.launch: Executable doesn't exist at /u.test(error.message)) {
+      return skipped("playwright_browser_not_installed");
+    }
+    throw error;
+  }
   let desktopOverflowX = false;
   let mobileOverflowX = false;
   let httpStatus = null;
