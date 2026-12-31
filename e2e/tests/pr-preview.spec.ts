@@ -295,7 +295,8 @@ test.describe("USC-0024: Ephemeral PR Previews & Automated Visual Evidence", () 
           state: "closed",
         }).catch(() => {});
       }
-      await forgejoApi(auth.url, e2eUser.token, "DELETE", `/repos/${repoSlug}/branches/${encodeURIComponent(branchName)}`).catch(
+      const branchPath = branchName.split("/").map(encodeURIComponent).join("/");
+      await forgejoApi(auth.url, e2eUser.token, "DELETE", `/repos/${repoSlug}/branches/${branchPath}`).catch(
         () => {}
       );
       fs.rmSync(tmpDir, { recursive: true, force: true });

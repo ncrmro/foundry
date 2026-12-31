@@ -27,15 +27,16 @@ export async function preflight({api, event, run, reserveBranch, consume = false
   if (issue.number !== n || issue.pull_request || issue.state !== "open") throw Error("Ineligible issue");
   const file = name => `contents/issues/${n}/${name}`;
   async function read(name) {
-    const f = await api("GET", file(name) + "?ref=" + state, null, true);
+    const f = await api("GET", file(name) + "?ref=" + encodeURIComponent(state), null, true);
     return f && JSON.parse(Buffer.from(f.content, "base64").toString("utf8"));
   }
   async function create(name, data) {
     await api("POST", file(name), {branch: state, message: `chore: record issue ${n} ${name}`,
       content: Buffer.from(JSON.stringify(data)).toString("base64")});
   }
-  await api("GET", "branches/" + state);
-  const getBranch = branch => api("GET", "branches/" + encodeURIComponent(branch), null, true);
+  const branchPath = branch => "branches/" + branch.split("/").map(encodeURIComponent).join("/");
+  await api("GET", branchPath(state));
+  const getBranch = branch => api("GET", branchPath(branch), null, true);
   let receipt = await read("receipt.json");
   if (event.action === "unassigned" && !receipt) return {claimed: false};
   if (!receipt) {

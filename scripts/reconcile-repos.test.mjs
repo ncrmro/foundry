@@ -2462,12 +2462,12 @@ test("distinct initial owner seeds fail closed before any owner file is written"
   }, "operator", "reconcile", REPO_ROOT), /Conflicting CODEOWNERS seeds/);
 });
 
-test("closed delivery branches stay untouched and replacement PRs survive main moving", async () => {
+test("closed delivery branches stay untouched and replacement PRs survive default branch changes", async () => {
   const branch = "chore/foundry-reconcile-files";
   const sha = "a".repeat(40);
   const replacement = branch + "-" + sha;
   let currentSha = sha;
-  const base = { ref: "main", repo_id: 1 };
+  const base = { ref: "release/stable#1%", repo_id: 1 };
   const pulls = [
     { head: { ref: branch, repo_id: 2 }, base },
     { head: { ref: branch, repo_id: 1 }, base: { ...base, ref: "staging" } },
@@ -2481,10 +2481,10 @@ test("closed delivery branches stay untouched and replacement PRs survive main m
     },
     async request(method, path, body) {
       const route = method + " " + path.replace("/repos/demo/app", "");
-      if (route === "GET ") return { default_branch: "main" };
+      if (route === "GET ") return { default_branch: base.ref };
       if (route === "GET /branches/" + branch) return { name: branch };
-      if (route === "GET /branches/main") return { commit: { id: currentSha } };
-      if (route === "GET /contents/README.md?ref=main") return null;
+      if (route === "GET /branches/release/stable%231%25") return { commit: { id: currentSha } };
+      if (route === "GET /contents/README.md?ref=release%2Fstable%231%25") return null;
       if (route === "POST /branches") {
         assert.deepEqual(body, { new_branch_name: replacement, old_ref_name: sha });
         if (created) throw Error("branch already exists");
@@ -2502,7 +2502,7 @@ test("closed delivery branches stay untouched and replacement PRs survive main m
       }
       if (route === "POST /pulls") {
         assert.equal(body.head, replacement);
-        assert.equal(body.base, "main");
+        assert.equal(body.base, base.ref);
         assert.match(body.body, /Auto-merge: false/);
         pulls.push({ head: { ref: body.head, repo_id: 1 }, base });
         return { number: 9 };

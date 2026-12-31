@@ -2,15 +2,19 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {chooseBranch, preflight, render} from "./index.mjs";
 
-function fixture() {
+function fixture(defaultBranch = "main", stateBranch = "foundry-state") {
   const issue = {number: 42, title: "docs: Fix API links", html_url: "https://example.com/org/repo/issues/42",
     state: "open", assignees: [], labels: []};
   const files = new Map();
-  const branches = new Map([["main", {commit:{id:"a".repeat(40)}}], ["foundry-state", {}]]);
+  const branchPaths = [];
+  const branches = new Map([[defaultBranch, {commit:{id:"a".repeat(40)}}], [stateBranch, {}]]);
   async function api(method, path, data) {
-    if (path === "") return {default_branch:"main"};
+    if (path === "") return {default_branch: defaultBranch};
     if (path === "issues/42") return issue;
-    if (path.startsWith("branches/")) return branches.get(decodeURIComponent(path.slice(9)));
+    if (path.startsWith("branches/")) {
+      branchPaths.push(path);
+      return branches.get(decodeURIComponent(path.slice(9)));
+    }
     if (path === "branches") {
       assert(!branches.has(data.new_branch_name));
       const ref = {commit:{id:data.old_ref_name}};
@@ -23,13 +27,24 @@ function fixture() {
     files.set(path, data);
   }
   /** @param {boolean | "start"} [consume] */
-  const run = (action, id, consume = false) => preflight({api, event:{issue, action}, run:id, consume: consume === true, start: consume === "start",
+  const run = (action, id, consume = false) => preflight({api, event:{issue, action}, run:id, consume: consume === true, start: consume === "start", state: stateBranch,
     reserveBranch: async receipt => {
       branches.set(receipt.branch, {commit:{id:receipt.base}});
       files.set("contents/issues/42/receipt.json",{content:Buffer.from(JSON.stringify(receipt)).toString("base64")});
     }, policy:{dispatch:true}});
-  return {issue, branches, files, run};
+  return {issue, branches, branchPaths, files, run};
 }
+test("branch lookups preserve slashes and escape reserved characters within segments", async () => {
+  const {branchPaths, run} = fixture("release/stable#1%", "foundry/state#1%");
+  await run("opened", 1);
+  assert.deepEqual(branchPaths, [
+    "branches/foundry/state%231%25",
+    "branches/release/stable%231%25",
+    "branches/doc/issue-42-fix-api-links",
+    "branches/doc/issue-42-fix-api-links",
+  ]);
+});
+
 test("stable receipt, no open claim, one assigned claim", async () => {
   const {issue,branches,run} = fixture();
   const first = await run("opened", 1);

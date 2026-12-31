@@ -130,9 +130,8 @@ test.describe(`${spec.owner}/${spec.name} adversarial prompt workflow_dispatch`,
     // 4. Fetch & validate structured response.json, ATIF-v1.8, and eval-dag-v1 from the PR branch
     let parsedResponse!: AdversarialResponse;
     await test.step("verify.artifacts-and-response", async () => {
-      const rawBase = `${auth.url}/${spec.owner}/${spec.name}/raw/branch/${encodeURIComponent(
-        prHeadBranch
-      )}/reviews/${encodeURIComponent(runId)}`;
+      const branchPath = prHeadBranch.split("/").map(encodeURIComponent).join("/");
+      const rawBase = `${auth.url}/${spec.owner}/${spec.name}/raw/branch/${branchPath}/reviews/${encodeURIComponent(runId)}`;
 
       const [respRes, atifRes, dagRes] = await Promise.all([
         fetch(`${rawBase}/response.json`, { headers: apiHeaders }),
