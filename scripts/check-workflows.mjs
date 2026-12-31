@@ -17,6 +17,7 @@ const PAIRS = [
   [".forgejo/workflows/map-reduce.yaml", "docs/runbooks/k8s/base/files/map-reduce.yaml"],
   [".forgejo/workflows/adversarial-review.yaml", "docs/runbooks/k8s/base/files/adversarial-review.yaml"],
   [".forgejo/workflows/website-audit.yaml", "docs/runbooks/k8s/base/files/website-audit.yaml"],
+  [".forgejo/workflows/post-release-smoke.yaml", "docs/runbooks/k8s/base/files/post-release-smoke.yaml"],
 ];
 
 const REAL_ONLY = [".forgejo/workflows/agent.yaml", ".forgejo/workflows/validate.yaml"];

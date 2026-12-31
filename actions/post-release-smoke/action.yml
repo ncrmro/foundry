@@ -1,0 +1,81 @@
+name: Foundry Post-Release Website Smoke
+description: Post-release Playwright screenshots, Lighthouse homepage audit, random sitemap page sampling, robots/well-known/social-graph verification with short-lifetime artifacts and cache-backed diff annotations.
+
+inputs:
+  target_url:
+    description: "Live HTTP(S) URL to verify post-release (e.g., https://wiki.ncrmro.com or https://ncrmro.com)."
+    required: true
+  site:
+    description: "Logical site hostname for cache keys and annotations (defaults to hostname of target_url)."
+    required: false
+    default: ""
+  expected_sha:
+    description: "Optional expected git SHA matched against /.well-known/release.json, /version.json, and x-workerd-release-sha."
+    required: false
+    default: ""
+  require_well_known:
+    description: "Fail when neither /.well-known/release.json nor /version.json returns valid release JSON (true/false)."
+    required: false
+    default: "true"
+  out_dir:
+    description: "Output directory for screenshots, smoke-report.json, lighthouse-summary.json, diff-annotation.json, and diff-summary.md."
+    required: false
+    default: "smoke-artifacts"
+  ttl_days:
+    description: "Short-lifetime retention period in days (1-90) for RustFS smoke-runs and artifact metadata."
+    required: false
+    default: "7"
+  sample_count:
+    description: "Number of random public pages (1-25) sampled from the resolved sitemap."
+    required: false
+    default: "3"
+  seed:
+    description: "Optional deterministic RNG seed for reproducible sitemap sampling."
+    required: false
+    default: ""
+  cache_file:
+    description: "Optional local baseline cache JSON path (used with actions/cache when S3/RustFS is not configured)."
+    required: false
+    default: ".smoke-cache/latest.json"
+  run_lighthouse:
+    description: "Lighthouse mode: auto (run real lighthouse when installed, else Playwright CDP/DOM audit), required, or skip."
+    required: false
+    default: "auto"
+
+outputs:
+  passed:
+    description: "Whether all post-release smoke checks passed ('true' or 'false')."
+    value: ${{ steps.smoke.outputs.passed }}
+  has_diff:
+    description: "Whether visual, Lighthouse, or discovery diffs were detected against the cached baseline."
+    value: ${{ steps.smoke.outputs.has_diff }}
+  release_sha:
+    description: "Observed release SHA."
+    value: ${{ steps.smoke.outputs.release_sha }}
+  out_dir:
+    description: "Resolved output directory containing screenshots and JSON/Markdown reports."
+    value: ${{ steps.smoke.outputs.out_dir }}
+  summary_path:
+    description: "Path to diff-summary.md."
+    value: ${{ steps.smoke.outputs.summary_path }}
+  report_path:
+    description: "Path to smoke-report.json."
+    value: ${{ steps.smoke.outputs.report_path }}
+
+runs:
+  using: composite
+  steps:
+    - id: smoke
+      shell: bash
+      env:
+        INPUT_TARGET_URL: ${{ inputs.target_url }}
+        INPUT_SITE: ${{ inputs.site }}
+        INPUT_EXPECTED_SHA: ${{ inputs.expected_sha }}
+        INPUT_REQUIRE_WELL_KNOWN: ${{ inputs.require_well_known }}
+        INPUT_OUT_DIR: ${{ inputs.out_dir }}
+        INPUT_TTL_DAYS: ${{ inputs.ttl_days }}
+        INPUT_SAMPLE_COUNT: ${{ inputs.sample_count }}
+        INPUT_SEED: ${{ inputs.seed }}
+        INPUT_CACHE_FILE: ${{ inputs.cache_file }}
+        INPUT_RUN_LIGHTHOUSE: ${{ inputs.run_lighthouse }}
+      run: node "$GITHUB_ACTION_PATH/index.mjs"

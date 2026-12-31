@@ -1,0 +1,217 @@
+name: Post-Release Website Smoke (Playwright + Lighthouse + Social + Diff Cache)
+
+on:
+  workflow_call:
+    inputs:
+      target_url:
+        description: "Live HTTP(S) URL to smoke-test after release"
+        type: string
+        required: true
+      site:
+        description: "Logical site hostname for cache keys and annotations (defaults to hostname of target_url)"
+        type: string
+        required: false
+        default: ""
+      expected_sha:
+        description: "Optional expected git SHA verified against /.well-known/release.json, /version.json, and x-workerd-release-sha"
+        type: string
+        required: false
+        default: ""
+      require_well_known:
+        description: "Fail when neither /.well-known/release.json nor /version.json returns valid release JSON"
+        type: boolean
+        required: false
+        default: true
+      ttl_days:
+        description: "Short-lifetime retention period in days (1-90) for artifacts and RustFS smoke-runs"
+        type: number
+        required: false
+        default: 7
+      sample_count:
+        description: "Number of random public pages (1-25) sampled from the resolved sitemap"
+        type: number
+        required: false
+        default: 3
+      run_lighthouse:
+        description: "Lighthouse mode (auto, required, skip)"
+        type: string
+        required: false
+        default: "auto"
+      openbao_addr:
+        description: "Optional OpenBao address for OIDC-backed RustFS artifact/cache credentials"
+        type: string
+        required: false
+        default: ""
+      openbao_role:
+        description: "Optional OpenBao JWT role for RustFS smoke persistence"
+        type: string
+        required: false
+        default: ""
+      openbao_audience:
+        description: "Optional OpenBao JWT audience"
+        type: string
+        required: false
+        default: ""
+      openbao_secret_path:
+        description: "Required when openbao_role is set: OpenBao KV v2 path returning access-key-id and secret-access-key"
+        type: string
+        required: false
+        default: ""
+      s3_endpoint:
+        description: "Optional RustFS/S3 endpoint (when omitted, uses actions/cache + upload-artifact)"
+        type: string
+        required: false
+        default: ""
+      s3_bucket:
+        description: "Optional RustFS/S3 bucket"
+        type: string
+        required: false
+        default: "foundry"
+      s3_prefix:
+        description: "Optional RustFS/S3 prefix for smoke-runs and smoke-cache"
+        type: string
+        required: false
+        default: ""
+      foundry_ref:
+        description: "Pinned 40-char ncrmro/foundry commit SHA used to check out actions/post-release-smoke"
+        type: string
+        required: true
+      runner:
+        description: "Runner label override (defaults to vars.CI_RUNNER or ubuntu-slim)"
+        type: string
+        required: false
+        default: ""
+    outputs:
+      passed:
+        description: "Whether all post-release smoke checks passed"
+        value: ${{ jobs.smoke.outputs.passed }}
+      has_diff:
+        description: "Whether visual, Lighthouse, or discovery diffs were detected against cache"
+        value: ${{ jobs.smoke.outputs.has_diff }}
+      release_sha:
+        description: "Observed release SHA"
+        value: ${{ jobs.smoke.outputs.release_sha }}
+
+concurrency:
+  group: post-release-smoke-${{ inputs.site || github.repository }}
+  cancel-in-progress: false
+
+jobs:
+  smoke:
+    name: Post-Release Smoke
+    runs-on: ${{ inputs.runner || vars.CI_RUNNER || 'ubuntu-slim' }}
+    container:
+      image: mcr.microsoft.com/playwright:v1.66.1-noble
+    enable-openid-connect: true
+    timeout-minutes: 15
+    outputs:
+      passed: ${{ steps.run_smoke.outputs.passed }}
+      has_diff: ${{ steps.run_smoke.outputs.has_diff }}
+      release_sha: ${{ steps.run_smoke.outputs.release_sha }}
+    steps:
+      - name: Validate pinned foundry_ref and S3 configuration
+        shell: bash
+        env:
+          FOUNDRY_REF: ${{ inputs.foundry_ref }}
+          S3_ENDPOINT: ${{ inputs.s3_endpoint }}
+          OPENBAO_ROLE: ${{ inputs.openbao_role }}
+          OPENBAO_SECRET_PATH: ${{ inputs.openbao_secret_path }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$FOUNDRY_REF" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::foundry_ref must be a full 40-char commit SHA"
+            exit 1
+          fi
+          if [ -n "$S3_ENDPOINT" ] && [ -z "$OPENBAO_ROLE" ]; then
+            echo "::error::s3_endpoint requires openbao_role and openbao_secret_path"
+            exit 1
+          fi
+          if [ -n "$OPENBAO_ROLE" ] && [[ ! "$OPENBAO_SECRET_PATH" =~ ^[A-Za-z0-9/_-]+$ || "$OPENBAO_SECRET_PATH" == *".."* ]]; then
+            echo "::error::openbao_secret_path must be a clean KV path (no .. or shell metacharacters)"
+            exit 1
+          fi
+
+      - name: Checkout ncrmro/foundry action (anonymous pinned SHA)
+        shell: bash
+        env:
+          FOUNDRY_REF: ${{ inputs.foundry_ref }}
+          SERVER_URL: ${{ github.server_url }}
+        run: |
+          set -euo pipefail
+          rm -rf .foundry-action
+          git init -q .foundry-action
+          git -C .foundry-action remote add origin "${SERVER_URL%/}/ncrmro/foundry.git"
+          git -C .foundry-action fetch --depth 1 origin "$FOUNDRY_REF"
+          git -C .foundry-action checkout --detach FETCH_HEAD
+
+      - name: Install pinned Playwright (1.66.1) & Lighthouse (13.9.1) into isolated dir
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p .smoke-tools
+          printf '{"private":true}\n' > .smoke-tools/package.json
+          npm --prefix .smoke-tools install --no-save --no-audit --no-fund playwright@1.66.1 lighthouse@13.9.1
+
+      - name: Restore local diff cache (non-S3 fallback)
+        if: ${{ inputs.s3_endpoint == '' }}
+        uses: https://data.forgejo.org/actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: .smoke-cache
+          key: post-release-smoke-${{ inputs.site || github.repository }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            post-release-smoke-${{ inputs.site || github.repository }}-
+
+      - name: Authenticate to OpenBao via Forgejo OIDC
+        if: ${{ inputs.s3_endpoint != '' && inputs.openbao_role != '' }}
+        uses: https://git.ncrmro.com/ks/actions/openbao-oidc@8fb342ad2edd09e7f71cf57dd2714c73ee400b7e
+        with:
+          addr: ${{ inputs.openbao_addr || vars.OPENBAO_ADDR || 'https://secrets.ncrmro.com' }}
+          role: ${{ inputs.openbao_role }}
+          audience: ${{ inputs.openbao_audience || format('openbao-{0}', inputs.openbao_role) }}
+
+      - name: Fetch prefix-jailed RustFS credentials from OpenBao
+        id: s3_creds
+        if: ${{ inputs.s3_endpoint != '' && inputs.openbao_role != '' }}
+        shell: bash
+        env:
+          OPENBAO_SECRET_PATH: ${{ inputs.openbao_secret_path }}
+        run: |
+          set -euo pipefail
+          secret_json="$(curl --fail --silent --show-error --max-time 20 \
+            --header "X-Vault-Token: ${VAULT_TOKEN}" \
+            "${VAULT_ADDR%/}/v1/${OPENBAO_SECRET_PATH#/}")"
+          access_key="$(printf '%s' "$secret_json" | node -e 'const d = JSON.parse(require("fs").readFileSync(0,"utf8"))?.data?.data || {}; if (!d["access-key-id"]) process.exit(1); process.stdout.write(d["access-key-id"]);')"
+          secret_key="$(printf '%s' "$secret_json" | node -e 'const d = JSON.parse(require("fs").readFileSync(0,"utf8"))?.data?.data || {}; if (!d["secret-access-key"]) process.exit(1); process.stdout.write(d["secret-access-key"]);')"
+          echo "::add-mask::${access_key}"
+          echo "::add-mask::${secret_key}"
+          echo "access_key_id=${access_key}" >> "$GITHUB_OUTPUT"
+          echo "secret_access_key=${secret_key}" >> "$GITHUB_OUTPUT"
+
+      - name: Run shared post-release smoke, Lighthouse, social graph & diff cache
+        id: run_smoke
+        uses: ./.foundry-action/actions/post-release-smoke
+        env:
+          S3_ENDPOINT: ${{ inputs.s3_endpoint }}
+          S3_BUCKET: ${{ inputs.s3_bucket }}
+          S3_PREFIX: ${{ inputs.s3_prefix || format('pages/{0}', github.repository) }}
+          S3_REGION: us-east-1
+          S3_ACCESS_KEY_ID: ${{ steps.s3_creds.outputs.access_key_id }}
+          S3_SECRET_ACCESS_KEY: ${{ steps.s3_creds.outputs.secret_access_key }}
+        with:
+          target_url: ${{ inputs.target_url }}
+          site: ${{ inputs.site }}
+          expected_sha: ${{ inputs.expected_sha }}
+          require_well_known: ${{ inputs.require_well_known }}
+          out_dir: smoke-artifacts
+          ttl_days: ${{ inputs.ttl_days }}
+          sample_count: ${{ inputs.sample_count }}
+          cache_file: .smoke-cache/latest.json
+          run_lighthouse: ${{ inputs.run_lighthouse }}
+
+      - name: Upload short-lifetime smoke screenshots and diff report
+        if: always()
+        uses: https://data.forgejo.org/forgejo/upload-artifact@16871d9e8cfcf27ff31822cac382bbb5450f1e1e
+        with:
+          name: post-release-smoke-${{ inputs.site || 'site' }}-${{ github.sha }}-${{ github.run_attempt }}
+          path: smoke-artifacts
+          retention-days: ${{ inputs.ttl_days }}
