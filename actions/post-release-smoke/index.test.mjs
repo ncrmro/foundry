@@ -230,3 +230,97 @@ test("pruneExpiredSmokeRuns refuses unsafe keys, fails closed on 503 GET, and re
   assert.deepEqual(res.pruned, ["evil-run"]);
   assert.equal(res.activeCount, 2);
 });
+
+test("resolveSmokeProfile derives quick/full/debug levels and HAR recording from tags, events, and explicit overrides", async () => {
+  const { resolveSmokeProfile } = await import("./index.mjs");
+  assert.deepEqual(resolveSmokeProfile({ level: "auto", ref: "refs/heads/main", eventName: "push" }), {
+    smokeLevel: "quick",
+    sampleCount: 3,
+    runLighthouse: "auto",
+    recordHar: false,
+  });
+  assert.deepEqual(resolveSmokeProfile({ level: "auto", ref: "refs/tags/v1.2.3-rc.1", eventName: "push" }), {
+    smokeLevel: "full",
+    sampleCount: 25,
+    runLighthouse: "auto",
+    recordHar: false,
+  });
+  assert.deepEqual(resolveSmokeProfile({ level: "auto", ref: "refs/tags/v1.2.3-debug.1", eventName: "push" }), {
+    smokeLevel: "debug",
+    sampleCount: 25,
+    runLighthouse: "auto",
+    recordHar: true,
+  });
+  assert.deepEqual(resolveSmokeProfile({ level: "auto", ref: "refs/heads/main", eventName: "release" }), {
+    smokeLevel: "full",
+    sampleCount: 25,
+    runLighthouse: "auto",
+    recordHar: false,
+  });
+  assert.deepEqual(resolveSmokeProfile({ level: "debug", sampleCountRaw: "5", recordHar: "false" }), {
+    smokeLevel: "debug",
+    sampleCount: 5,
+    runLighthouse: "auto",
+    recordHar: false,
+  });
+  assert.deepEqual(resolveSmokeProfile({ level: "full", sampleCountRaw: "0" }), {
+    smokeLevel: "full",
+    sampleCount: 25,
+    runLighthouse: "auto",
+    recordHar: false,
+  });
+  assert.throws(() => resolveSmokeProfile({ level: "bogus" }), /Invalid smoke_level/);
+});
+
+test("sanitizeHar strips auth/cookie headers, bodies, foreign origins, and sensitive query params", async () => {
+  const { sanitizeHar } = await import("./index.mjs");
+  const raw = {
+    log: {
+      version: "1.2",
+      entries: [
+        {
+          request: {
+            url: "https://dash.ncrmro.com/api/me?token=secret123&view=compact&code=oauth_code",
+            headers: [
+              { name: "Authorization", value: "Bearer top-secret" },
+              { name: "Cookie", value: "session=xyz" },
+              { name: "X-Vault-Token", value: "hvs.secret" },
+              { name: "X-Kanidm-Token", value: "kanidm-secret" },
+              { name: "Accept", value: "application/json" },
+            ],
+            cookies: [{ name: "session", value: "xyz" }],
+            postData: { text: "{\"password\":\"hunter2\"}" },
+          },
+          response: {
+            status: 200,
+            headers: [
+              { name: "Set-Cookie", value: "session=new" },
+              { name: "Content-Type", value: "application/json" },
+            ],
+            cookies: [{ name: "session", value: "new" }],
+            content: { size: 42, mimeType: "application/json", text: "{\"secret\":true}" },
+          },
+        },
+        {
+          request: {
+            url: "https://evil-third-party.example/collect?key=leak",
+            headers: [{ name: "Authorization", value: "Bearer leak" }],
+          },
+          response: { status: 200, headers: [], content: { size: 0 } },
+        },
+      ],
+    },
+  };
+
+  const clean = sanitizeHar(raw, ["dash.ncrmro.com"]);
+  assert.equal(clean.log.entries.length, 1);
+  const entry = clean.log.entries[0];
+  assert.equal(entry.request.url, "https://dash.ncrmro.com/api/me?token=%5BREDACTED%5D&view=compact&code=%5BREDACTED%5D");
+  assert.deepEqual(entry.request.headers, [{ name: "Accept", value: "application/json" }]);
+  assert.deepEqual(entry.request.cookies, []);
+  assert.equal("postData" in entry.request, false);
+  assert.deepEqual(entry.response.headers, [{ name: "Content-Type", value: "application/json" }]);
+  assert.deepEqual(entry.response.cookies, []);
+  assert.equal("text" in entry.response.content, false);
+  assert.equal(entry.response.content.size, 42);
+});

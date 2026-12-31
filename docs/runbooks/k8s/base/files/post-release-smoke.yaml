@@ -28,10 +28,20 @@ on:
         required: false
         default: 7
       sample_count:
-        description: "Number of random public pages (1-25) sampled from the resolved sitemap"
-        type: number
+        description: "Optional explicit public page count (1-25); 0 or empty derives from smoke_level (quick=3, full/debug=up to 25 across up to 10 child sitemaps)"
+        type: string
         required: false
-        default: 3
+        default: ""
+      smoke_level:
+        description: "Smoke depth: auto (main=quick, v*/release=full, v*-debug*=debug), quick (3 pages), full (expanded up to 25 pages across up to 10 child sitemaps), or debug (full + sanitized same-origin network.har)"
+        type: string
+        required: false
+        default: "auto"
+      record_har:
+        description: "Sanitized same-origin Playwright HAR capture: auto (true on debug), true, or false"
+        type: string
+        required: false
+        default: "auto"
       run_lighthouse:
         description: "Lighthouse mode (auto, required, skip)"
         type: string
@@ -165,7 +175,7 @@ jobs:
         if: ${{ inputs.s3_endpoint != '' && inputs.openbao_role != '' }}
         uses: https://git.ncrmro.com/ks/actions/openbao-oidc@8fb342ad2edd09e7f71cf57dd2714c73ee400b7e
         with:
-          addr: ${{ inputs.openbao_addr || vars.OPENBAO_ADDR || 'https://secrets.ncrmro.com' }}
+          addr: ${{ inputs.openbao_addr || vars.OPENBAO_ADDR || 'https://openbao.ncrmro.com' }}
           role: ${{ inputs.openbao_role }}
           audience: ${{ inputs.openbao_audience || format('openbao-{0}', inputs.openbao_role) }}
 
@@ -204,6 +214,8 @@ jobs:
           require_well_known: ${{ inputs.require_well_known }}
           out_dir: smoke-artifacts
           ttl_days: ${{ inputs.ttl_days }}
+          smoke_level: ${{ inputs.smoke_level }}
+          record_har: ${{ inputs.record_har }}
           sample_count: ${{ inputs.sample_count }}
           cache_file: .smoke-cache/latest.json
           run_lighthouse: ${{ inputs.run_lighthouse }}

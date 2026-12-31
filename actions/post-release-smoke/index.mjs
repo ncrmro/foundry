@@ -14,6 +14,7 @@
 
 import fs from "node:fs";
 import { createRequire } from "node:module";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs as parseCliArgs } from "node:util";
@@ -40,6 +41,121 @@ const PRIVATE_HOST_RE = /^(localhost|127\.|10\.|169\.254\.|192\.168\.|172\.(1[6-
 const FETCH_TIMEOUT_MS = 15_000;
 const MAX_SITEMAP_CHILDREN = 10;
 const MAX_XML_BYTES = 2_000_000;
+const VALID_SMOKE_LEVELS = new Set(["auto", "quick", "full", "debug"]);
+const SENSITIVE_HEADER_RE = /^(authorization|proxy-authorization|cookie|set-cookie|x-api-key|x-vault-token|x-auth-.*|x-wiki-.*|x-kanidm-.*)$/i;
+const SENSITIVE_QUERY_RE = /^(token|access_token|id_token|code|key|api_key|secret|sig|signature|auth|password)$/i;
+
+export function resolveSmokeProfile({
+  level = "auto",
+  ref = "",
+  eventName = "",
+  sampleCountRaw = "",
+  runLighthouse = "auto",
+  recordHar = "auto",
+} = {}) {
+  const rawLevel = String(level || "auto").trim().toLowerCase() || "auto";
+  if (!VALID_SMOKE_LEVELS.has(rawLevel)) {
+    throw new Error(`Invalid smoke_level: expected auto|quick|full|debug, got ${JSON.stringify(level)}`);
+  }
+  let resolvedLevel = rawLevel;
+  if (rawLevel === "auto") {
+    const cleanRef = String(ref || "").trim();
+    const cleanEvent = String(eventName || "").trim().toLowerCase();
+    if (/^refs\/tags\/v.*-debug(?:[.-]|$)/i.test(cleanRef)) {
+      resolvedLevel = "debug";
+    } else if (/^refs\/tags\/v/i.test(cleanRef) || cleanEvent === "release") {
+      resolvedLevel = "full";
+    } else {
+      resolvedLevel = "quick";
+    }
+  }
+  const defaultSampleCount = resolvedLevel === "quick" ? 3 : 25;
+  const trimmedSample = String(sampleCountRaw ?? "").trim();
+  const sampleCount =
+    !trimmedSample || trimmedSample === "0"
+      ? defaultSampleCount
+      : parseBoundedInt(trimmedSample, defaultSampleCount, 1, 25, "sample_count");
+  const rawHar = String(recordHar ?? "auto").trim().toLowerCase() || "auto";
+  const harEnabled = rawHar === "auto" ? resolvedLevel === "debug" : parseBool(rawHar, false);
+  return {
+    smokeLevel: resolvedLevel,
+    sampleCount,
+    runLighthouse: String(runLighthouse || "auto").trim() || "auto",
+    recordHar: harEnabled,
+  };
+}
+
+function sanitizeUrlForHar(rawUrl) {
+  try {
+    const u = new URL(rawUrl);
+    for (const key of [...u.searchParams.keys()]) {
+      if (SENSITIVE_QUERY_RE.test(key)) u.searchParams.set(key, "[REDACTED]");
+    }
+    u.username = "";
+    u.password = "";
+    return u.toString();
+  } catch {
+    return "";
+  }
+}
+
+export function sanitizeHar(harDoc, allowedHosts = []) {
+  const hostSet = new Set(allowedHosts.map((h) => String(h || "").toLowerCase()).filter(Boolean));
+  const rawEntries = Array.isArray(harDoc?.log?.entries) ? harDoc.log.entries : [];
+  const entries = [];
+  for (const entry of rawEntries) {
+    const rawUrl = String(entry?.request?.url || "");
+    let hostname = "";
+    try {
+      hostname = new URL(rawUrl).hostname.toLowerCase();
+    } catch {
+      continue;
+    }
+    if (hostSet.size > 0 && !hostSet.has(hostname)) continue;
+    const filterHeaders = (list) =>
+      (Array.isArray(list) ? list : []).filter((h) => !SENSITIVE_HEADER_RE.test(String(h?.name || "")));
+    const filterQuery = (list) =>
+      (Array.isArray(list) ? list : []).map((q) =>
+        SENSITIVE_QUERY_RE.test(String(q?.name || "")) ? { name: q.name, value: "[REDACTED]" } : q,
+      );
+    entries.push({
+      startedDateTime: entry.startedDateTime,
+      time: entry.time,
+      request: {
+        method: entry.request?.method || "GET",
+        url: sanitizeUrlForHar(rawUrl),
+        httpVersion: entry.request?.httpVersion || "",
+        cookies: [],
+        headers: filterHeaders(entry.request?.headers),
+        queryString: filterQuery(entry.request?.queryString),
+        headersSize: entry.request?.headersSize ?? -1,
+        bodySize: entry.request?.bodySize ?? -1,
+      },
+      response: {
+        status: entry.response?.status ?? 0,
+        statusText: entry.response?.statusText || "",
+        httpVersion: entry.response?.httpVersion || "",
+        cookies: [],
+        headers: filterHeaders(entry.response?.headers),
+        content: {
+          size: entry.response?.content?.size ?? 0,
+          mimeType: entry.response?.content?.mimeType || "",
+        },
+        redirectURL: sanitizeUrlForHar(entry.response?.redirectURL || ""),
+        headersSize: entry.response?.headersSize ?? -1,
+        bodySize: entry.response?.bodySize ?? -1,
+      },
+      timings: entry.timings || {},
+    });
+  }
+  return {
+    log: {
+      version: harDoc?.log?.version || "1.2",
+      creator: harDoc?.log?.creator || { name: "foundry-post-release-smoke", version: "1" },
+      entries,
+    },
+  };
+}
 
 function parseBool(val, fallback = true) {
   if (typeof val === "boolean") return val;
@@ -364,7 +480,15 @@ export async function runPostReleaseSmoke(opts) {
   ];
   const { chromium } = resolvePlaywright(searchRoots);
   const browser = await chromium.launch({ headless: true, args: ["--disable-dev-shm-usage"] });
-  const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, reducedMotion: "reduce" });
+  // Capture raw HAR outside outDir so failed runs never leak unsanitized headers into uploaded artifacts.
+  const rawHarDir = opts.recordHar ? fs.mkdtempSync(path.join(os.tmpdir(), "foundry-har-")) : "";
+  const rawHarPath = rawHarDir ? path.join(rawHarDir, "raw.har") : "";
+  const context = await browser.newContext({
+    viewport: { width: 1440, height: 900 },
+    reducedMotion: "reduce",
+    ...(rawHarPath ? { recordHar: { path: rawHarPath, mode: "minimal", content: "omit" } } : {}),
+  });
+  let contextClosed = false;
 
   try {
     const homeUrl = `${opts.baseUrl.replace(/\/+$/, "")}/`;
@@ -408,8 +532,22 @@ export async function runPostReleaseSmoke(opts) {
       sampledPages.push({ url: discovery.sampledUrls[i], path: pathname, status: visit.status, title: visit.title, screenshot: relFile });
     }
 
+    // Close context before report & S3 upload so Playwright flushes raw HAR, then publish only a sanitized same-site copy.
+    await context.close();
+    contextClosed = true;
+    let harArtifact = null;
+    if (rawHarPath && fs.existsSync(rawHarPath)) {
+      const parsedHar = JSON.parse(fs.readFileSync(rawHarPath, "utf8"));
+      const baseHost = new URL(opts.baseUrl).hostname;
+      const sanitized = sanitizeHar(parsedHar, [baseHost, safeSite]);
+      const destHar = path.join(outDir, "network.har");
+      fs.writeFileSync(destHar, JSON.stringify(sanitized, null, 2));
+      harArtifact = { path: "network.har", bytes: fs.statSync(destHar).size, entries: sanitized.log.entries.length };
+    }
+
     const report = {
       schemaVersion: "smoke-v1",
+      smokeLevel: opts.smokeLevel || "quick",
       site: safeSite,
       baseUrl: opts.baseUrl,
       releaseSha: wellKnown.sha,
@@ -423,6 +561,7 @@ export async function runPostReleaseSmoke(opts) {
       socialGraph: { ...socialValidation, ...socialAsset },
       lighthouse,
       screenshots,
+      har: harArtifact,
     };
 
     const snapshot = {
@@ -478,6 +617,8 @@ export async function runPostReleaseSmoke(opts) {
       passed: "true",
       has_diff: String(diff.hasDiff),
       release_sha: report.releaseSha,
+      smoke_level: report.smokeLevel,
+      har_path: harArtifact ? path.join(outDir, harArtifact.path) : "",
       out_dir: outDir,
       summary_path: summaryPath,
       report_path: reportPath,
@@ -485,7 +626,9 @@ export async function runPostReleaseSmoke(opts) {
 
     return { report, diff, s3Upload, cacheKey, grafana };
   } finally {
+    if (!contextClosed) await context.close().catch(() => {});
     await browser.close();
+    if (rawHarDir) fs.rmSync(rawHarDir, { recursive: true, force: true });
   }
 }
 
@@ -498,6 +641,8 @@ async function main() {
       "require-well-known": { type: "string" },
       "out-dir": { type: "string" },
       "ttl-days": { type: "string" },
+      "smoke-level": { type: "string" },
+      "record-har": { type: "string" },
       "sample-count": { type: "string" },
       seed: { type: "string" },
       "cache-file": { type: "string" },
@@ -508,6 +653,14 @@ async function main() {
   const baseUrl = (values["base-url"] || process.env.INPUT_TARGET_URL || process.env.E2E_BASE_URL || "").trim();
   if (!baseUrl) throw new Error("Missing required --base-url / INPUT_TARGET_URL");
   const site = (values.site || process.env.INPUT_SITE || process.env.WORKERD_SITE || new URL(baseUrl).hostname).trim();
+  const profile = resolveSmokeProfile({
+    level: values["smoke-level"] ?? process.env.INPUT_SMOKE_LEVEL ?? process.env.SMOKE_LEVEL ?? "auto",
+    ref: process.env.GITHUB_REF || "",
+    eventName: process.env.GITHUB_EVENT_NAME || "",
+    sampleCountRaw: values["sample-count"] ?? process.env.INPUT_SAMPLE_COUNT ?? "",
+    runLighthouse: values["run-lighthouse"] ?? process.env.INPUT_RUN_LIGHTHOUSE ?? "auto",
+    recordHar: values["record-har"] ?? process.env.INPUT_RECORD_HAR ?? "auto",
+  });
   const result = await runPostReleaseSmoke({
     baseUrl,
     site,
@@ -515,14 +668,16 @@ async function main() {
     requireWellKnown: parseBool(values["require-well-known"] ?? process.env.INPUT_REQUIRE_WELL_KNOWN, true),
     outDir: (values["out-dir"] || process.env.INPUT_OUT_DIR || process.env.SMOKE_OUT_DIR || "smoke-artifacts").trim(),
     ttlDays: parseBoundedInt(values["ttl-days"] ?? process.env.INPUT_TTL_DAYS ?? process.env.SMOKE_TTL_DAYS, 7, 1, 90, "ttl_days"),
-    sampleCount: parseBoundedInt(values["sample-count"] ?? process.env.INPUT_SAMPLE_COUNT, 3, 1, 25, "sample_count"),
+    smokeLevel: profile.smokeLevel,
+    sampleCount: profile.sampleCount,
+    recordHar: profile.recordHar,
     seed: (values.seed || process.env.INPUT_SEED || process.env.SMOKE_SEED || "").trim() || null,
     cacheFile: (values["cache-file"] || process.env.INPUT_CACHE_FILE || process.env.SMOKE_CACHE_FILE || "").trim() || null,
-    runLighthouse: (values["run-lighthouse"] || process.env.INPUT_RUN_LIGHTHOUSE || "auto").trim(),
+    runLighthouse: profile.runLighthouse,
   });
 
   console.log(
-    `post-release-smoke ok: site=${result.report.site} sha=${result.report.releaseSha} sampled=${result.report.sampledPages.length} audit(${result.report.lighthouse.mode})=${result.report.lighthouse.performance}/${result.report.lighthouse.accessibility}/${result.report.lighthouse.best_practices}/${result.report.lighthouse.seo} hasDiff=${result.diff.hasDiff}${result.s3Upload ? ` s3=${result.s3Upload.runPrefix} (${result.s3Upload.uploadedKeys.length} files)` : ""}`,
+    `post-release-smoke ok: level=${result.report.smokeLevel} site=${result.report.site} sha=${result.report.releaseSha} sampled=${result.report.sampledPages.length} har=${result.report.har ? `${result.report.har.bytes}B` : "off"} audit(${result.report.lighthouse.mode})=${result.report.lighthouse.performance}/${result.report.lighthouse.accessibility}/${result.report.lighthouse.best_practices}/${result.report.lighthouse.seo} hasDiff=${result.diff.hasDiff}${result.s3Upload ? ` s3=${result.s3Upload.runPrefix} (${result.s3Upload.uploadedKeys.length} files)` : ""}`,
   );
 }
 

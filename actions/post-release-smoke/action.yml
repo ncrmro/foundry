@@ -26,9 +26,17 @@ inputs:
     required: false
     default: "7"
   sample_count:
-    description: "Number of random public pages (1-25) sampled from the resolved sitemap."
+    description: "Optional explicit number of public pages (1-25) sampled from the resolved sitemap; omit or pass 0 to derive from smoke_level (quick=3, full/debug=up to 25 across up to 10 child sitemaps)."
     required: false
-    default: "3"
+    default: ""
+  smoke_level:
+    description: "Smoke depth: auto (main=quick, v*/release=full, v*-debug*=debug), quick (3 sampled pages), full (expanded sample up to 25 pages across up to 10 child sitemaps), or debug (full + sanitized same-origin network.har)."
+    required: false
+    default: "auto"
+  record_har:
+    description: "Sanitized same-origin Playwright HAR recording: auto (enabled in debug level), true, or false."
+    required: false
+    default: "auto"
   seed:
     description: "Optional deterministic RNG seed for reproducible sitemap sampling."
     required: false
@@ -52,6 +60,12 @@ outputs:
   release_sha:
     description: "Observed release SHA."
     value: ${{ steps.smoke.outputs.release_sha }}
+  smoke_level:
+    description: "Resolved smoke depth (quick, full, or debug)."
+    value: ${{ steps.smoke.outputs.smoke_level }}
+  har_path:
+    description: "Path to captured network.har when HAR recording was enabled."
+    value: ${{ steps.smoke.outputs.har_path }}
   out_dir:
     description: "Resolved output directory containing screenshots and JSON/Markdown reports."
     value: ${{ steps.smoke.outputs.out_dir }}
@@ -74,6 +88,8 @@ runs:
         INPUT_REQUIRE_WELL_KNOWN: ${{ inputs.require_well_known }}
         INPUT_OUT_DIR: ${{ inputs.out_dir }}
         INPUT_TTL_DAYS: ${{ inputs.ttl_days }}
+        INPUT_SMOKE_LEVEL: ${{ inputs.smoke_level }}
+        INPUT_RECORD_HAR: ${{ inputs.record_har }}
         INPUT_SAMPLE_COUNT: ${{ inputs.sample_count }}
         INPUT_SEED: ${{ inputs.seed }}
         INPUT_CACHE_FILE: ${{ inputs.cache_file }}
