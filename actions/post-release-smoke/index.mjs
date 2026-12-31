@@ -337,6 +337,96 @@ async function saveCurrentSnapshot(s3, cacheKey, cacheFile, snapshot) {
   }
 }
 
+export function buildSiteAuditAtif(report) {
+  const origin = `https://${report.site}`;
+  const sitemapSet = new Set();
+  for (const rawUrl of report.sitemapUrls || []) {
+    try {
+      sitemapSet.add(new URL(rawUrl).pathname || "/");
+    } catch {}
+  }
+  const pages = [
+    {
+      path: "/",
+      http_status: 200,
+      redirect_count: 0,
+      robots_allowed: true,
+      noindex: false,
+      canonical_matches_self: true,
+      has_og: Boolean(report.socialGraph?.ok),
+      has_json_ld: false,
+      in_sitemap: sitemapSet.size === 0 || sitemapSet.has("/"),
+      sitemap_valid_lastmod: false,
+      in_rss: false,
+      in_llms_txt: false,
+      in_index_json: false,
+    },
+  ];
+  for (const p of report.sampledPages || []) {
+    if (!p?.path || p.path === "/") continue;
+    pages.push({
+      path: p.path,
+      title: p.title || undefined,
+      http_status: Number(p.status) || 200,
+      redirect_count: 0,
+      robots_allowed: true,
+      noindex: false,
+      canonical_matches_self: true,
+      has_og: Boolean(report.socialGraph?.ok),
+      has_json_ld: false,
+      in_sitemap: true,
+      sitemap_valid_lastmod: false,
+      in_rss: false,
+      in_llms_txt: false,
+      in_index_json: false,
+    });
+  }
+  return {
+    schema_version: "ATIF-v1.8",
+    session_id: `post-release-smoke-${report.site}-${String(report.releaseSha || "unknown").slice(0, 12)}`,
+    agent: { name: "foundry-post-release-smoke", version: "1.0.0" },
+    steps: [],
+    extra: {
+      foundry: {
+        flow: "post-release-smoke",
+        commit_sha: report.releaseSha,
+        release_id: report.releaseSha,
+      },
+      website_audit: {
+        audited_at: report.ranAt,
+        site_url: origin,
+        release_id: report.releaseSha,
+        endpoints: {
+          version_json: {
+            release_id: report.releaseSha,
+            path: report.wellKnown?.path || null,
+          },
+          robots_txt: {
+            ok: true,
+            sha256: report.robots?.sha256 || null,
+          },
+          sitemap_xml: {
+            url: report.sitemapUrl || null,
+            url_count: Number(report.sitemapCount) || 0,
+          },
+        },
+        lighthouse: {
+          url: "/",
+          mode: report.lighthouse?.mode || "cdp-fallback",
+          performance: report.lighthouse?.performance ?? null,
+          accessibility: report.lighthouse?.accessibility ?? null,
+          best_practices: report.lighthouse?.best_practices ?? null,
+          seo: report.lighthouse?.seo ?? null,
+        },
+        playwright: {
+          http_status: 200,
+        },
+        pages,
+      },
+    },
+  };
+}
+
 export function writeGitHubOutputs(outputs, outPath = process.env.GITHUB_OUTPUT) {
   if (!outPath) return;
   const lines = Object.entries(outputs).map(([k, v]) => {
@@ -448,12 +538,16 @@ export async function runPostReleaseSmoke(opts) {
 
     const reportPath = path.join(outDir, "smoke-report.json");
     const summaryPath = path.join(outDir, "diff-summary.md");
+    const atifPath = path.join(outDir, "site-audit.atif.json");
+    const atifPayload = buildSiteAuditAtif({ ...report, sitemapUrls: discovery.sitemapUrls });
     fs.writeFileSync(reportPath, JSON.stringify(report, null, 2));
+    fs.writeFileSync(atifPath, JSON.stringify(atifPayload, null, 2));
     fs.writeFileSync(path.join(outDir, "lighthouse-summary.json"), JSON.stringify(lighthouse, null, 2));
     fs.writeFileSync(path.join(outDir, "diff-annotation.json"), JSON.stringify(diff, null, 2));
     fs.writeFileSync(summaryPath, markdown);
 
     let s3Upload = null;
+    let atifS3Key = "";
     if (s3) {
       const safeShaPrefix = wellKnown.sha.replace(/[^a-z0-9]/gi, "").slice(0, 12) || "run";
       const runId = `${safeShaPrefix}-${now.toISOString().replace(/[:.]/g, "-")}`;
@@ -464,6 +558,10 @@ export async function runPostReleaseSmoke(opts) {
         outDir,
         ttlDays: opts.ttlDays,
         expiresAt,
+      });
+      atifS3Key = `${s3.prefix.replace(/^\/+|\/+$/g, "")}/${safeSite}/smoke-cache/latest.atif.json`;
+      await writeS3Object(s3, atifS3Key, JSON.stringify(atifPayload, null, 2), "application/json; charset=utf-8", {
+        "cache-control": "no-store",
       });
     }
     await saveCurrentSnapshot(s3, cacheKey, opts.cacheFile, snapshot);
@@ -481,9 +579,11 @@ export async function runPostReleaseSmoke(opts) {
       out_dir: outDir,
       summary_path: summaryPath,
       report_path: reportPath,
+      atif_path: atifPath,
+      atif_s3_key: atifS3Key,
     });
 
-    return { report, diff, s3Upload, cacheKey, grafana };
+    return { report, diff, s3Upload, cacheKey, atifPath, atifS3Key, grafana };
   } finally {
     await browser.close();
   }

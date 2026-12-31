@@ -1,0 +1,159 @@
+name: Update Data Lake ETL (Zero-Secret OIDC)
+
+on:
+  workflow_call:
+    inputs:
+      owner:
+        description: "Data Lake owner slice (e.g., ncrmro, keystone, eonmun, artera, unsupervised)"
+        type: string
+        required: true
+      sources:
+        description: "Comma-separated ETL_SOURCE_FILTER source types (default: site_audit)"
+        type: string
+        required: false
+        default: "site_audit"
+      site:
+        description: "Optional logical site hostname recorded in Job annotations and step summary"
+        type: string
+        required: false
+        default: ""
+      release_sha:
+        description: "Optional release commit SHA that triggered the ETL refresh"
+        type: string
+        required: false
+        default: ""
+      site_audit_force:
+        description: "Set SITE_AUDIT_FORCE=true so same-day re-releases refresh site_audit immediately"
+        type: boolean
+        required: false
+        default: true
+      site_audit_atif_url:
+        description: "Optional HTTP(S) URL to an ATIF-v1.8 website_audit JSON payload"
+        type: string
+        required: false
+        default: ""
+      namespace:
+        description: "Target Kubernetes namespace (default: data-lake)"
+        type: string
+        required: false
+        default: "data-lake"
+      kube_server:
+        description: "Ocean Kubernetes API server URL"
+        type: string
+        required: false
+        default: "https://100.64.0.6:6443"
+      kube_oidc_audience:
+        description: "Forgejo Actions OIDC audience for Ocean Kubernetes"
+        type: string
+        required: false
+        default: "kubernetes-ocean"
+      wait:
+        description: "Wait for dispatched ETL Job completion and emit allowlisted count summary"
+        type: boolean
+        required: false
+        default: true
+      timeout_seconds:
+        description: "Job completion wait timeout in seconds (30..1800)"
+        type: number
+        required: false
+        default: 900
+      dry_run:
+        description: "Validate inputs and render/verify restricted Job manifest without contacting Ocean"
+        type: boolean
+        required: false
+        default: false
+      foundry_ref:
+        description: "Pinned 40-char ncrmro/foundry commit SHA used to check out actions/data-lake-etl-sync"
+        type: string
+        required: true
+      runner:
+        description: "Runner label override (defaults to vars.CI_RUNNER or ubuntu-slim)"
+        type: string
+        required: false
+        default: ""
+    outputs:
+      etl_job_name:
+        description: "Name of the rendered or dispatched batch/v1 Job"
+        value: ${{ jobs.update-data-lake-etl.outputs.etl_job_name }}
+      etl_status:
+        description: "Outcome status (complete, dispatched, dry-run, or failed)"
+        value: ${{ jobs.update-data-lake-etl.outputs.etl_status }}
+      etl_owner:
+        description: "Validated Data Lake owner slice"
+        value: ${{ jobs.update-data-lake-etl.outputs.etl_owner }}
+
+concurrency:
+  group: data-lake-etl-sync-${{ inputs.owner }}-${{ inputs.sources }}
+  cancel-in-progress: false
+
+jobs:
+  update-data-lake-etl:
+    name: Update Data Lake ETL
+    runs-on: ${{ inputs.runner || vars.CI_RUNNER || 'ubuntu-slim' }}
+    enable-openid-connect: true
+    timeout-minutes: 20
+    outputs:
+      etl_job_name: ${{ steps.etl_sync.outputs.etl_job_name }}
+      etl_status: ${{ steps.etl_sync.outputs.etl_status }}
+      etl_owner: ${{ steps.etl_sync.outputs.etl_owner }}
+    steps:
+      - name: Validate pinned foundry_ref
+        shell: bash
+        env:
+          FOUNDRY_REF: ${{ inputs.foundry_ref }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$FOUNDRY_REF" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::foundry_ref must be a full 40-char commit SHA"
+            exit 1
+          fi
+
+      - name: Checkout ncrmro/foundry action (anonymous pinned SHA)
+        shell: bash
+        env:
+          FOUNDRY_REF: ${{ inputs.foundry_ref }}
+          SERVER_URL: ${{ github.server_url }}
+        run: |
+          set -euo pipefail
+          rm -rf .foundry-action
+          git init -q .foundry-action
+          git -C .foundry-action remote add origin "${SERVER_URL%/}/ncrmro/foundry.git"
+          git -C .foundry-action fetch --depth 1 origin "$FOUNDRY_REF"
+          git -C .foundry-action checkout --detach FETCH_HEAD
+
+      - name: Ensure pinned kubectl is available
+        if: ${{ !inputs.dry_run }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if command -v kubectl >/dev/null 2>&1; then
+            printf 'KUBECTL=%s\n' "$(command -v kubectl)" >> "$GITHUB_ENV"
+            exit 0
+          fi
+          TMP_BIN="${RUNNER_TEMP:-${TMPDIR:-/tmp}}/kubectl-bin"
+          mkdir -p "$TMP_BIN"
+          KUBECTL_VER="v1.32.3"
+          curl -fsSL "https://dl.k8s.io/release/${KUBECTL_VER}/bin/linux/amd64/kubectl" -o "${TMP_BIN}/kubectl"
+          curl -fsSL "https://dl.k8s.io/release/${KUBECTL_VER}/bin/linux/amd64/kubectl.sha256" -o "${TMP_BIN}/kubectl.sha256"
+          printf "%s  %s\n" "$(cat "${TMP_BIN}/kubectl.sha256")" "${TMP_BIN}/kubectl" | sha256sum -c -
+          chmod 0755 "${TMP_BIN}/kubectl"
+          printf 'KUBECTL=%s\n' "${TMP_BIN}/kubectl" >> "$GITHUB_ENV"
+
+      - name: Trigger scoped Data Lake ETL Job via Forgejo OIDC
+        id: etl_sync
+        uses: ./.foundry-action/actions/data-lake-etl-sync
+        env:
+          OCEAN_CA_CERT_B64: ${{ vars.OCEAN_CA_CERT_B64 }}
+        with:
+          owner: ${{ inputs.owner }}
+          sources: ${{ inputs.sources }}
+          site: ${{ inputs.site }}
+          release_sha: ${{ inputs.release_sha }}
+          site_audit_force: ${{ inputs.site_audit_force }}
+          site_audit_atif_url: ${{ inputs.site_audit_atif_url }}
+          namespace: ${{ inputs.namespace }}
+          kube_server: ${{ inputs.kube_server }}
+          kube_oidc_audience: ${{ inputs.kube_oidc_audience }}
+          wait: ${{ inputs.wait }}
+          timeout_seconds: ${{ inputs.timeout_seconds }}
+          dry_run: ${{ inputs.dry_run }}

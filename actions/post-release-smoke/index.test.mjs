@@ -17,7 +17,7 @@ import {
   validateSiteName,
   validateSocialGraph,
 } from "./diff.mjs";
-import { checkWellKnownRelease, resolveSitemapPageUrls, writeGitHubOutputs } from "./index.mjs";
+import { buildSiteAuditAtif, checkWellKnownRelease, resolveSitemapPageUrls, writeGitHubOutputs } from "./index.mjs";
 import { signS3Request } from "./s3-sigv4.mjs";
 
 test("signS3Request produces deterministic SigV4 signature with byte-order query sorting", async () => {
@@ -229,4 +229,26 @@ test("pruneExpiredSmokeRuns refuses unsafe keys, fails closed on 503 GET, and re
   assert.deepEqual(deleted, ["pages/ncrmro/wiki/wiki.ncrmro.com/smoke-runs/evil-run/main-home.png"]);
   assert.deepEqual(res.pruned, ["evil-run"]);
   assert.equal(res.activeCount, 2);
+});
+
+test("buildSiteAuditAtif produces ATIF-v1.8 website_audit payload compatible with data-lake site_audit", () => {
+  const atif = buildSiteAuditAtif({
+    site: "ncrmro.com",
+    releaseSha: "c2d4a54dde0a7200619874dfd130a6f9dafb93e8",
+    ranAt: "2026-12-31T08:00:00.000Z",
+    wellKnown: { path: "/version.json" },
+    robots: { sha256: "abc123" },
+    sitemapUrl: "https://ncrmro.com/sitemap-index.xml",
+    sitemapCount: 25,
+    sitemapUrls: ["https://ncrmro.com/", "https://ncrmro.com/about"],
+    socialGraph: { ok: true },
+    lighthouse: { mode: "lighthouse", performance: 95, accessibility: 96, best_practices: 96, seo: 100 },
+    sampledPages: [{ path: "/about", status: 200, title: "About" }],
+  });
+  assert.equal(atif.schema_version, "ATIF-v1.8");
+  assert.equal(atif.extra.website_audit.release_id, "c2d4a54dde0a7200619874dfd130a6f9dafb93e8");
+  assert.equal(atif.extra.website_audit.lighthouse.performance, 95);
+  assert.equal(atif.extra.website_audit.pages.length, 2);
+  assert.equal(atif.extra.website_audit.pages[0].path, "/");
+  assert.equal(atif.extra.website_audit.pages[1].path, "/about");
 });

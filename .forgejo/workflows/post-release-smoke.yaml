@@ -91,6 +91,9 @@ on:
       release_sha:
         description: "Observed release SHA"
         value: ${{ jobs.smoke.outputs.release_sha }}
+      atif_s3_key:
+        description: "Optional RustFS/S3 key of smoke-cache/latest.atif.json when S3 is configured"
+        value: ${{ jobs.smoke.outputs.atif_s3_key }}
 
 concurrency:
   group: post-release-smoke-${{ inputs.site || github.repository }}
@@ -108,6 +111,7 @@ jobs:
       passed: ${{ steps.run_smoke.outputs.passed }}
       has_diff: ${{ steps.run_smoke.outputs.has_diff }}
       release_sha: ${{ steps.run_smoke.outputs.release_sha }}
+      atif_s3_key: ${{ steps.run_smoke.outputs.atif_s3_key }}
     steps:
       - name: Validate pinned foundry_ref and S3 configuration
         shell: bash

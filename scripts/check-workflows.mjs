@@ -18,6 +18,7 @@ const PAIRS = [
   [".forgejo/workflows/adversarial-review.yaml", "docs/runbooks/k8s/base/files/adversarial-review.yaml"],
   [".forgejo/workflows/website-audit.yaml", "docs/runbooks/k8s/base/files/website-audit.yaml"],
   [".forgejo/workflows/post-release-smoke.yaml", "docs/runbooks/k8s/base/files/post-release-smoke.yaml"],
+  [".forgejo/workflows/data-lake-etl-sync.yaml", "docs/runbooks/k8s/base/files/data-lake-etl-sync.yaml"],
 ];
 
 const REAL_ONLY = [".forgejo/workflows/agent.yaml", ".forgejo/workflows/validate.yaml"];

@@ -61,6 +61,12 @@ outputs:
   report_path:
     description: "Path to smoke-report.json."
     value: ${{ steps.smoke.outputs.report_path }}
+  atif_path:
+    description: "Path to ATIF-v1.8 site-audit.atif.json for data-lake ETL ingestion."
+    value: ${{ steps.smoke.outputs.atif_path }}
+  atif_s3_key:
+    description: "Optional RustFS/S3 key of smoke-cache/latest.atif.json when S3 is configured."
+    value: ${{ steps.smoke.outputs.atif_s3_key }}
 
 runs:
   using: composite

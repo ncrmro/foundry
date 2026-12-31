@@ -1,0 +1,92 @@
+name: Foundry Data Lake ETL Sync
+description: Trigger a scoped, zero-secret Forgejo OIDC one-shot Data Lake ETL Job (e.g., site_audit) on Ocean Kubernetes with fail-closed RBAC and restricted PodSecurity validation.
+
+inputs:
+  owner:
+    description: "Data Lake owner slice (e.g., ncrmro, keystone, eonmun, artera, unsupervised)."
+    required: true
+  sources:
+    description: "Comma-separated ETL_SOURCE_FILTER source types (default: site_audit)."
+    required: false
+    default: "site_audit"
+  site:
+    description: "Optional logical site hostname recorded in Job annotations and step summary."
+    required: false
+    default: ""
+  release_sha:
+    description: "Optional release commit SHA that triggered the ETL refresh."
+    required: false
+    default: ""
+  site_audit_force:
+    description: "Set SITE_AUDIT_FORCE=true so same-day re-releases refresh site_audit facts immediately."
+    required: false
+    default: "true"
+  site_audit_atif_url:
+    description: "Optional HTTP(S) URL to an ATIF-v1.8 website_audit JSON payload."
+    required: false
+    default: ""
+  namespace:
+    description: "Target Kubernetes namespace (default: data-lake)."
+    required: false
+    default: "data-lake"
+  kube_server:
+    description: "Ocean Kubernetes API server URL."
+    required: false
+    default: "https://100.64.0.6:6443"
+  kube_oidc_audience:
+    description: "Forgejo Actions OIDC JWT audience for Kubernetes authentication."
+    required: false
+    default: "kubernetes-ocean"
+  kube_ca_cert_b64:
+    description: "Base64-encoded Ocean Kubernetes CA certificate PEM (falls back to OCEAN_CA_CERT_B64 env)."
+    required: false
+    default: ""
+  wait:
+    description: "Wait for dispatched Kubernetes Job completion and emit allowlisted count summary."
+    required: false
+    default: "true"
+  timeout_seconds:
+    description: "Job completion wait timeout in seconds (30..1800)."
+    required: false
+    default: "900"
+  dry_run:
+    description: "When true, validate inputs and render/verify the restricted Job manifest without contacting Ocean."
+    required: false
+    default: "false"
+  cronjob_fixture:
+    description: "Optional path to a local CronJob JSON fixture for offline dry_run verification."
+    required: false
+    default: ""
+
+outputs:
+  etl_job_name:
+    description: "Name of the rendered or dispatched batch/v1 Job."
+    value: ${{ steps.etl_sync.outputs.etl_job_name }}
+  etl_status:
+    description: "Outcome status (complete, dispatched, dry-run, or failed)."
+    value: ${{ steps.etl_sync.outputs.etl_status }}
+  etl_owner:
+    description: "Validated Data Lake owner slice."
+    value: ${{ steps.etl_sync.outputs.etl_owner }}
+
+runs:
+  using: composite
+  steps:
+    - id: etl_sync
+      shell: bash
+      env:
+        INPUT_OWNER: ${{ inputs.owner }}
+        INPUT_SOURCES: ${{ inputs.sources }}
+        INPUT_SITE: ${{ inputs.site }}
+        INPUT_RELEASE_SHA: ${{ inputs.release_sha }}
+        INPUT_SITE_AUDIT_FORCE: ${{ inputs.site_audit_force }}
+        INPUT_SITE_AUDIT_ATIF_URL: ${{ inputs.site_audit_atif_url }}
+        INPUT_NAMESPACE: ${{ inputs.namespace }}
+        INPUT_KUBE_SERVER: ${{ inputs.kube_server }}
+        INPUT_KUBE_OIDC_AUDIENCE: ${{ inputs.kube_oidc_audience }}
+        INPUT_KUBE_CA_CERT_B64: ${{ inputs.kube_ca_cert_b64 }}
+        INPUT_WAIT: ${{ inputs.wait }}
+        INPUT_TIMEOUT_SECONDS: ${{ inputs.timeout_seconds }}
+        INPUT_DRY_RUN: ${{ inputs.dry_run }}
+        INPUT_CRONJOB_FIXTURE: ${{ inputs.cronjob_fixture }}
+      run: node "$GITHUB_ACTION_PATH/index.mjs"
