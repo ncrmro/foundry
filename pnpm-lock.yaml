@@ -188,7 +188,7 @@ importers:
   e2e:
     devDependencies:
       '@playwright/test':
-        specifier: ^1.52.0
+        specifier: 1.66.1
         version: 1.66.1
       '@types/node':
         specifier: ^22.0.0

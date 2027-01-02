@@ -12,7 +12,7 @@
     "typecheck": "tsc --noEmit"
   },
   "devDependencies": {
-    "@playwright/test": "^1.52.0",
+    "@playwright/test": "1.66.1",
     "@types/node": "^22.0.0",
     "lighthouse": "^12.4.0",
     "typescript": "^5.8.0"
